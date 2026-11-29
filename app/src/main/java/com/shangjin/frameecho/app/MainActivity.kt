@@ -34,10 +34,13 @@ class MainActivity : ComponentActivity() {
     private val nextInboundEventId = AtomicLong(1L)
     private var latestValidationEventId: Long = 0L
     private var initialIntentHandled: Boolean = false
+    private var handledIntentKey: String? = null
     private var activeValidationJob: Job? = null
 
     private val newIntentListener = Consumer<Intent> { newIntent ->
         setIntent(newIntent)
+        initialIntentHandled = true
+        handledIntentKey = inboundProcessor.buildIntentKey(newIntent)
         dispatchInboundIntent(newIntent)
     }
 
@@ -50,8 +53,17 @@ class MainActivity : ComponentActivity() {
             InboundVideoIntentProcessor.STATE_KEY_INITIAL_INTENT_HANDLED,
             false
         ) == true
-        if (!initialIntentHandled) {
+        handledIntentKey = savedInstanceState?.getString(
+            InboundVideoIntentProcessor.STATE_KEY_INITIAL_INTENT_KEY
+        )
+        if (inboundProcessor.shouldDispatchInitialIntent(
+                savedInitialIntentHandled = initialIntentHandled,
+                savedHandledIntentKey = handledIntentKey,
+                intent = intent
+            )
+        ) {
             initialIntentHandled = true
+            handledIntentKey = inboundProcessor.buildIntentKey(intent)
             dispatchInboundIntent(intent)
         }
 
@@ -78,6 +90,10 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean(
             InboundVideoIntentProcessor.STATE_KEY_INITIAL_INTENT_HANDLED,
             initialIntentHandled
+        )
+        outState.putString(
+            InboundVideoIntentProcessor.STATE_KEY_INITIAL_INTENT_KEY,
+            handledIntentKey
         )
     }
 

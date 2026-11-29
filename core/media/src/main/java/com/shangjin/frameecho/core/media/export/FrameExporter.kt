@@ -1349,6 +1349,10 @@ class FrameExporter internal constructor(
                                                         "(sampleTime=$sampleTime, clipStart=$actualStartUs)"
                                                 )
                                             }
+                                            if (sampleTime < actualStartUs) {
+                                                if (!extractor.advance()) break
+                                                continue
+                                            }
 
                                             val (sampleSize, readBuffer) = readSampleIntoBoundedBuffer(
                                                 sourceExtractor = extractor,
@@ -1364,7 +1368,7 @@ class FrameExporter internal constructor(
 
                                             bufferInfo.offset = 0
                                             bufferInfo.size = sampleSize
-                                            bufferInfo.presentationTimeUs = (sampleTime - actualStartUs).coerceAtLeast(0L)
+                                            bufferInfo.presentationTimeUs = sampleTime - actualStartUs
                                             bufferInfo.flags = convertSampleToCodecFlags(extractor.sampleFlags)
 
                                             activeMuxer.writeSampleData(muxerAudioTrack, requireNotNull(readBuffer), bufferInfo)

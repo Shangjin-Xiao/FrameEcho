@@ -84,6 +84,8 @@ class InboundVideoIntentProcessor(
             "com.shangjin.frameecho.extra.INBOUND_VIDEO_CONSUMED"
         const val STATE_KEY_INITIAL_INTENT_HANDLED =
             "com.shangjin.frameecho.state.INITIAL_INTENT_HANDLED"
+        const val STATE_KEY_INITIAL_INTENT_KEY =
+            "com.shangjin.frameecho.state.INITIAL_INTENT_KEY"
         private const val DELETED_FD_SUFFIX = " (deleted)"
 
         internal fun defaultResolveFdPath(pfd: ParcelFileDescriptor): String? {
@@ -169,6 +171,47 @@ class InboundVideoIntentProcessor(
                 }
             }
         }
+    }
+
+    /**
+     * Computes a stable comparison key for an inbound `ACTION_VIEW` / `ACTION_SEND` intent so
+     * recreated activities can suppress duplicate initial deliveries while accepting new shares.
+     */
+    fun buildIntentKey(intent: Intent?): String? {
+        if (intent == null) return null
+        val action = intent.action ?: return null
+        if (action != Intent.ACTION_VIEW && action != Intent.ACTION_SEND) {
+            return null
+        }
+        val uriText = try {
+            when (action) {
+                Intent.ACTION_VIEW -> intent.data ?: extractFirstClipDataUri(intent)
+                Intent.ACTION_SEND ->
+                    extractStreamExtraUri(intent) ?: extractFirstClipDataUri(intent) ?: intent.data
+                else -> null
+            }?.toString().orEmpty()
+        } catch (_: RuntimeException) {
+            ""
+        }
+        val typeText = try {
+            intent.type.orEmpty()
+        } catch (_: RuntimeException) {
+            ""
+        }
+        return "$action|$uriText|$typeText"
+    }
+
+    /**
+     * Returns whether `onCreate` should dispatch [intent] given previously saved activity state.
+     */
+    fun shouldDispatchInitialIntent(
+        savedInitialIntentHandled: Boolean,
+        savedHandledIntentKey: String?,
+        intent: Intent?
+    ): Boolean {
+        val currentKey = buildIntentKey(intent) ?: return false
+        if (!savedInitialIntentHandled) return true
+        return currentKey != savedHandledIntentKey
     }
 
     /**

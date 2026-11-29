@@ -470,6 +470,37 @@ class FrameExporterTest {
     }
 
     @Test
+    fun `exportMotionPhoto skips compatible audio pre-roll samples before actualStartUs instead of clamping to zero`() {
+        withSdkInt(Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            // Video starts at 1.5s (actualStartUs = 1_500_000L). Pre-roll AAC frames at 0.5s and 1.2s
+            // must be skipped rather than clamped to PTS 0, while 1.6s and 1.8s frames are muxed.
+            val aacSamples = listOf(
+                FakeSample(500_000L, 32L, ByteArray(32) { 0x11 }),
+                FakeSample(1_200_000L, 32L, ByteArray(32) { 0x12 }),
+                FakeSample(1_600_000L, 32L, ByteArray(32) { 0x21 }),
+                FakeSample(1_800_000L, 32L, ByteArray(32) { 0x22 })
+            )
+
+            val outcome = runExportScenario(
+                name = "compatible_audio_skips_preroll",
+                videoMaxInputSize = 65_536,
+                audioMime = MediaFormat.MIMETYPE_AUDIO_AAC,
+                videoReportedSampleSize = 16L,
+                audioReportedSampleSize = 32L,
+                customAudioSamples = aacSamples
+            )
+
+            assertFalse(outcome.triggeredOom)
+            assertTrue("Expected Success, got ${outcome.result}", outcome.result is ExportResult.Success)
+            val success = outcome.result as ExportResult.Success
+            assertFalse(success.audioDropped)
+            assertEquals(1, outcome.muxerInstanceCount)
+            assertEquals(2, outcome.audioReadSampleCount)
+            assertEquals(2, outcome.muxerAudioSamplesWritten)
+        }
+    }
+
+    @Test
     fun `exportMotionPhoto retries video-only when compatible audio track has zero samples in clip range`() {
         withSdkInt(Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             // Audio sample timestamp (4.0s) is past clip endUs (3.0s), so 0 audio samples are written in Phase 2.
