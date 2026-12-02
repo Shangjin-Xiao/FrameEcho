@@ -15,7 +15,7 @@ Extract precise frames from any video with HDR awareness, motion photo export, a
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Min SDK](https://img.shields.io/badge/Min%20SDK-26%20(Android%208.0)-green.svg)](https://developer.android.com/about/versions/oreo)
-[![Target SDK](https://img.shields.io/badge/Target%20SDK-35-brightgreen.svg)](https://developer.android.com/about/versions/15)
+[![Target SDK](https://img.shields.io/badge/Target%20SDK-36-brightgreen.svg)](https://developer.android.com/about/versions/16)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0-purple.svg)](https://kotlinlang.org/)
 [![Build](https://img.shields.io/github/actions/workflow/status/Shangjin-Xiao/FrameEcho/ci.yml?label=CI)](https://github.com/Shangjin-Xiao/FrameEcho/actions)
 
@@ -40,7 +40,7 @@ Extract precise frames from any video with HDR awareness, motion photo export, a
 - **懒加载缩略图时间线** — 基于 `LazyRow` 的时间线条，按需加载 120px 缩略图，带实时进度指示器
 - **Material 3 界面** — 动态取色（Android 12+）、自定义播放控件（±5 秒快进/后退、实时拖动预览）、`ModalBottomSheet` 导出设置
 - **Scoped Storage & SAF** — 严格使用 `MediaStore` API，支持保存到共享相册、DCIM、Movies 或自定义路径
-- **中英双语** — 跟随系统语言自动切换
+- **多语言支持** — 支持简体中文、英文、西班牙语、日语，跟随系统语言自动切换
 
 ## 📱 界面预览
 
@@ -100,7 +100,7 @@ FrameEcho/
 | 构建 | Gradle Kotlin DSL，版本目录 |
 | CI | GitHub Actions |
 | 最低 SDK | **26**（Android 8.0） |
-| 目标 SDK | **35** |
+| 目标 SDK | **36** |
 
 ## 🚀 构建
 
@@ -153,7 +153,7 @@ Extract precise frames from any video with HDR awareness, motion photo export, a
 - **Lazy Thumbnail Timeline** — `LazyRow`‑based strip with on-demand 120px thumbnails and live position indicator
 - **Material 3 UI** — Dynamic Color (Android 12+), custom playback controls, `ModalBottomSheet` export settings
 - **Scoped Storage & SAF** — strict `MediaStore` API; gallery refreshes immediately after export
-- **Bilingual** — English and Simplified Chinese support with automatic system locale detection
+- **Multilingual** — Supports English, Simplified Chinese, Spanish, and Japanese with automatic system locale detection
 
 ## 📱 Screens
 
@@ -190,7 +190,7 @@ Extract precise frames from any video with HDR awareness, motion photo export, a
 | Build | Gradle Kotlin DSL, Version Catalog |
 | CI | GitHub Actions |
 | Min SDK | **26** (Android 8.0) |
-| Target SDK | **35** |
+| Target SDK | **36** |
 
 ## 🚀 Build
 
