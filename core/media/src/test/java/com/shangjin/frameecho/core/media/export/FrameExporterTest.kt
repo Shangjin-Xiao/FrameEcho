@@ -497,6 +497,7 @@ class FrameExporterTest {
             assertEquals(1, outcome.muxerInstanceCount)
             assertEquals(2, outcome.audioReadSampleCount)
             assertEquals(2, outcome.muxerAudioSamplesWritten)
+            assertEquals(listOf(100_000L, 300_000L), outcome.muxerAudioPresentationTimesUs)
         }
     }
 
@@ -721,6 +722,7 @@ class FrameExporterTest {
         val addedTrackMimes = mutableListOf<String?>()
         val addedTrackMaxInputSizes = mutableListOf<Int?>()
         val samplesWrittenByTrack = mutableMapOf<Int, Int>()
+        val writtenPtsByTrack = mutableMapOf<Int, MutableList<Long>>()
     }
 
     private data class ScenarioOutcome(
@@ -739,6 +741,7 @@ class FrameExporterTest {
         val muxerAddedTrackMimes: List<String?>,
         val muxerAddedTrackMaxInputSizes: List<Int?>,
         val muxerAudioSamplesWritten: Int,
+        val muxerAudioPresentationTimesUs: List<Long>,
         val abandonedMuxerAudioSamplesWritten: Int,
         val leftoverTempClipFiles: Int,
         val exportedFileBytes: ByteArray,
@@ -1023,8 +1026,10 @@ class FrameExporterTest {
                     sampleDirectMemory()
                     val trackId = firstArg<Int>()
                     val buf = secondArg<ByteBuffer>()
+                    val info = thirdArg<MediaCodec.BufferInfo>()
                     maxObservedBufferCapacity = maxOf(maxObservedBufferCapacity, buf.capacity())
                     state.samplesWrittenByTrack[trackId] = (state.samplesWrittenByTrack[trackId] ?: 0) + 1
+                    state.writtenPtsByTrack.getOrPut(trackId) { mutableListOf() }.add(info.presentationTimeUs)
                     if (clipFile.length() == 0L) {
                         clipFile.writeBytes(byteArrayOf(0, 0, 0, 8, 0x66, 0x74, 0x79, 0x70))
                     }
@@ -1111,6 +1116,11 @@ class FrameExporterTest {
         } else {
             0
         }
+        val muxerAudioPts = if (audioMuxerTrackIdx >= 0) {
+            finalMuxer?.writtenPtsByTrack?.get(audioMuxerTrackIdx)?.toList().orEmpty()
+        } else {
+            emptyList()
+        }
         val abandonedAudioWritten = allMuxerStates
             .filter { it !== finalMuxer }
             .sumOf { state ->
@@ -1138,6 +1148,7 @@ class FrameExporterTest {
             muxerAddedTrackMimes = finalMuxer?.addedTrackMimes?.toList() ?: emptyList(),
             muxerAddedTrackMaxInputSizes = finalMuxer?.addedTrackMaxInputSizes?.toList() ?: emptyList(),
             muxerAudioSamplesWritten = muxerAudioWritten,
+            muxerAudioPresentationTimesUs = muxerAudioPts,
             abandonedMuxerAudioSamplesWritten = abandonedAudioWritten,
             leftoverTempClipFiles = leftoverTempFiles,
             exportedFileBytes = outputBytes.toByteArray(),

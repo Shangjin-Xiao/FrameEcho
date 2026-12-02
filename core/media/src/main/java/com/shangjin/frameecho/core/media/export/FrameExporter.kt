@@ -1333,6 +1333,7 @@ class FrameExporter internal constructor(
                                     videoCursorPositioned = false
                                     extractor.selectTrack(audioTrackIndex)
                                     if (seekAndValidateAudioTrack(extractor, actualStartUs, endUs)) {
+                                        var audioSourceSamples = 0
                                         while (true) {
                                             if (++sampleCount % 10 == 0) {
                                                 currentCoroutineContext().ensureActive()
@@ -1347,6 +1348,13 @@ class FrameExporter internal constructor(
                                                     clipStartUs = actualStartUs,
                                                     message = "Audio sample timestamp moved before bounded lookback " +
                                                         "(sampleTime=$sampleTime, clipStart=$actualStartUs)"
+                                                )
+                                            }
+                                            if (++audioSourceSamples > MAX_AUDIO_SOURCE_SAMPLES) {
+                                                throw RemuxBudgetExceededException(
+                                                    clipStartUs = actualStartUs,
+                                                    message = "Audio remux exceeded source sample budget " +
+                                                        "($audioSourceSamples/$MAX_AUDIO_SOURCE_SAMPLES)"
                                                 )
                                             }
                                             if (sampleTime < actualStartUs) {

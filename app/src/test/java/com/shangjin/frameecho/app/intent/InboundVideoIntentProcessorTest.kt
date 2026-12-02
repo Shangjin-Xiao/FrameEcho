@@ -455,7 +455,6 @@ class InboundVideoIntentProcessorTest {
         }
     }
 
-    @Suppress("DEPRECATION")
     @Test
     fun `shouldDispatchInitialIntent suppresses same intent after rotation but accepts new intent after process death`() {
         val processor = InboundVideoIntentProcessor(fdPathResolver = { null })
@@ -466,16 +465,21 @@ class InboundVideoIntentProcessorTest {
             every { it.toString() } returns "content://com.android.providers.media.documents/document/video:2"
         }
         val intentA = createIntent(action = Intent.ACTION_SEND, streamExtra = uriA, type = "video/mp4")
+        val intentASameActionDifferentUri =
+            createIntent(action = Intent.ACTION_SEND, streamExtra = uriB, type = "video/mp4")
         val intentB = createIntent(action = Intent.ACTION_VIEW, data = uriB, type = "video/mp4")
         val launcherIntent = createIntent(action = Intent.ACTION_MAIN)
 
         val keyA = processor.buildIntentKey(intentA)
+        assertEquals(64, keyA?.length)
         assertFalse(processor.shouldDispatchInitialIntent(true, keyA, intentA))
+        assertTrue(processor.shouldDispatchInitialIntent(true, keyA, intentASameActionDifferentUri))
         assertTrue(processor.shouldDispatchInitialIntent(true, keyA, intentB))
         assertTrue(processor.shouldDispatchInitialIntent(true, null, intentA))
         assertFalse(processor.shouldDispatchInitialIntent(false, null, launcherIntent))
     }
 
+    @Suppress("DEPRECATION")
     private fun createIntent(
         action: String?,
         data: Uri? = null,

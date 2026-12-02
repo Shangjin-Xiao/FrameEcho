@@ -11,6 +11,7 @@ import android.system.Os
 import androidx.core.content.IntentCompat
 import com.shangjin.frameecho.core.media.utils.LogUtils
 import java.io.File
+import java.security.MessageDigest
 import java.util.Collections
 import java.util.Locale
 import java.util.WeakHashMap
@@ -173,9 +174,19 @@ class InboundVideoIntentProcessor(
         }
     }
 
+    private fun resolveInboundUri(intent: Intent, action: String): Uri? {
+        return when (action) {
+            Intent.ACTION_VIEW -> intent.data ?: extractFirstClipDataUri(intent)
+            Intent.ACTION_SEND ->
+                extractStreamExtraUri(intent) ?: extractFirstClipDataUri(intent) ?: intent.data
+            else -> null
+        }
+    }
+
     /**
-     * Computes a stable comparison key for an inbound `ACTION_VIEW` / `ACTION_SEND` intent so
-     * recreated activities can suppress duplicate initial deliveries while accepting new shares.
+     * Computes a fixed-size comparison digest for an inbound `ACTION_VIEW` / `ACTION_SEND` intent
+     * so recreated activities can suppress duplicate initial deliveries while avoiding delimiter
+     * collisions and oversized saved-state payloads.
      */
     fun buildIntentKey(intent: Intent?): String? {
         if (intent == null) return null
@@ -184,12 +195,7 @@ class InboundVideoIntentProcessor(
             return null
         }
         val uriText = try {
-            when (action) {
-                Intent.ACTION_VIEW -> intent.data ?: extractFirstClipDataUri(intent)
-                Intent.ACTION_SEND ->
-                    extractStreamExtraUri(intent) ?: extractFirstClipDataUri(intent) ?: intent.data
-                else -> null
-            }?.toString().orEmpty()
+            resolveInboundUri(intent, action)?.toString().orEmpty()
         } catch (_: RuntimeException) {
             ""
         }
@@ -198,7 +204,10 @@ class InboundVideoIntentProcessor(
         } catch (_: RuntimeException) {
             ""
         }
-        return "$action|$uriText|$typeText"
+        val encoded = "${action.length}:$action|${uriText.length}:$uriText|${typeText.length}:$typeText"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(encoded.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { byte -> "%02x".format(Locale.ROOT, byte) }
     }
 
     /**
@@ -246,12 +255,7 @@ class InboundVideoIntentProcessor(
         }
 
         return try {
-            val uri = when (action) {
-                Intent.ACTION_VIEW -> intent.data ?: extractFirstClipDataUri(intent)
-                Intent.ACTION_SEND ->
-                    extractStreamExtraUri(intent) ?: extractFirstClipDataUri(intent) ?: intent.data
-                else -> null
-            }
+            val uri = resolveInboundUri(intent, action)
             ClaimedInboundIntent.Candidate(uri = uri, declaredMimeType = intent.type)
         } catch (e: RuntimeException) {
             LogUtils.w(context, TAG, "Failed to extract URI from inbound intent", e)

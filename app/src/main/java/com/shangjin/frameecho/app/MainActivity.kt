@@ -39,8 +39,6 @@ class MainActivity : ComponentActivity() {
 
     private val newIntentListener = Consumer<Intent> { newIntent ->
         setIntent(newIntent)
-        initialIntentHandled = true
-        handledIntentKey = inboundProcessor.buildIntentKey(newIntent)
         dispatchInboundIntent(newIntent)
     }
 
@@ -62,8 +60,6 @@ class MainActivity : ComponentActivity() {
                 intent = intent
             )
         ) {
-            initialIntentHandled = true
-            handledIntentKey = inboundProcessor.buildIntentKey(intent)
             dispatchInboundIntent(intent)
         }
 
@@ -119,12 +115,25 @@ class MainActivity : ComponentActivity() {
                 when (result) {
                     InboundVideoResult.Ignored -> Unit
                     is InboundVideoResult.Valid -> {
+                        if (latestValidationEventId == eventId) {
+                            // Persist handled state only after validation completes so process
+                            // death mid-validation retries on recreation. Note: Android restores
+                            // the original launch Intent across process death without transient
+                            // extras, so re-sharing the identical URI/MIME after process kill
+                            // shares the same intent signature.
+                            initialIntentHandled = true
+                            handledIntentKey = inboundProcessor.buildIntentKey(targetIntent)
+                        }
                         _inboundVideoEvent.value = InboundVideoEvent.OpenVideo(
                             id = eventId,
                             uri = result.uri
                         )
                     }
                     is InboundVideoResult.Invalid -> {
+                        if (latestValidationEventId == eventId) {
+                            initialIntentHandled = true
+                            handledIntentKey = inboundProcessor.buildIntentKey(targetIntent)
+                        }
                         _inboundVideoEvent.value = InboundVideoEvent.Error(
                             id = eventId,
                             error = result.error
