@@ -6,12 +6,19 @@ import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composition
+import androidx.compose.runtime.FloatState
+import androidx.compose.runtime.LongState
 import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import com.shangjin.frameecho.app.ui.player.PlayerViewModel
 import com.shangjin.frameecho.core.common.FileUtils
@@ -86,48 +93,133 @@ class PlaybackControlsTest {
     }
 
     @Test
+    fun testCalculateScrubPosition_nonPositiveDurationClampsToZero() {
+        for (nonPositiveDuration in listOf(0L, NO_SCRUB_TARGET_MS, Long.MIN_VALUE + 1)) {
+            assertEquals(
+                0L,
+                calculateScrubPosition(
+                    isFineScrubbing = false,
+                    clampedFraction = 0.75f,
+                    sliderDragStartFraction = 0.25f,
+                    durationMs = nonPositiveDuration,
+                    fineScrubSensitivity = 0.1f,
+                    frameDurationMs = 33L,
+                    sliderDragStartPositionMs = 5_000L
+                )
+            )
+            assertEquals(
+                0L,
+                calculateScrubPosition(
+                    isFineScrubbing = true,
+                    clampedFraction = 0.75f,
+                    sliderDragStartFraction = 0.25f,
+                    durationMs = nonPositiveDuration,
+                    fineScrubSensitivity = 0.1f,
+                    frameDurationMs = 33L,
+                    sliderDragStartPositionMs = 5_000L
+                )
+            )
+            assertEquals(
+                0L,
+                calculateScrubPosition(
+                    isFineScrubbing = true,
+                    clampedFraction = 0.25f,
+                    sliderDragStartFraction = 0.75f,
+                    durationMs = nonPositiveDuration,
+                    fineScrubSensitivity = 0.1f,
+                    frameDurationMs = 0L,
+                    sliderDragStartPositionMs = 0L
+                )
+            )
+        }
+    }
+
+    @Test
     fun testCalculateSliderDisplayFraction_lazyPositionReadModes() {
         var providerInvocations = 0
+        var targetStateReads = 0
+        var localFractionStateReads = 0
+        var backingTargetMs = NO_SCRUB_TARGET_MS
+        var backingLocalFraction = 0.8f
+
         val positionProvider = {
             providerInvocations++
             2_500L
         }
+        val countingTargetState = object : LongState {
+            override val longValue: Long
+                get() {
+                    targetStateReads++
+                    return backingTargetMs
+                }
+        }
+        val countingFractionState = object : FloatState {
+            override val floatValue: Float
+                get() {
+                    localFractionStateReads++
+                    return backingLocalFraction
+                }
+        }
 
-        // Normal playback reads position provider
+        // Normal playback reads position provider only; never reads target or local fraction state
         val playbackFraction = calculateSliderDisplayFraction(
             currentPositionMs = positionProvider,
             durationMs = 10_000L,
             isSliderDragging = false,
             isFineScrubbing = false,
-            sliderTargetPositionMs = null,
-            localSliderFraction = 0.8f
+            sliderTargetPositionMs = countingTargetState,
+            localSliderFraction = countingFractionState
         )
         assertEquals(0.25f, playbackFraction, 1e-5f)
         assertEquals(1, providerInvocations)
+        assertEquals(0, targetStateReads)
+        assertEquals(0, localFractionStateReads)
 
-        // Coarse dragging uses localSliderFraction without invoking position provider
+        // Coarse dragging reads localSliderFraction only; never reads target state or position provider
+        backingTargetMs = 7_000L
+        backingLocalFraction = 0.72f
         val coarseFraction = calculateSliderDisplayFraction(
             currentPositionMs = positionProvider,
             durationMs = 10_000L,
             isSliderDragging = true,
             isFineScrubbing = false,
-            sliderTargetPositionMs = 7_000L,
-            localSliderFraction = 0.72f
+            sliderTargetPositionMs = countingTargetState,
+            localSliderFraction = countingFractionState
         )
         assertEquals(0.72f, coarseFraction, 1e-5f)
         assertEquals(1, providerInvocations)
+        assertEquals(0, targetStateReads)
+        assertEquals(1, localFractionStateReads)
 
-        // Fine scrubbing uses sliderTargetPositionMs when present without invoking position provider
+        // Fine scrubbing with active target reads sliderTargetPositionMs only; never reads localSliderFraction or provider
+        backingTargetMs = 5_000L
         val fineFraction = calculateSliderDisplayFraction(
             currentPositionMs = positionProvider,
             durationMs = 10_000L,
             isSliderDragging = true,
             isFineScrubbing = true,
-            sliderTargetPositionMs = 5_000L,
-            localSliderFraction = 0.72f
+            sliderTargetPositionMs = countingTargetState,
+            localSliderFraction = countingFractionState
         )
         assertEquals(0.5f, fineFraction, 1e-5f)
         assertEquals(1, providerInvocations)
+        assertEquals(1, targetStateReads)
+        assertEquals(1, localFractionStateReads)
+
+        // Fine scrubbing before first target falls back to position provider without reading localSliderFraction
+        backingTargetMs = NO_SCRUB_TARGET_MS
+        val fallbackFineFraction = calculateSliderDisplayFraction(
+            currentPositionMs = positionProvider,
+            durationMs = 10_000L,
+            isSliderDragging = true,
+            isFineScrubbing = true,
+            sliderTargetPositionMs = countingTargetState,
+            localSliderFraction = countingFractionState
+        )
+        assertEquals(0.25f, fallbackFineFraction, 1e-5f)
+        assertEquals(2, providerInvocations)
+        assertEquals(2, targetStateReads)
+        assertEquals(1, localFractionStateReads)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -283,6 +375,259 @@ class PlaybackControlsTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun testComposeRecompositionIsolationDuringHighRateCoarseAndFineScrubbing() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        mockkStatic(Trace::class)
+        every { Trace.beginSection(any()) } just Runs
+        every { Trace.endSection() } just Runs
+        try {
+            val durationMs = 64_000L
+            val frameDurationMs = 33L
+            val fineSensitivity = (frameDurationMs * 20f) / durationMs
+
+            var passivePositionMs by mutableLongStateOf(2_000L)
+            var isSliderDragging by mutableStateOf(false)
+            var isFineScrubbing by mutableStateOf(false)
+            val sliderTargetPositionMs = mutableLongStateOf(NO_SCRUB_TARGET_MS)
+            val localSliderFraction = mutableFloatStateOf(0f)
+            val fineScrubOffsetMs = mutableLongStateOf(0L)
+
+            var controlsRootCompositions = 0
+            var outerSurfaceCompositions = 0
+            val buttonCompositions = IntArray(5)
+            var indicatorContainerCompositions = 0
+            var indicatorStaticHintCompositions = 0
+            var indicatorPositionTextCompositions = 0
+            var sliderLeafCompositions = 0
+            var currentTimeLeafCompositions = 0
+            var millisFormatInvocations = 0
+
+            var latestSliderFraction = -1f
+            var latestCurrentTimeText = ""
+            var latestIndicatorText = ""
+
+            val clock = BroadcastFrameClock()
+            val recomposer = Recomposer(dispatcher + clock)
+            val recomposerJob = launch(dispatcher + clock) {
+                recomposer.runRecomposeAndApplyChanges()
+            }
+            val composition = Composition(UnitApplier(), recomposer)
+
+            composition.setContent {
+                controlsRootCompositions++
+                val currentPositionMs = { passivePositionMs }
+                val currentPositionProvider by rememberUpdatedState(currentPositionMs)
+                val formattedPreviewPosition = remember {
+                    derivedStateOf {
+                        millisFormatInvocations++
+                        val targetMs = sliderTargetPositionMs.longValue
+                        val previewMs = if (targetMs != NO_SCRUB_TARGET_MS) {
+                            targetMs
+                        } else {
+                            currentPositionProvider()
+                        }
+                        FileUtils.formatDurationWithMillis(previewMs)
+                    }
+                }
+
+                IsolatedScrubControlsSurfaceScope(
+                    currentPositionMs = currentPositionMs,
+                    durationMs = durationMs,
+                    frameDurationMs = frameDurationMs,
+                    isPlaying = false,
+                    seekIntervalMs = 5_000L,
+                    isSliderDragging = isSliderDragging,
+                    isFineScrubbing = isFineScrubbing,
+                    sliderTargetPositionMs = sliderTargetPositionMs,
+                    localSliderFraction = localSliderFraction,
+                    fineScrubOffsetMs = fineScrubOffsetMs,
+                    formattedPreviewPosition = formattedPreviewPosition,
+                    onSurfaceComposed = { outerSurfaceCompositions++ },
+                    onButtonComposed = { idx -> buttonCompositions[idx]++ },
+                    onSliderComposed = { fraction ->
+                        sliderLeafCompositions++
+                        latestSliderFraction = fraction
+                    },
+                    onIndicatorContainerComposed = { indicatorContainerCompositions++ },
+                    onIndicatorStaticHintComposed = { indicatorStaticHintCompositions++ },
+                    onIndicatorPositionTextComposed = { text ->
+                        indicatorPositionTextCompositions++
+                        latestIndicatorText = text
+                    },
+                    onCurrentTimeComposed = { text ->
+                        currentTimeLeafCompositions++
+                        latestCurrentTimeText = text
+                    }
+                )
+            }
+
+            Snapshot.sendApplyNotifications()
+            clock.sendFrame(0L)
+
+            // Phase 1: Initial & passive playback ticks -> zero millis formatting evaluations
+            assertEquals(1, controlsRootCompositions)
+            assertEquals(1, outerSurfaceCompositions)
+            for (i in buttonCompositions.indices) {
+                assertEquals(1, buttonCompositions[i])
+            }
+            assertEquals(0, millisFormatInvocations)
+
+            for (tick in 1..4) {
+                passivePositionMs = 2_000L + tick * 250L
+                Snapshot.sendApplyNotifications()
+                clock.sendFrame(tick * 250_000_000L)
+            }
+            assertEquals("Passive playback must never evaluate preview millis derivedStateOf", 0, millisFormatInvocations)
+            for (i in buttonCompositions.indices) {
+                assertEquals(1, buttonCompositions[i])
+            }
+
+            // Phase 2: Enter coarse scrubbing and run 60 continuous 120Hz/240Hz drag frames
+            isSliderDragging = true
+            localSliderFraction.floatValue = 0f
+            sliderTargetPositionMs.longValue = 0L
+            Snapshot.sendApplyNotifications()
+            clock.sendFrame(2_000_000_000L)
+
+            val rootAfterDragStart = controlsRootCompositions
+            val surfaceAfterDragStart = outerSurfaceCompositions
+            val buttonsAfterDragStart = buttonCompositions.clone()
+            val indicatorContainerAfterStart = indicatorContainerCompositions
+            val indicatorHintAfterStart = indicatorStaticHintCompositions
+            val millisAfterDragStart = millisFormatInvocations
+            assertEquals("First drag frame formats preview timestamp exactly once across both leaves", 1, millisAfterDragStart)
+
+            for (step in 1..60) {
+                val fraction = step / 512f
+                localSliderFraction.floatValue = fraction
+                sliderTargetPositionMs.longValue = calculateScrubPosition(
+                    isFineScrubbing = false,
+                    clampedFraction = fraction,
+                    sliderDragStartFraction = 0f,
+                    durationMs = durationMs,
+                    fineScrubSensitivity = fineSensitivity,
+                    frameDurationMs = frameDurationMs,
+                    sliderDragStartPositionMs = 0L
+                )
+                Snapshot.sendApplyNotifications()
+                clock.sendFrame(2_000_000_000L + step * 8_000_000L)
+            }
+
+            assertEquals("Root must not recompose during 60 coarse drag frames", 0, controlsRootCompositions - rootAfterDragStart)
+            assertEquals("Outer Surface must not recompose during 60 coarse drag frames", 0, outerSurfaceCompositions - surfaceAfterDragStart)
+            for (i in buttonCompositions.indices) {
+                assertEquals("Button $i must not recompose during 60 coarse drag frames", 0, buttonCompositions[i] - buttonsAfterDragStart[i])
+            }
+            assertEquals("FineScrubIndicator container must not recompose during coarse drag", 0, indicatorContainerCompositions - indicatorContainerAfterStart)
+            assertEquals("Static swipe hint must not recompose during coarse drag", 0, indicatorStaticHintCompositions - indicatorHintAfterStart)
+            assertEquals("formatDurationWithMillis must run once per frame (shared by 2 leaves)", 60, millisFormatInvocations - millisAfterDragStart)
+            assertEquals(60f / 512f, latestSliderFraction, 1e-6f)
+            assertEquals("0:07.500", latestCurrentTimeText)
+            assertEquals("Scrubbing: 0:07.500", latestIndicatorText)
+
+            // Phase 3: Enter fine scrubbing + 20 sub-frame micro pointer moves (same snapped frame)
+            val anchorMs = sliderTargetPositionMs.longValue
+            val anchorFraction = anchorMs.toFloat() / durationMs.toFloat()
+            isFineScrubbing = true
+            fineScrubOffsetMs.longValue = 0L
+            Snapshot.sendApplyNotifications()
+            clock.sendFrame(3_000_000_000L)
+
+            val rootBeforeFine = controlsRootCompositions
+            val sliderBeforeSubFrame = sliderLeafCompositions
+            val indicatorTextBeforeSubFrame = indicatorPositionTextCompositions
+            val currentTimeBeforeSubFrame = currentTimeLeafCompositions
+            val millisBeforeSubFrame = millisFormatInvocations
+            val surfaceBeforeFine = outerSurfaceCompositions
+            val buttonsBeforeFine = buttonCompositions.clone()
+            val indicatorContainerBeforeFine = indicatorContainerCompositions
+            val indicatorHintBeforeFine = indicatorStaticHintCompositions
+
+            // Move localSliderFraction within < 1 frame (< 33ms) so snapped target does not change
+            for (micro in 1..20) {
+                val microFraction = anchorFraction + micro * 0.0005f
+                localSliderFraction.floatValue = microFraction
+                val snapped = calculateScrubPosition(
+                    isFineScrubbing = true,
+                    clampedFraction = microFraction,
+                    sliderDragStartFraction = anchorFraction,
+                    durationMs = durationMs,
+                    fineScrubSensitivity = fineSensitivity,
+                    frameDurationMs = frameDurationMs,
+                    sliderDragStartPositionMs = anchorMs
+                )
+                assertEquals(anchorMs, snapped)
+                fineScrubOffsetMs.longValue = snapped - anchorMs
+                sliderTargetPositionMs.longValue = snapped
+                Snapshot.sendApplyNotifications()
+                clock.sendFrame(3_000_000_000L + micro * 4_000_000L)
+            }
+
+            assertEquals("PlaybackSeekSlider must not subscribe to localSliderFraction during fine scrub", 0, sliderLeafCompositions - sliderBeforeSubFrame)
+            assertEquals("ScrubIndicatorPositionText must not recompose on sub-frame move", 0, indicatorPositionTextCompositions - indicatorTextBeforeSubFrame)
+            assertEquals("CurrentPositionText must not recompose on sub-frame move", 0, currentTimeLeafCompositions - currentTimeBeforeSubFrame)
+            assertEquals("No millis formatting on sub-frame move", 0, millisFormatInvocations - millisBeforeSubFrame)
+
+            // Phase 4: 15 frame-stepping fine-scrub moves (1 frame = 1/20 of width = 0.05f per frame)
+            for (frameStep in 1..15) {
+                val fraction = (anchorFraction + frameStep * 0.051f).coerceIn(0f, 1f)
+                localSliderFraction.floatValue = fraction
+                val snapped = calculateScrubPosition(
+                    isFineScrubbing = true,
+                    clampedFraction = fraction,
+                    sliderDragStartFraction = anchorFraction,
+                    durationMs = durationMs,
+                    fineScrubSensitivity = fineSensitivity,
+                    frameDurationMs = frameDurationMs,
+                    sliderDragStartPositionMs = anchorMs
+                )
+                fineScrubOffsetMs.longValue = snapped - anchorMs
+                sliderTargetPositionMs.longValue = snapped
+                Snapshot.sendApplyNotifications()
+                clock.sendFrame(3_100_000_000L + frameStep * 8_000_000L)
+            }
+
+            assertEquals("Root must not recompose during fine scrub frames", 0, controlsRootCompositions - rootBeforeFine)
+            assertEquals("Outer Surface must not recompose during fine scrub frames", 0, outerSurfaceCompositions - surfaceBeforeFine)
+            for (i in buttonCompositions.indices) {
+                assertEquals("Button $i must not recompose during fine scrub frames", 0, buttonCompositions[i] - buttonsBeforeFine[i])
+            }
+            assertEquals("FineScrubIndicator container must not recompose during fine scrub frames", 0, indicatorContainerCompositions - indicatorContainerBeforeFine)
+            assertEquals("Static swipe hint must not recompose during fine scrub frames", 0, indicatorStaticHintCompositions - indicatorHintBeforeFine)
+            assertEquals(15, sliderLeafCompositions - sliderBeforeSubFrame)
+            assertEquals(15, indicatorPositionTextCompositions - indicatorTextBeforeSubFrame)
+            assertEquals(15, currentTimeLeafCompositions - currentTimeBeforeSubFrame)
+            assertEquals("Millis formatter must run once per crossed frame across both leaves", 15, millisFormatInvocations - millisBeforeSubFrame)
+
+            // Phase 5: Finish drag and verify passive polling resumes with zero millis formatting
+            passivePositionMs = sliderTargetPositionMs.longValue
+            isSliderDragging = false
+            isFineScrubbing = false
+            fineScrubOffsetMs.longValue = 0L
+            sliderTargetPositionMs.longValue = NO_SCRUB_TARGET_MS
+            Snapshot.sendApplyNotifications()
+            clock.sendFrame(4_000_000_000L)
+
+            val millisAfterDragEnd = millisFormatInvocations
+            for (tick in 1..6) {
+                passivePositionMs += 250L
+                Snapshot.sendApplyNotifications()
+                clock.sendFrame(4_000_000_000L + tick * 250_000_000L)
+            }
+            assertEquals("Passive polling after drag must trigger zero millis formatting", 0, millisFormatInvocations - millisAfterDragEnd)
+
+            composition.dispose()
+            recomposer.cancel()
+            recomposerJob.join()
+        } finally {
+            unmockkStatic(Trace::class)
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test
     fun testCompiledPlayerScreenAndPlaybackControlsBytecodeScopeIsolation() {
         val playbackControlsClass = "com.shangjin.frameecho.app.ui.player.components.PlaybackControlsKt"
@@ -296,6 +641,31 @@ class PlaybackControlsTest {
             "PlaybackControls root body must not invoke currentPositionMs Function0 during composition",
             mainControlsMethod.contains("Function0.invoke")
         )
+        assertFalse(
+            "PlaybackControls root body must not read LongState.getLongValue during composition",
+            mainControlsMethod.contains("LongState.getLongValue") || mainControlsMethod.contains("getLongValue")
+        )
+        assertFalse(
+            "PlaybackControls root body must not read FloatState.getFloatValue during composition",
+            mainControlsMethod.contains("FloatState.getFloatValue") || mainControlsMethod.contains("getFloatValue")
+        )
+
+        val fineScrubIndicatorMethod = extractMethodSection(
+            playbackControlsMain,
+            "private static final void FineScrubIndicator("
+        )
+        assertFalse(
+            "FineScrubIndicator container must not invoke Function0 during composition",
+            fineScrubIndicatorMethod.contains("Function0.invoke")
+        )
+        assertFalse(
+            "FineScrubIndicator container must not read LongState.getLongValue",
+            fineScrubIndicatorMethod.contains("LongState.getLongValue") || fineScrubIndicatorMethod.contains("getLongValue")
+        )
+        assertFalse(
+            "FineScrubIndicator container must not read FloatState.getFloatValue",
+            fineScrubIndicatorMethod.contains("FloatState.getFloatValue") || fineScrubIndicatorMethod.contains("getFloatValue")
+        )
 
         val sliderLeafMethod = extractMethodSection(
             playbackControlsMain,
@@ -306,6 +676,40 @@ class PlaybackControlsTest {
             sliderLeafMethod.contains("calculateSliderDisplayFraction")
         )
 
+        val displayFractionMethod = extractMethodSection(
+            playbackControlsMain,
+            "public static final float calculateSliderDisplayFraction("
+        )
+        assertTrue(
+            "calculateSliderDisplayFraction must read LongState.getLongValue in fine-scrub branch",
+            displayFractionMethod.contains("LongState.getLongValue")
+        )
+        assertTrue(
+            "calculateSliderDisplayFraction must read FloatState.getFloatValue in coarse-scrub branch",
+            displayFractionMethod.contains("FloatState.getFloatValue")
+        )
+
+        val scrubIndicatorLeafMethod = extractMethodSection(
+            playbackControlsMain,
+            "private static final void ScrubIndicatorPositionText("
+        )
+        assertTrue(
+            "ScrubIndicatorPositionText leaf must read shared formattedPreviewPosition State",
+            scrubIndicatorLeafMethod.contains("State.getValue")
+        )
+        assertTrue(
+            "ScrubIndicatorPositionText leaf must read LongState.getLongValue in fine-scrub branch",
+            scrubIndicatorLeafMethod.contains("LongState.getLongValue")
+        )
+        assertTrue(
+            "ScrubIndicatorPositionText leaf must hold fallback currentPositionMs Function0.invoke",
+            scrubIndicatorLeafMethod.contains("Function0.invoke")
+        )
+        assertFalse(
+            "ScrubIndicatorPositionText must reuse formattedPreviewPosition rather than calling formatDurationWithMillis",
+            scrubIndicatorLeafMethod.contains("formatDurationWithMillis")
+        )
+
         val currentTimeLeafMethod = extractMethodSection(
             playbackControlsMain,
             "private static final void CurrentPositionText("
@@ -314,27 +718,47 @@ class PlaybackControlsTest {
             "CurrentPositionText leaf must invoke currentPositionMs Function0",
             currentTimeLeafMethod.contains("Function0.invoke")
         )
+        assertTrue(
+            "CurrentPositionText leaf must read shared formattedPreviewPosition State during scrubbing",
+            currentTimeLeafMethod.contains("State.getValue")
+        )
+        assertFalse(
+            "CurrentPositionText must reuse formattedPreviewPosition rather than calling formatDurationWithMillis",
+            currentTimeLeafMethod.contains("formatDurationWithMillis")
+        )
 
-        // Audit every inner class of PlaybackControlsKt (Surface content + all 5 control buttons):
-        // Only the AnimatedVisibility scrubbing tooltip (taking AnimatedVisibilityScope) may read
-        // currentPositionMs() during composition (and only while dragging).
+        // Audit every inner composable class of PlaybackControlsKt (outer Surface content,
+        // FineScrubIndicator AnimatedVisibility & Surface content, and all 5 control buttons):
+        // NONE may invoke Function0.invoke or read LongState.getLongValue / FloatState.getFloatValue.
         val innerControlsClasses = listInnerClassNames(playbackControlsClass)
         assertTrue("Expected inner classes for PlaybackControlsKt", innerControlsClasses.isNotEmpty())
         val innerControlsDisassemblies = splitByClass(javapClasses(innerControlsClasses))
+        var verifiedOuterSurfaceScope = false
         for ((classHeader, disassembly) in innerControlsDisassemblies) {
             for (line in disassembly.lines()) {
                 if (line.contains("invoke(") &&
-                    line.contains("androidx.compose.runtime.Composer") &&
-                    !line.contains("AnimatedVisibilityScope")
+                    line.contains("androidx.compose.runtime.Composer")
                 ) {
                     val section = extractMethodSection(disassembly, line.trim())
+                    if (section.contains("PlaybackSeekSlider") && section.contains("FineScrubIndicator")) {
+                        verifiedOuterSurfaceScope = true
+                    }
                     assertFalse(
-                        "$classHeader composable scope must not invoke currentPositionMs Function0",
+                        "$classHeader composable scope must not invoke Function0",
                         section.contains("Function0.invoke")
+                    )
+                    assertFalse(
+                        "$classHeader composable scope must not read LongState.getLongValue",
+                        section.contains("LongState.getLongValue") || section.contains("getLongValue")
+                    )
+                    assertFalse(
+                        "$classHeader composable scope must not read FloatState.getFloatValue",
+                        section.contains("FloatState.getFloatValue") || section.contains("getFloatValue")
                     )
                 }
             }
         }
+        assertTrue("Expected to locate and verify PlaybackControls outer Surface composable closure", verifiedOuterSurfaceScope)
 
         val playerScreenClass = "com.shangjin.frameecho.app.ui.player.PlayerScreenKt"
         val playerScreenMain = javapClasses(listOf(playerScreenClass))
@@ -529,15 +953,180 @@ private fun IsolatedSliderLeaf(
     durationMs: Long,
     onComposed: (Float) -> Unit
 ) {
+    val sliderTargetPositionMs = remember { mutableLongStateOf(NO_SCRUB_TARGET_MS) }
+    val localSliderFraction = remember { mutableFloatStateOf(0f) }
     val fraction = calculateSliderDisplayFraction(
         currentPositionMs = currentPositionMs,
         durationMs = durationMs,
         isSliderDragging = false,
         isFineScrubbing = false,
-        sliderTargetPositionMs = null,
-        localSliderFraction = 0f
+        sliderTargetPositionMs = sliderTargetPositionMs,
+        localSliderFraction = localSliderFraction
     )
     onComposed(fraction)
+}
+
+@Composable
+private fun IsolatedScrubControlsSurfaceScope(
+    currentPositionMs: () -> Long,
+    durationMs: Long,
+    frameDurationMs: Long,
+    isPlaying: Boolean,
+    seekIntervalMs: Long,
+    isSliderDragging: Boolean,
+    isFineScrubbing: Boolean,
+    sliderTargetPositionMs: LongState,
+    localSliderFraction: FloatState,
+    fineScrubOffsetMs: LongState,
+    formattedPreviewPosition: State<String>,
+    onSurfaceComposed: () -> Unit,
+    onButtonComposed: (Int) -> Unit,
+    onSliderComposed: (Float) -> Unit,
+    onIndicatorContainerComposed: () -> Unit,
+    onIndicatorStaticHintComposed: () -> Unit,
+    onIndicatorPositionTextComposed: (String) -> Unit,
+    onCurrentTimeComposed: (String) -> Unit
+) {
+    onSurfaceComposed()
+    IsolatedScrubSliderLeaf(
+        currentPositionMs = currentPositionMs,
+        durationMs = durationMs,
+        isSliderDragging = isSliderDragging,
+        isFineScrubbing = isFineScrubbing,
+        sliderTargetPositionMs = sliderTargetPositionMs,
+        localSliderFraction = localSliderFraction,
+        onComposed = onSliderComposed
+    )
+    IsolatedFineScrubIndicator(
+        visible = isSliderDragging,
+        isFineScrubbing = isFineScrubbing,
+        frameDurationMs = frameDurationMs,
+        currentPositionMs = currentPositionMs,
+        sliderTargetPositionMs = sliderTargetPositionMs,
+        fineScrubOffsetMs = fineScrubOffsetMs,
+        formattedPreviewPosition = formattedPreviewPosition,
+        onContainerComposed = onIndicatorContainerComposed,
+        onStaticHintComposed = onIndicatorStaticHintComposed,
+        onPositionTextComposed = onIndicatorPositionTextComposed
+    )
+    IsolatedScrubCurrentTimeLeaf(
+        currentPositionMs = currentPositionMs,
+        isSliderDragging = isSliderDragging,
+        isFineScrubbing = isFineScrubbing,
+        formattedPreviewPosition = formattedPreviewPosition,
+        onComposed = onCurrentTimeComposed
+    )
+    for (buttonIndex in 0 until 5) {
+        IsolatedControlButtonLeaf(
+            buttonIndex = buttonIndex,
+            isPlaying = isPlaying,
+            seekIntervalMs = seekIntervalMs,
+            onComposed = onButtonComposed
+        )
+    }
+}
+
+@Composable
+private fun IsolatedScrubSliderLeaf(
+    currentPositionMs: () -> Long,
+    durationMs: Long,
+    isSliderDragging: Boolean,
+    isFineScrubbing: Boolean,
+    sliderTargetPositionMs: LongState,
+    localSliderFraction: FloatState,
+    onComposed: (Float) -> Unit
+) {
+    val fraction = calculateSliderDisplayFraction(
+        currentPositionMs = currentPositionMs,
+        durationMs = durationMs,
+        isSliderDragging = isSliderDragging,
+        isFineScrubbing = isFineScrubbing,
+        sliderTargetPositionMs = sliderTargetPositionMs,
+        localSliderFraction = localSliderFraction
+    )
+    onComposed(fraction)
+}
+
+@Composable
+private fun IsolatedFineScrubIndicator(
+    visible: Boolean,
+    isFineScrubbing: Boolean,
+    frameDurationMs: Long,
+    currentPositionMs: () -> Long,
+    sliderTargetPositionMs: LongState,
+    fineScrubOffsetMs: LongState,
+    formattedPreviewPosition: State<String>,
+    onContainerComposed: () -> Unit,
+    onStaticHintComposed: () -> Unit,
+    onPositionTextComposed: (String) -> Unit
+) {
+    if (!visible) return
+    onContainerComposed()
+    IsolatedScrubIndicatorPositionTextLeaf(
+        isFineScrubbing = isFineScrubbing,
+        frameDurationMs = frameDurationMs,
+        currentPositionMs = currentPositionMs,
+        sliderTargetPositionMs = sliderTargetPositionMs,
+        fineScrubOffsetMs = fineScrubOffsetMs,
+        formattedPreviewPosition = formattedPreviewPosition,
+        onComposed = onPositionTextComposed
+    )
+    IsolatedScrubIndicatorStaticHintLeaf(
+        isFineScrubbing = isFineScrubbing,
+        onComposed = onStaticHintComposed
+    )
+}
+
+@Composable
+private fun IsolatedScrubIndicatorPositionTextLeaf(
+    isFineScrubbing: Boolean,
+    frameDurationMs: Long,
+    currentPositionMs: () -> Long,
+    sliderTargetPositionMs: LongState,
+    fineScrubOffsetMs: LongState,
+    formattedPreviewPosition: State<String>,
+    onComposed: (String) -> Unit
+) {
+    val previewTimeText = formattedPreviewPosition.value
+    val text = if (isFineScrubbing) {
+        val offsetText = "%+d".format(fineScrubOffsetMs.longValue)
+        if (frameDurationMs > 0L) {
+            val targetMs = sliderTargetPositionMs.longValue
+            val previewMs = if (targetMs != NO_SCRUB_TARGET_MS) targetMs else currentPositionMs()
+            val frameNumber = previewMs / frameDurationMs
+            "Fine Scrubbing: $previewTimeText  F#$frameNumber ($offsetText ms)"
+        } else {
+            "Fine Scrubbing: $previewTimeText ($offsetText ms)"
+        }
+    } else {
+        "Scrubbing: $previewTimeText"
+    }
+    onComposed(text)
+}
+
+@Composable
+private fun IsolatedScrubIndicatorStaticHintLeaf(
+    isFineScrubbing: Boolean,
+    onComposed: () -> Unit
+) {
+    onComposed()
+    if (isFineScrubbing) { /* Swipe down hint */ }
+}
+
+@Composable
+private fun IsolatedScrubCurrentTimeLeaf(
+    currentPositionMs: () -> Long,
+    isSliderDragging: Boolean,
+    isFineScrubbing: Boolean,
+    formattedPreviewPosition: State<String>,
+    onComposed: (String) -> Unit
+) {
+    val text = if (isSliderDragging || isFineScrubbing) {
+        formattedPreviewPosition.value
+    } else {
+        FileUtils.formatDuration(currentPositionMs())
+    }
+    onComposed(text)
 }
 
 @Composable
