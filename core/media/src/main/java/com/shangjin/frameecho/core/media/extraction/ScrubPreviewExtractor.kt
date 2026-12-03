@@ -10,13 +10,28 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.inspector.FrameExtractor as Media3FrameExtractor
 import com.google.common.util.concurrent.ListenableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
+
+internal interface PreviewDecoderSession : AutoCloseable {
+    suspend fun extractFrame(positionMs: Long): Bitmap?
+    override fun close()
+}
+
+internal fun interface PreviewSessionFactory {
+    fun create(
+        videoUri: Uri,
+        previewShortSidePx: Int,
+        mediaCodecSelector: MediaCodecSelector
+    ): PreviewDecoderSession
+}
 
 /**
  * Frame source for the seek-bar preview overlay.
@@ -36,15 +51,32 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * previews only have to keep up with a moving finger, and the exact frame comes from the
  * real player once the drag settles.
  *
+ * Hardware decoding ([MediaCodecSelector.DEFAULT]) is preferred so high-resolution (1080p/4K/8K)
+ * frames stay on the GPU pipeline instead of software-decoding full-resolution buffers on the CPU.
+ * Because Media3's internal `FrameExtractorRenderer` does not enable decoder fallback, if the
+ * hardware codec fails (for example when concurrent codec instances are exhausted while the main
+ * player holds the sole hardware decoder), the session automatically falls back once to
+ * [MediaCodecSelector.PREFER_SOFTWARE] for the active URI.
+ *
  * Not thread-safe. Create, use and [release] from a single thread (the main thread).
  */
-class ScrubPreviewExtractor(
-    private val context: Context,
-    private val previewShortSidePx: Int = DEFAULT_PREVIEW_SHORT_SIDE_PX
+class ScrubPreviewExtractor internal constructor(
+    private val previewShortSidePx: Int = DEFAULT_PREVIEW_SHORT_SIDE_PX,
+    private val sessionFactory: PreviewSessionFactory
 ) {
 
-    private var extractor: Media3FrameExtractor? = null
+    constructor(
+        context: Context,
+        previewShortSidePx: Int = DEFAULT_PREVIEW_SHORT_SIDE_PX
+    ) : this(
+        previewShortSidePx = previewShortSidePx,
+        sessionFactory = defaultPreviewSessionFactory(context)
+    )
+
+    private var session: PreviewDecoderSession? = null
     private var preparedUri: Uri? = null
+    private var activeCodecSelector: MediaCodecSelector = MediaCodecSelector.DEFAULT
+    private var isWarmedUp: Boolean = false
 
     companion object {
         /**
@@ -59,14 +91,38 @@ class ScrubPreviewExtractor(
      * switching URIs closes the previous session.
      */
     fun prepare(videoUri: Uri) {
-        if (preparedUri == videoUri && extractor != null) return
+        if (preparedUri == videoUri && session != null) return
         release()
-        extractor = Media3FrameExtractor.Builder(context, MediaItem.fromUri(videoUri))
-            .setEffects(listOf<Effect>(Presentation.createForShortSide(previewShortSidePx)))
-            // Keyframe-accurate: a preview that keeps up beats a preview that is exact.
-            .setSeekParameters(SeekParameters.CLOSEST_SYNC)
-            .build()
         preparedUri = videoUri
+        isWarmedUp = false
+        session = try {
+            activeCodecSelector = MediaCodecSelector.DEFAULT
+            sessionFactory.create(videoUri, previewShortSidePx, MediaCodecSelector.DEFAULT)
+        } catch (_: Exception) {
+            try {
+                activeCodecSelector = MediaCodecSelector.PREFER_SOFTWARE
+                sessionFactory.create(
+                    videoUri,
+                    previewShortSidePx,
+                    MediaCodecSelector.PREFER_SOFTWARE
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    /**
+     * Pre-initialize the underlying Media3 `ExoPlayer` and media source at `0ms` while the
+     * user's finger is still pressing the slider before crossing touch slop.
+     *
+     * Uses `getFrame(0L)` rather than `getThumbnail()` so videos carrying non-zero cover
+     * metadata don't pay a second seek after the mandatory `0ms` preparation decode.
+     * Idempotent for an already-warmed session.
+     */
+    suspend fun warmUp() {
+        if (session == null || isWarmedUp) return
+        extractWithFallback(0L)
     }
 
     /**
@@ -79,42 +135,132 @@ class ScrubPreviewExtractor(
      * @return the frame, or null if this extractor has no session or extraction failed.
      */
     suspend fun frameAt(positionMs: Long): Bitmap? {
-        val current = extractor ?: return null
-        return current.getFrame(positionMs).awaitOrNull()?.bitmap
+        if (session == null) return null
+        return extractWithFallback(positionMs)
     }
 
     /** Close the decoding session, freeing its decoder and GL context. */
     fun release() {
-        extractor?.let { open ->
-            try {
-                open.close()
+        val openSession = session
+        session = null
+        preparedUri = null
+        activeCodecSelector = MediaCodecSelector.DEFAULT
+        isWarmedUp = false
+        openSession?.closeQuietly()
+    }
+
+    private suspend fun extractWithFallback(positionMs: Long): Bitmap? {
+        val currentSession = session ?: return null
+        val uri = preparedUri ?: return null
+        return try {
+            val bitmap = currentSession.extractFrame(positionMs)
+            if (bitmap != null) {
+                isWarmedUp = true
+            }
+            bitmap
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            currentSession.closeQuietly()
+            if (session !== currentSession || preparedUri != uri) {
+                return null
+            }
+            if (activeCodecSelector !== MediaCodecSelector.DEFAULT) {
+                session = null
+                isWarmedUp = false
+                return null
+            }
+            val softwareSession = try {
+                sessionFactory.create(
+                    uri,
+                    previewShortSidePx,
+                    MediaCodecSelector.PREFER_SOFTWARE
+                )
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
-                // Nothing useful to do — the session is being discarded either way.
+                session = null
+                isWarmedUp = false
+                return null
+            }
+            session = softwareSession
+            activeCodecSelector = MediaCodecSelector.PREFER_SOFTWARE
+            isWarmedUp = false
+            try {
+                val bitmap = softwareSession.extractFrame(positionMs)
+                if (bitmap != null) {
+                    isWarmedUp = true
+                }
+                bitmap
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                softwareSession.closeQuietly()
+                if (session === softwareSession) {
+                    session = null
+                    isWarmedUp = false
+                }
+                null
             }
         }
-        extractor = null
-        preparedUri = null
+    }
+}
+
+internal fun createMedia3PreviewExtractor(
+    context: Context,
+    videoUri: Uri,
+    previewShortSidePx: Int,
+    mediaCodecSelector: MediaCodecSelector
+): Media3FrameExtractor =
+    Media3FrameExtractor.Builder(context, MediaItem.fromUri(videoUri))
+        .setEffects(listOf<Effect>(Presentation.createForShortSide(previewShortSidePx)))
+        // Keyframe-accurate: a preview that keeps up beats a preview that is exact.
+        .setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        .setMediaCodecSelector(mediaCodecSelector)
+        .build()
+
+private fun defaultPreviewSessionFactory(context: Context): PreviewSessionFactory =
+    PreviewSessionFactory { videoUri, previewShortSidePx, mediaCodecSelector ->
+        val extractor = createMedia3PreviewExtractor(
+            context = context,
+            videoUri = videoUri,
+            previewShortSidePx = previewShortSidePx,
+            mediaCodecSelector = mediaCodecSelector
+        )
+        object : PreviewDecoderSession {
+            override suspend fun extractFrame(positionMs: Long): Bitmap? =
+                extractor.getFrame(positionMs).awaitFrameBitmap()
+
+            override fun close() {
+                extractor.close()
+            }
+        }
+    }
+
+private fun PreviewDecoderSession.closeQuietly() {
+    try {
+        close()
+    } catch (_: Exception) {
+        // Nothing useful to do — the session is being discarded either way.
     }
 }
 
 /**
- * Await a [ListenableFuture], mapping failures to null.
- *
- * Extraction failing (unsupported codec, DRM, a transient decoder error) must not take
- * the scrub gesture down with it — the caller falls back to seeking the player.
+ * Await a [ListenableFuture] frame, unwrapping [ExecutionException] so [ScrubPreviewExtractor]
+ * can distinguish hardware codec failures (eligible for software fallback) from cancellation.
  */
-private suspend fun <T> ListenableFuture<T>.awaitOrNull(): T? =
+private suspend fun ListenableFuture<Media3FrameExtractor.Frame>.awaitFrameBitmap(): Bitmap? =
     suspendCancellableCoroutine { continuation ->
         addListener(
             {
                 try {
-                    continuation.resume(get())
+                    continuation.resume(get()?.bitmap)
                 } catch (e: ExecutionException) {
-                    continuation.resume(null)
-                } catch (e: InterruptedException) {
-                    continuation.resumeWithException(e)
+                    continuation.resumeWithException(e.cause ?: e)
                 } catch (e: java.util.concurrent.CancellationException) {
                     continuation.cancel(e)
+                } catch (t: Throwable) {
+                    continuation.resumeWithException(t)
                 }
             },
             Executor { it.run() }

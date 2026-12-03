@@ -41,6 +41,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 class PlaybackControlsTest {
@@ -220,6 +221,28 @@ class PlaybackControlsTest {
         assertEquals(2, providerInvocations)
         assertEquals(2, targetStateReads)
         assertEquals(1, localFractionStateReads)
+    }
+
+    @Test
+    fun testTryAcquireScrubDragStart_firesOncePerGestureAndSuppressesDuringExport() {
+        val gate = AtomicBoolean(false)
+
+        // Export in progress suppresses pointer-down warm-up without latching the gate
+        assertFalse(tryAcquireScrubDragStart(gate, isExporting = true, isSliderDragging = false))
+        assertFalse(gate.get())
+
+        // Pointer-down before touch-slop acquires gate and triggers onDragStarted once
+        assertTrue(tryAcquireScrubDragStart(gate, isExporting = false, isSliderDragging = false))
+        assertTrue(gate.get())
+
+        // Subsequent initial onSliderValueChange in the same gesture is deduplicated
+        assertFalse(tryAcquireScrubDragStart(gate, isExporting = false, isSliderDragging = false))
+        // Active drag also suppresses re-triggering
+        assertFalse(tryAcquireScrubDragStart(gate, isExporting = false, isSliderDragging = true))
+
+        // Gesture completion resets gate so next touch gesture warms up again
+        gate.set(false)
+        assertTrue(tryAcquireScrubDragStart(gate, isExporting = false, isSliderDragging = false))
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

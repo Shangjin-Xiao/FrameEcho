@@ -9,6 +9,7 @@ import androidx.media3.common.PlaybackException
 import com.shangjin.frameecho.app.intent.InboundVideoError
 import com.shangjin.frameecho.core.media.export.FrameExporter
 import com.shangjin.frameecho.core.media.extraction.FrameExtractor
+import com.shangjin.frameecho.core.media.extraction.ScrubPreviewExtractor
 import com.shangjin.frameecho.core.model.CapturedFrame
 import com.shangjin.frameecho.core.model.ExportFormat
 import com.shangjin.frameecho.core.model.ExportResult
@@ -55,14 +56,16 @@ class PlayerViewModelTest {
     private lateinit var viewModel: PlayerViewModel
     private lateinit var frameExtractor: FrameExtractor
     private lateinit var frameExporter: FrameExporter
+    private lateinit var scrubPreviewExtractor: ScrubPreviewExtractor
 
     @Before
     fun setup() {
         Dispatchers.setMain(testDispatcher)
         frameExtractor = mockk(relaxed = true)
         frameExporter = mockk(relaxed = true)
+        scrubPreviewExtractor = mockk(relaxed = true)
         viewModel = PlayerViewModel()
-        viewModel.setDependenciesForTesting(frameExtractor, frameExporter)
+        viewModel.setDependenciesForTesting(frameExtractor, frameExporter) { scrubPreviewExtractor }
     }
 
     @After
@@ -1327,5 +1330,132 @@ class PlayerViewModelTest {
         viewModel.onCleared()
 
         verify(atLeast = 1) { frameExtractor.releaseSession() }
+    }
+
+    @Test
+    fun `beginScrubPreview prepares extractor and runs warmUp when no target frame is queued`() = runTest {
+        val uri = mockk<Uri>()
+        val previewBitmap = mockk<Bitmap>(relaxed = true)
+        coEvery { scrubPreviewExtractor.frameAt(3_500L) } returns previewBitmap
+
+        viewModel.setVideoUri(uri)
+        viewModel.beginScrubPreview()
+
+        verify(exactly = 1) { scrubPreviewExtractor.prepare(uri) }
+        coVerify(exactly = 1) { scrubPreviewExtractor.warmUp() }
+        coVerify(exactly = 0) { scrubPreviewExtractor.frameAt(any()) }
+
+        viewModel.requestScrubPreview(3_500L)
+        coVerify(exactly = 1) { scrubPreviewExtractor.warmUp() }
+        coVerify(exactly = 1) { scrubPreviewExtractor.frameAt(3_500L) }
+        assertSame(previewBitmap, viewModel.scrubPreview.value)
+    }
+
+    @Test
+    fun `requestScrubPreview skips redundant warmUp when target timestamp is already queued`() = runTest {
+        val uri = mockk<Uri>()
+        val previewBitmap = mockk<Bitmap>(relaxed = true)
+        coEvery { scrubPreviewExtractor.frameAt(6_000L) } returns previewBitmap
+
+        viewModel.setVideoUri(uri)
+        viewModel.requestScrubPreview(6_000L)
+
+        verify(exactly = 1) { scrubPreviewExtractor.prepare(uri) }
+        coVerify(exactly = 0) { scrubPreviewExtractor.warmUp() }
+        coVerify(exactly = 1) { scrubPreviewExtractor.frameAt(6_000L) }
+        assertSame(previewBitmap, viewModel.scrubPreview.value)
+    }
+
+    @Test
+    fun `beginScrubPreview followed by queued request before worker dispatch skips warmUp`() {
+        val standardDispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(standardDispatcher)
+        runTest(standardDispatcher) {
+            val localViewModel = PlayerViewModel()
+            val localScrubExtractor = mockk<ScrubPreviewExtractor>(relaxed = true)
+            val previewBitmap = mockk<Bitmap>(relaxed = true)
+            coEvery { localScrubExtractor.frameAt(7_500L) } returns previewBitmap
+            localViewModel.setDependenciesForTesting(frameExtractor, frameExporter) {
+                localScrubExtractor
+            }
+
+            val uri = mockk<Uri>()
+            localViewModel.setVideoUri(uri)
+
+            localViewModel.beginScrubPreview()
+            localViewModel.requestScrubPreview(7_500L)
+            runCurrent()
+
+            verify(exactly = 1) { localScrubExtractor.prepare(uri) }
+            coVerify(exactly = 0) { localScrubExtractor.warmUp() }
+            coVerify(exactly = 1) { localScrubExtractor.frameAt(7_500L) }
+            assertSame(previewBitmap, localViewModel.scrubPreview.value)
+        }
+    }
+
+    @Test
+    fun `press without drag releases scrub preview extractor after 10s idle timeout while active drag cancels timer`() {
+        val standardDispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(standardDispatcher)
+        runTest(standardDispatcher) {
+            val localViewModel = PlayerViewModel()
+            val localScrubExtractor = mockk<ScrubPreviewExtractor>(relaxed = true)
+            val previewBitmap = mockk<Bitmap>(relaxed = true)
+            coEvery { localScrubExtractor.frameAt(4_000L) } returns previewBitmap
+            localViewModel.setDependenciesForTesting(frameExtractor, frameExporter) {
+                localScrubExtractor
+            }
+
+            val uri = mockk<Uri>()
+            localViewModel.setVideoUri(uri)
+
+            // 1. User taps/presses slider without dragging: warmUp runs and session releases after 10,000ms
+            localViewModel.beginScrubPreview()
+            runCurrent()
+            coVerify(exactly = 1) { localScrubExtractor.warmUp() }
+            verify(exactly = 0) { localScrubExtractor.release() }
+
+            advanceTimeBy(PlayerViewModel.SCRUB_PREVIEW_IDLE_RELEASE_MS - 1L)
+            runCurrent()
+            verify(exactly = 0) { localScrubExtractor.release() }
+
+            advanceTimeBy(1L)
+            runCurrent()
+            verify(atLeast = 1) { localScrubExtractor.release() }
+
+            // 2. Press followed by actual drag cancels press-time idle timer until clearScrubPreview()
+            val secondScrubExtractor = mockk<ScrubPreviewExtractor>(relaxed = true)
+            coEvery { secondScrubExtractor.frameAt(4_000L) } returns previewBitmap
+            localViewModel.setDependenciesForTesting(frameExtractor, frameExporter) {
+                secondScrubExtractor
+            }
+
+            localViewModel.beginScrubPreview()
+            runCurrent()
+            advanceTimeBy(5_000L)
+            runCurrent()
+
+            // Actual drag request arrives at 5s -> cancels the press-time 10s timer
+            localViewModel.requestScrubPreview(4_000L)
+            runCurrent()
+            assertSame(previewBitmap, localViewModel.scrubPreview.value)
+
+            // 8s later (13s after press) while still dragging -> session must NOT be released
+            advanceTimeBy(8_000L)
+            runCurrent()
+            verify(exactly = 0) { secondScrubExtractor.release() }
+
+            // Drag finishes and exact seek settles -> clearScrubPreview() re-arms 10s idle timer
+            localViewModel.clearScrubPreview()
+            assertNull(localViewModel.scrubPreview.value)
+
+            advanceTimeBy(PlayerViewModel.SCRUB_PREVIEW_IDLE_RELEASE_MS - 1L)
+            runCurrent()
+            verify(exactly = 0) { secondScrubExtractor.release() }
+
+            advanceTimeBy(1L)
+            runCurrent()
+            verify(atLeast = 1) { secondScrubExtractor.release() }
+        }
     }
 }

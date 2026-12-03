@@ -141,6 +141,7 @@ class PlayerViewModel : ViewModel() {
 
     // ── Scrub preview ───────────────────────────────────────────────────
     private var scrubPreviewExtractor: ScrubPreviewExtractor? = null
+    private var scrubPreviewExtractorFactory: (() -> ScrubPreviewExtractor)? = null
     private var scrubPreviewJob: Job? = null
     private var scrubPreviewIdleJob: Job? = null
     /** Conflated: while one frame is being extracted, only the newest target survives. */
@@ -225,9 +226,14 @@ class PlayerViewModel : ViewModel() {
     /**
      * Inject dependencies for testing.
      */
-    fun setDependenciesForTesting(extractor: FrameExtractor, exporter: FrameExporter) {
+    fun setDependenciesForTesting(
+        extractor: FrameExtractor,
+        exporter: FrameExporter,
+        scrubPreviewExtractorFactory: (() -> ScrubPreviewExtractor)? = null
+    ) {
         this.frameExtractor = extractor
         this.frameExporter = exporter
+        this.scrubPreviewExtractorFactory = scrubPreviewExtractorFactory
     }
 
     fun setVideoUri(uri: Uri) {
@@ -655,10 +661,11 @@ class PlayerViewModel : ViewModel() {
     // ── Scrub preview ───────────────────────────────────────────────────
 
     /**
-     * Open the preview session as a drag begins.
+     * Open the preview session as a press/drag begins.
      *
-     * Called on drag start rather than lazily on the first frame request so the decoding
-     * session is warming up while the finger is still on its way.
+     * Called on pointer-down rather than lazily on the first frame request so the decoding
+     * session warms up while the finger is still crossing touch slop. Also arms an idle
+     * release timer in case the user taps and lifts without ever dragging.
      */
     fun beginScrubPreview() {
         scrubPreviewIdleJob?.cancel()
@@ -669,6 +676,9 @@ class PlayerViewModel : ViewModel() {
         scrubPreviewGeneration++
         _scrubPreview.value = null
         startScrubPreviewWorker()
+        if (scrubPreviewJob?.isActive == true || scrubPreviewExtractor != null) {
+            scheduleScrubPreviewIdleRelease()
+        }
     }
 
     /**
@@ -677,8 +687,9 @@ class PlayerViewModel : ViewModel() {
      * so the preview always heads for where the finger is now.
      */
     fun requestScrubPreview(positionMs: Long) {
-        startScrubPreviewWorker()
-        scrubRequests?.trySend(positionMs)
+        scrubPreviewIdleJob?.cancel()
+        scrubPreviewIdleJob = null
+        startScrubPreviewWorker(initialPositionMs = positionMs)
     }
 
     /**
@@ -689,6 +700,12 @@ class PlayerViewModel : ViewModel() {
     fun clearScrubPreview() {
         scrubPreviewGeneration++
         _scrubPreview.value = null
+        if (scrubPreviewJob?.isActive == true || scrubPreviewExtractor != null) {
+            scheduleScrubPreviewIdleRelease()
+        }
+    }
+
+    private fun scheduleScrubPreviewIdleRelease() {
         scrubPreviewIdleJob?.cancel()
         scrubPreviewIdleJob = viewModelScope.launch {
             delay(SCRUB_PREVIEW_IDLE_RELEASE_MS)
@@ -696,30 +713,41 @@ class PlayerViewModel : ViewModel() {
         }
     }
 
-    private fun startScrubPreviewWorker() {
-        if (scrubPreviewJob?.isActive == true) return
+    private fun startScrubPreviewWorker(initialPositionMs: Long? = null) {
+        if (scrubPreviewJob?.isActive == true) {
+            if (initialPositionMs != null) {
+                scrubRequests?.trySend(initialPositionMs)
+            }
+            return
+        }
         val uri = _uiState.value.videoUri ?: return
-        val context = appContext ?: return
+        val extractorFactory = scrubPreviewExtractorFactory
+            ?: appContext?.let { ctx -> { ScrubPreviewExtractor(ctx) } }
+        if (scrubPreviewExtractor == null && extractorFactory == null) return
 
         val requests = Channel<Long>(Channel.CONFLATED)
+        if (initialPositionMs != null) {
+            requests.trySend(initialPositionMs)
+        }
         scrubRequests = requests
         scrubPreviewJob = viewModelScope.launch {
-            val extractor = scrubPreviewExtractor ?: ScrubPreviewExtractor(context).also {
+            val extractor = scrubPreviewExtractor ?: extractorFactory!!.invoke().also {
                 scrubPreviewExtractor = it
             }
             try {
                 extractor.prepare(uri)
+                val initialTargetMs = requests.tryReceive().getOrNull()
+                if (initialTargetMs != null) {
+                    decodeAndPublishScrubPreview(extractor, initialTargetMs)
+                } else {
+                    extractor.warmUp()
+                }
                 // Awaiting each frame before taking the next request is what paces this:
                 // one extraction in flight, newest target wins. Firing requests faster
                 // than the decoder can serve them only builds a backlog the user then
                 // has to wait out.
                 for (positionMs in requests) {
-                    val generation = scrubPreviewGeneration
-                    val bitmap = extractor.frameAt(positionMs) ?: continue
-                    // The preview was retired while this frame was being decoded — the
-                    // player owns the surface again, so this result is no longer wanted.
-                    if (generation != scrubPreviewGeneration) continue
-                    _scrubPreview.value = bitmap
+                    decodeAndPublishScrubPreview(extractor, positionMs)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -727,7 +755,11 @@ class PlayerViewModel : ViewModel() {
                 // Preview is an optimisation, not a requirement — the UI falls back to
                 // seeking the player when no preview arrives.
                 appContext?.let { ctx ->
-                    LogUtils.w(ctx, "PlayerViewModel", "Scrub preview unavailable", e)
+                    try {
+                        LogUtils.w(ctx, "PlayerViewModel", "Scrub preview unavailable", e)
+                    } catch (_: RuntimeException) {
+                        // android.util.Log may be unmocked in local JVM unit tests.
+                    }
                 }
                 _scrubPreview.value = null
             } finally {
@@ -745,6 +777,18 @@ class PlayerViewModel : ViewModel() {
                 }
             }
         }
+    }
+
+    private suspend fun decodeAndPublishScrubPreview(
+        extractor: ScrubPreviewExtractor,
+        positionMs: Long
+    ) {
+        val generation = scrubPreviewGeneration
+        val bitmap = extractor.frameAt(positionMs) ?: return
+        // The preview was retired while this frame was being decoded — the
+        // player owns the surface again, so this result is no longer wanted.
+        if (generation != scrubPreviewGeneration) return
+        _scrubPreview.value = bitmap
     }
 
     /**
