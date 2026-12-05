@@ -542,8 +542,9 @@ fun PlayerScreen(
                             if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                         },
                         onSeekTo = { exoPlayer.seekTo(it) },
-                        // Warm the preview decoding session up while the finger is still
-                        // on its way, so the first preview lands as early as possible.
+                        // Pre-warm the preview decoding session on pointer-down before touch-slop
+                        // confirmation, while keeping onDragStarted for confirmed slider drags.
+                        onSliderPressStarted = { viewModel.warmUpScrubPreview() },
                         onDragStarted = { viewModel.beginScrubPreview() },
                         onDragEnded = { /* preview retires when the final seek renders */ },
                         onScrubStateChanged = { scrubbing, posMs, isFine ->
