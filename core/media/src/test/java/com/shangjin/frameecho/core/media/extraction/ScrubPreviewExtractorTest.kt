@@ -1,10 +1,29 @@
 package com.shangjin.frameecho.core.media.extraction
 
+import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Bundle
+import android.util.Log
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.decoder.DecoderException
+import androidx.media3.effect.Presentation
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.inspector.FrameExtractor as Media3FrameExtractor
+import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkConstructor
+import io.mockk.mockkStatic
+import io.mockk.slot
+import io.mockk.unmockkConstructor
+import io.mockk.unmockkStatic
+import io.mockk.verify
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -59,7 +78,9 @@ class ScrubPreviewExtractorTest {
             }
         )
 
+        assertTrue(extractor.isSessionUnavailable)
         extractor.prepare(uri)
+        assertFalse(extractor.isSessionUnavailable)
         assertEquals(1, createdSessions.size)
         assertSame(uri, createdSessions.single().uri)
         assertEquals(360, createdSessions.single().shortSidePx)
@@ -75,6 +96,7 @@ class ScrubPreviewExtractorTest {
         assertEquals(listOf(0L, 4_200L), createdSessions.single().requestedPositions)
 
         extractor.release()
+        assertTrue(extractor.isSessionUnavailable)
         assertEquals(1, createdSessions.single().closeCount)
     }
 
@@ -89,7 +111,7 @@ class ScrubPreviewExtractorTest {
             sessionFactory = PreviewSessionFactory { targetUri, shortSidePx, selector ->
                 FakePreviewSession(targetUri, shortSidePx, selector) { posMs ->
                     if (selector === MediaCodecSelector.DEFAULT) {
-                        throw IllegalStateException("Hardware codec instance limit reached")
+                        throw DecoderException("Hardware codec instance limit reached")
                     }
                     if (posMs == 0L) warmBitmap else targetBitmap
                 }.also { createdSessions.add(it) }
@@ -127,7 +149,7 @@ class ScrubPreviewExtractorTest {
             sessionFactory = PreviewSessionFactory { targetUri, shortSidePx, selector ->
                 FakePreviewSession(targetUri, shortSidePx, selector) { _ ->
                     if (selector === MediaCodecSelector.DEFAULT) {
-                        throw RuntimeException("MediaCodecVideoDecoderException")
+                        throw DecoderException("MediaCodecVideoDecoderException")
                     }
                     fallbackBitmap
                 }.also { createdSessions.add(it) }
@@ -153,31 +175,169 @@ class ScrubPreviewExtractorTest {
     }
 
     @Test
-    fun `returns null safely and closes both sessions when hardware and software decoders both fail`() = runTest {
+    fun `transient non-codec error retries hardware session without degrading to PREFER_SOFTWARE`() = runTest {
         val uri = mockk<Uri>()
+        val recoveredBitmap = mockk<Bitmap>(relaxed = true)
         val createdSessions = mutableListOf<FakePreviewSession>()
+        var attempts = 0
 
         val extractor = ScrubPreviewExtractor(
             sessionFactory = PreviewSessionFactory { targetUri, shortSidePx, selector ->
                 FakePreviewSession(targetUri, shortSidePx, selector) {
-                    throw IllegalStateException("Unsupported profile on $selector")
+                    attempts += 1
+                    if (attempts == 1) {
+                        throw IOException("Transient seek read error")
+                    }
+                    recoveredBitmap
                 }.also { createdSessions.add(it) }
             }
         )
 
         extractor.prepare(uri)
+        val firstFrame = extractor.frameAt(3_200L)
+        val secondFrame = extractor.frameAt(6_400L)
+
+        assertSame(recoveredBitmap, firstFrame)
+        assertSame(recoveredBitmap, secondFrame)
+        assertEquals(2, createdSessions.size)
+        assertSame(MediaCodecSelector.DEFAULT, createdSessions[0].selector)
+        assertEquals(1, createdSessions[0].closeCount)
+        assertSame(MediaCodecSelector.DEFAULT, createdSessions[1].selector)
+        assertEquals(0, createdSessions[1].closeCount)
+        assertEquals(listOf(3_200L, 6_400L), createdSessions[1].requestedPositions)
+        assertFalse(createdSessions.any { it.selector === MediaCodecSelector.PREFER_SOFTWARE })
+    }
+
+    private fun testPlaybackException(
+        message: String,
+        cause: Throwable?,
+        errorCode: Int
+    ): PlaybackException = object : PlaybackException(
+        message,
+        cause,
+        errorCode,
+        mockk<Bundle>(relaxed = true),
+        0L
+    ) {}
+
+    @Test
+    fun `isDecoderRelatedFailure distinguishes Media3 codec errors from transient IO and timeout errors`() {
+        val decoderPlaybackException = testPlaybackException(
+            "Decoder init failed",
+            null,
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+        )
+        val frameProcessorPlaybackException = testPlaybackException(
+            "GL shader failure",
+            null,
+            PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
+        )
+        val ioPlaybackException = testPlaybackException(
+            "Source read failure",
+            IOException("EIO"),
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+        )
+        val timeoutPlaybackException = testPlaybackException(
+            "Player seek timed out",
+            null,
+            PlaybackException.ERROR_CODE_TIMEOUT
+        )
+
+        assertTrue(isDecoderRelatedFailure(decoderPlaybackException))
+        assertTrue(isDecoderRelatedFailure(frameProcessorPlaybackException))
+        assertTrue(isDecoderRelatedFailure(RuntimeException(DecoderException("Nested codec error"))))
+        assertFalse(isDecoderRelatedFailure(ioPlaybackException))
+        assertFalse(isDecoderRelatedFailure(timeoutPlaybackException))
+        assertFalse(isDecoderRelatedFailure(IOException("Transient file glitch")))
+        assertFalse(isDecoderRelatedFailure(IllegalStateException("Transient seek state")))
+    }
+
+    @Test
+    fun `returns null safely, records diagnostics, and marks session unavailable when both decoders fail`() = runTest {
+        val uri = mockk<Uri>()
+        val createdSessions = mutableListOf<FakePreviewSession>()
+        val recordedDiagnostics = mutableListOf<Pair<String, Throwable>>()
+
+        val extractor = ScrubPreviewExtractor(
+            sessionFactory = PreviewSessionFactory { targetUri, shortSidePx, selector ->
+                FakePreviewSession(targetUri, shortSidePx, selector) {
+                    throw DecoderException("Unsupported profile on $selector")
+                }.also { createdSessions.add(it) }
+            },
+            onTerminalFailure = { msg, err ->
+                recordedDiagnostics.add(msg to err)
+            }
+        )
+
+        extractor.prepare(uri)
+        assertFalse(extractor.isSessionUnavailable)
         val frame = extractor.frameAt(3_000L)
 
         assertNull(frame)
+        assertTrue(extractor.isSessionUnavailable)
         assertEquals(2, createdSessions.size)
         assertSame(MediaCodecSelector.DEFAULT, createdSessions[0].selector)
         assertEquals(1, createdSessions[0].closeCount)
         assertSame(MediaCodecSelector.PREFER_SOFTWARE, createdSessions[1].selector)
         assertEquals(1, createdSessions[1].closeCount)
 
-        // Further frameAt calls within the same failed session short-circuit without thrashing codecs
+        assertEquals(1, recordedDiagnostics.size)
+        assertTrue(recordedDiagnostics.single().first.contains("3000ms"))
+        assertTrue(recordedDiagnostics.single().second is DecoderException)
+        assertEquals(1, recordedDiagnostics.single().second.suppressed.size)
+
+        // Further frameAt calls on an unprepared session short-circuit until prepare() is called again
         assertNull(extractor.frameAt(6_000L))
         assertEquals(2, createdSessions.size)
+    }
+
+    @Test
+    fun `in-flight warmUp is immediately superseded by frameAt without waiting for 0ms completion`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val uri = mockk<Uri>()
+            val hungWarmUpGate = CompletableDeferred<Bitmap?>()
+            val targetBitmap = mockk<Bitmap>(relaxed = true)
+            val createdSessions = mutableListOf<FakePreviewSession>()
+            var warmUpCancelled = false
+
+            val extractor = ScrubPreviewExtractor(
+                sessionFactory = PreviewSessionFactory { targetUri, shortSidePx, selector ->
+                    FakePreviewSession(targetUri, shortSidePx, selector) { posMs ->
+                        if (posMs == 0L) {
+                            try {
+                                hungWarmUpGate.await()
+                            } catch (e: CancellationException) {
+                                warmUpCancelled = true
+                                throw e
+                            }
+                        } else {
+                            targetBitmap
+                        }
+                    }.also { createdSessions.add(it) }
+                }
+            )
+
+            extractor.prepare(uri)
+            val warmJob = launch { extractor.warmUp() }
+            runCurrent()
+            assertEquals(listOf(0L), createdSessions.single().requestedPositions)
+            assertTrue(warmJob.isActive)
+
+            var extractedTarget: Bitmap? = null
+            val targetJob = launch {
+                extractedTarget = extractor.frameAt(5_400L)
+            }
+            runCurrent()
+
+            assertTrue(warmUpCancelled)
+            assertTrue(warmJob.isCompleted)
+            assertFalse(warmJob.isCancelled)
+            assertTrue(targetJob.isCompleted)
+            assertSame(targetBitmap, extractedTarget)
+            assertEquals(1, createdSessions.size)
+            assertEquals(listOf(0L, 5_400L), createdSessions.single().requestedPositions)
+        }
     }
 
     @Test
@@ -226,7 +386,7 @@ class ScrubPreviewExtractorTest {
             sessionFactory = PreviewSessionFactory { targetUri, shortSidePx, selector ->
                 FakePreviewSession(targetUri, shortSidePx, selector) {
                     if (targetUri === uri1 && selector === MediaCodecSelector.DEFAULT) {
-                        throw RuntimeException("HW busy on uri1")
+                        throw DecoderException("HW busy on uri1")
                     }
                     bitmap
                 }.also { createdSessions.add(it) }
@@ -248,7 +408,73 @@ class ScrubPreviewExtractorTest {
     }
 
     @Test
-    fun `createMedia3PreviewExtractor configures Builder with setMediaCodecSelector and CLOSEST_SYNC`() {
+    fun `createMedia3PreviewExtractor passes exact MediaCodecSelector argument and CLOSEST_SYNC to Builder`() {
+        mockkStatic(MediaItem::class, Presentation::class, Log::class)
+        mockkConstructor(Media3FrameExtractor.Builder::class)
+        try {
+            val context = mockk<Context>(relaxed = true) {
+                every { applicationInfo } returns ApplicationInfo()
+            }
+            val uri = mockk<Uri>()
+            val fakeMediaItem = mockk<MediaItem>()
+            val fakePresentation = mockk<Presentation>()
+            val builtExtractor = mockk<Media3FrameExtractor>(relaxed = true)
+            val effectsSlot = slot<List<Effect>>()
+            val seekParamsSlot = slot<SeekParameters>()
+            val capturedSelectors = mutableListOf<MediaCodecSelector>()
+
+            every { Log.w(any(), any<String>()) } returns 0
+            every { Log.w(any(), any<String>(), any()) } returns 0
+            every { MediaItem.fromUri(uri) } returns fakeMediaItem
+            every { Presentation.createForShortSide(360) } returns fakePresentation
+            every { Presentation.createForShortSide(480) } returns fakePresentation
+            every {
+                anyConstructed<Media3FrameExtractor.Builder>().setEffects(capture(effectsSlot))
+            } answers { self as Media3FrameExtractor.Builder }
+            every {
+                anyConstructed<Media3FrameExtractor.Builder>().setSeekParameters(capture(seekParamsSlot))
+            } answers { self as Media3FrameExtractor.Builder }
+            every {
+                anyConstructed<Media3FrameExtractor.Builder>().setMediaCodecSelector(any())
+            } answers {
+                capturedSelectors.add(firstArg())
+                self as Media3FrameExtractor.Builder
+            }
+            every { anyConstructed<Media3FrameExtractor.Builder>().build() } returns builtExtractor
+
+            val customSelector = MediaCodecSelector { _, _, _ -> emptyList() }
+
+            assertSame(
+                builtExtractor,
+                createMedia3PreviewExtractor(context, uri, 360, MediaCodecSelector.DEFAULT)
+            )
+            assertSame(MediaCodecSelector.DEFAULT, capturedSelectors.last())
+            assertSame(SeekParameters.CLOSEST_SYNC, seekParamsSlot.captured)
+            assertEquals(listOf<Effect>(fakePresentation), effectsSlot.captured)
+
+            assertSame(
+                builtExtractor,
+                createMedia3PreviewExtractor(context, uri, 360, MediaCodecSelector.PREFER_SOFTWARE)
+            )
+            assertSame(MediaCodecSelector.PREFER_SOFTWARE, capturedSelectors.last())
+
+            assertSame(
+                builtExtractor,
+                createMedia3PreviewExtractor(context, uri, 360, customSelector)
+            )
+            assertSame(customSelector, capturedSelectors.last())
+
+            // Public Context constructor must wire MediaCodecSelector.DEFAULT on prepare(uri)
+            val publicExtractor = ScrubPreviewExtractor(context, 480)
+            publicExtractor.prepare(uri)
+            assertSame(MediaCodecSelector.DEFAULT, capturedSelectors.last())
+            verify { Presentation.createForShortSide(480) }
+        } finally {
+            unmockkConstructor(Media3FrameExtractor.Builder::class)
+            unmockkStatic(MediaItem::class, Presentation::class, Log::class)
+        }
+
+        // Also verify compiled bytecode forwards parameter slot #3 (mediaCodecSelector)
         val className = "com.shangjin.frameecho.core.media.extraction.ScrubPreviewExtractorKt"
         val resourcePath = className.replace('.', '/') + ".class"
         val classUrl = ScrubPreviewExtractor::class.java.classLoader!!.getResource(resourcePath)
@@ -269,16 +495,9 @@ class ScrubPreviewExtractorTest {
         assertEquals("javap failed: $disassembly", 0, process.waitFor())
 
         assertTrue(
-            "createMedia3PreviewExtractor must call Presentation.createForShortSide",
-            disassembly.contains("Presentation.createForShortSide")
-        )
-        assertTrue(
-            "createMedia3PreviewExtractor must configure SeekParameters.CLOSEST_SYNC",
-            disassembly.contains("SeekParameters.CLOSEST_SYNC")
-        )
-        assertTrue(
-            "createMedia3PreviewExtractor must pass MediaCodecSelector via Builder.setMediaCodecSelector",
-            disassembly.contains("FrameExtractor\$Builder.setMediaCodecSelector")
+            "createMedia3PreviewExtractor must load mediaCodecSelector argument (aload_3) before setMediaCodecSelector",
+            Regex("aload_3\\s+\\d+:\\s+invokevirtual.*FrameExtractor\\\$Builder\\.setMediaCodecSelector")
+                .containsMatchIn(disassembly)
         )
     }
 }

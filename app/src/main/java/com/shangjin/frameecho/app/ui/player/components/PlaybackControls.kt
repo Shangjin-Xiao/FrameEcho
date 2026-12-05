@@ -40,6 +40,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -121,6 +122,8 @@ fun PlaybackControls(
     isScrubPreviewLive: () -> Boolean = { false },
     /** Called when a frame-exact seek is issued, so the caller can retire the preview. */
     onExactSeekIssued: () -> Unit = {},
+    /** Called on initial slider pointer-down before touch-slop confirmation to warm up preview decoding. */
+    onSliderPressStarted: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val hapticFeedback = LocalHapticFeedback.current
@@ -132,8 +135,8 @@ fun PlaybackControls(
     var sliderDragStartFraction by remember { mutableFloatStateOf(0f) }
     var sliderDragStartPositionMs by remember { mutableLongStateOf(0L) }
     var wasPlayingBeforeSliderDrag by remember { mutableStateOf(false) }
-    // Per-gesture gate so pointer-down warm-up and initial onSliderValueChange don't double-fire.
-    val dragStartNotified = remember { AtomicBoolean(false) }
+    // Per-gesture gate so initial pointer-down warm-up fires at most once per touch gesture.
+    val pressWarmUpNotified = remember { AtomicBoolean(false) }
     val fineScrubOffsetMs = remember { mutableLongStateOf(0L) }
     val sliderTargetPositionMs = remember { mutableLongStateOf(NO_SCRUB_TARGET_MS) }
     // Local slider fraction for instant visual feedback during drag (bypasses StateFlow)
@@ -186,6 +189,7 @@ fun PlaybackControls(
     val currentOnScrubStateChanged by rememberUpdatedState(onScrubStateChanged)
     val currentIsScrubPreviewLive by rememberUpdatedState(isScrubPreviewLive)
     val currentOnExactSeekIssued by rememberUpdatedState(onExactSeekIssued)
+    val currentOnSliderPressStarted by rememberUpdatedState(onSliderPressStarted)
 
     // Lazily formatted millisecond preview string shared by ScrubIndicatorPositionText and
     // CurrentPositionText during scrubbing; never evaluated during passive playback.
@@ -278,14 +282,7 @@ fun PlaybackControls(
                 lastFrameBoundaryMs = if (activeFrameDurationMs > 0L) {
                     (startPositionMs / activeFrameDurationMs) * activeFrameDurationMs
                 } else startPositionMs
-                if (tryAcquireScrubDragStart(
-                        dragStartNotified = dragStartNotified,
-                        isExporting = currentIsExporting,
-                        isSliderDragging = false
-                    )
-                ) {
-                    currentOnDragStarted()
-                }
+                currentOnDragStarted()
             }
             isSliderDragging = true
             val newPosition = calculateScrubPosition(
@@ -330,7 +327,7 @@ fun PlaybackControls(
             currentOnExactSeekIssued()
             isSliderDragging = false
             isFineScrubbing = false
-            dragStartNotified.set(false)
+            pressWarmUpNotified.set(false)
             fineScrubOffsetMs.longValue = 0L
             sliderTargetPositionMs.longValue = NO_SCRUB_TARGET_MS
             currentOnScrubStateChanged(false, finalPosition, false)
@@ -356,70 +353,54 @@ fun PlaybackControls(
                 modifier = Modifier
                     .fillMaxWidth()
                     .pointerInput(Unit) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            if (tryAcquireScrubDragStart(
-                                    dragStartNotified = dragStartNotified,
-                                    isExporting = currentIsExporting,
-                                    isSliderDragging = isSliderDragging
-                                )
-                            ) {
-                                currentOnDragStarted()
-                            }
-                            val startY = down.position.y
-                            try {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull() ?: break
-                                    val verticalOffset = startY - change.position.y
-                                    val activeDurationMs = currentDurationMs
-                                    val activeFrameDurationMs = currentFrameDurationMs
-                                    if (!isFineScrubbing && verticalOffset > fineScrubThresholdPx) {
-                                        isFineScrubbing = true
-                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        // Anchor from current target so thumb doesn't jump
-                                        val targetMs = sliderTargetPositionMs.longValue
-                                        val anchorMs = if (targetMs != NO_SCRUB_TARGET_MS) {
-                                            targetMs
-                                        } else {
-                                            currentPositionProvider()
-                                        }
-                                        sliderDragStartFraction = if (activeDurationMs > 0L) {
-                                            anchorMs.toFloat() / activeDurationMs.toFloat()
-                                        } else 0f
-                                        sliderDragStartPositionMs = anchorMs
-                                        fineScrubOffsetMs.longValue = 0L
-                                        // Initialize frame boundary tracking
-                                        lastFrameBoundaryMs = if (activeFrameDurationMs > 0L) {
-                                            (anchorMs / activeFrameDurationMs) * activeFrameDurationMs
-                                        } else anchorMs
-                                    } else if (isFineScrubbing && verticalOffset < fineScrubThresholdPx / 2) {
-                                        isFineScrubbing = false
-                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        // Re-anchor normal drag from current position
-                                        val targetMs = sliderTargetPositionMs.longValue
-                                        val currentTarget = if (targetMs != NO_SCRUB_TARGET_MS) {
-                                            targetMs
-                                        } else {
-                                            currentPositionProvider()
-                                        }
-                                        localSliderFraction.floatValue = if (activeDurationMs > 0L) {
-                                            currentTarget.toFloat() / activeDurationMs.toFloat()
-                                        } else 0f
-                                    }
-                                    if (event.changes.none { it.pressed }) {
-                                        break
-                                    }
+                        detectScrubSliderPointerGestures(
+                            pressWarmUpNotified = pressWarmUpNotified,
+                            fineScrubThresholdPx = fineScrubThresholdPx,
+                            isExporting = { currentIsExporting },
+                            isSliderDragging = { isSliderDragging },
+                            isFineScrubbing = { isFineScrubbing },
+                            onSliderPressStarted = { currentOnSliderPressStarted() },
+                            onEnterFineScrub = {
+                                isFineScrubbing = true
+                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                // Anchor from current target so thumb doesn't jump
+                                val activeDurationMs = currentDurationMs
+                                val activeFrameDurationMs = currentFrameDurationMs
+                                val targetMs = sliderTargetPositionMs.longValue
+                                val anchorMs = if (targetMs != NO_SCRUB_TARGET_MS) {
+                                    targetMs
+                                } else {
+                                    currentPositionProvider()
                                 }
-                            } finally {
-                                if (!isSliderDragging) {
-                                    dragStartNotified.set(false)
-                                    if (isFineScrubbing) {
-                                        isFineScrubbing = false
-                                    }
+                                sliderDragStartFraction = if (activeDurationMs > 0L) {
+                                    anchorMs.toFloat() / activeDurationMs.toFloat()
+                                } else 0f
+                                sliderDragStartPositionMs = anchorMs
+                                fineScrubOffsetMs.longValue = 0L
+                                // Initialize frame boundary tracking
+                                lastFrameBoundaryMs = if (activeFrameDurationMs > 0L) {
+                                    (anchorMs / activeFrameDurationMs) * activeFrameDurationMs
+                                } else anchorMs
+                            },
+                            onExitFineScrub = {
+                                isFineScrubbing = false
+                                hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                // Re-anchor normal drag from current position
+                                val activeDurationMs = currentDurationMs
+                                val targetMs = sliderTargetPositionMs.longValue
+                                val currentTarget = if (targetMs != NO_SCRUB_TARGET_MS) {
+                                    targetMs
+                                } else {
+                                    currentPositionProvider()
                                 }
+                                localSliderFraction.floatValue = if (activeDurationMs > 0L) {
+                                    currentTarget.toFloat() / activeDurationMs.toFloat()
+                                } else 0f
+                            },
+                            onResetFineScrubOnGestureEnd = {
+                                isFineScrubbing = false
                             }
-                        }
+                        )
                     }
             ) {
                 PlaybackSeekSlider(
@@ -822,15 +803,65 @@ internal fun calculateScrubPosition(
 }
 
 /**
- * Single-gesture gate ensuring `onDragStarted` fires at most once per touch gesture (on initial
- * pointer-down before touch-slop, or on initial `onSliderValueChange` when driven without pointer
- * input) and is suppressed while an export is active or a drag is already in progress.
+ * Pointer-input gesture loop for the seek slider container: triggers pre-slop decoder warm-up on
+ * initial pointer-down (separate from confirmed [PlaybackControls] `onDragStarted`), tracks
+ * vertical swipe transitions into/out of fine-scrub mode, and unconditionally resets the per-gesture
+ * warm-up gate when the touch gesture finishes or is cancelled.
  */
-internal fun tryAcquireScrubDragStart(
-    dragStartNotified: AtomicBoolean,
+internal suspend fun PointerInputScope.detectScrubSliderPointerGestures(
+    pressWarmUpNotified: AtomicBoolean,
+    fineScrubThresholdPx: Float,
+    isExporting: () -> Boolean,
+    isSliderDragging: () -> Boolean,
+    isFineScrubbing: () -> Boolean,
+    onSliderPressStarted: () -> Unit,
+    onEnterFineScrub: () -> Unit,
+    onExitFineScrub: () -> Unit,
+    onResetFineScrubOnGestureEnd: () -> Unit
+) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (tryAcquireScrubPressWarmUp(
+                pressWarmUpNotified = pressWarmUpNotified,
+                isExporting = isExporting(),
+                isSliderDragging = isSliderDragging()
+            )
+        ) {
+            onSliderPressStarted()
+        }
+        val startY = down.position.y
+        try {
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull() ?: break
+                val verticalOffset = startY - change.position.y
+                if (!isFineScrubbing() && verticalOffset > fineScrubThresholdPx) {
+                    onEnterFineScrub()
+                } else if (isFineScrubbing() && verticalOffset < fineScrubThresholdPx / 2) {
+                    onExitFineScrub()
+                }
+                if (event.changes.none { it.pressed }) {
+                    break
+                }
+            }
+        } finally {
+            pressWarmUpNotified.set(false)
+            if (!isSliderDragging() && isFineScrubbing()) {
+                onResetFineScrubOnGestureEnd()
+            }
+        }
+    }
+}
+
+/**
+ * Single-gesture gate ensuring `onSliderPressStarted` fires at most once per pointer-down gesture
+ * and is suppressed while an export is active or a slider drag is already in progress.
+ */
+internal fun tryAcquireScrubPressWarmUp(
+    pressWarmUpNotified: AtomicBoolean,
     isExporting: Boolean,
     isSliderDragging: Boolean
 ): Boolean {
     if (isExporting || isSliderDragging) return false
-    return dragStartNotified.compareAndSet(false, true)
+    return pressWarmUpNotified.compareAndSet(false, true)
 }

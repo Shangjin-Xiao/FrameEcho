@@ -18,6 +18,7 @@ import com.shangjin.frameecho.core.model.ExportDirectory
 import com.shangjin.frameecho.core.model.ExportFormat
 import com.shangjin.frameecho.core.model.ExportResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -143,6 +144,7 @@ class PlayerViewModel : ViewModel() {
     private var scrubPreviewExtractor: ScrubPreviewExtractor? = null
     private var scrubPreviewExtractorFactory: (() -> ScrubPreviewExtractor)? = null
     private var scrubPreviewJob: Job? = null
+    private var scrubWarmUpJob: Job? = null
     private var scrubPreviewIdleJob: Job? = null
     /** Conflated: while one frame is being extracted, only the newest target survives. */
     private var scrubRequests: Channel<Long>? = null
@@ -661,11 +663,25 @@ class PlayerViewModel : ViewModel() {
     // ── Scrub preview ───────────────────────────────────────────────────
 
     /**
-     * Open the preview session as a press/drag begins.
+     * Pre-warm the preview decoding session on slider pointer-down before touch-slop
+     * confirmation, without retiring any visible state or triggering drag-start side effects.
+     * Arms an idle release timer in case the user taps or cancels without dragging.
+     */
+    fun warmUpScrubPreview() {
+        if (_uiState.value.videoUri == null) return
+        scrubPreviewIdleJob?.cancel()
+        scrubPreviewIdleJob = null
+        startScrubPreviewWorker()
+        if (scrubPreviewJob?.isActive == true || scrubPreviewExtractor != null) {
+            scheduleScrubPreviewIdleRelease()
+        }
+    }
+
+    /**
+     * Open the preview session as a confirmed drag begins.
      *
-     * Called on pointer-down rather than lazily on the first frame request so the decoding
-     * session warms up while the finger is still crossing touch slop. Also arms an idle
-     * release timer in case the user taps and lifts without ever dragging.
+     * Drops any frame left over from an earlier drag and ensures the preview worker is active.
+     * Also arms an idle release timer in case no frame requests follow.
      */
     fun beginScrubPreview() {
         scrubPreviewIdleJob?.cancel()
@@ -713,10 +729,13 @@ class PlayerViewModel : ViewModel() {
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private fun startScrubPreviewWorker(initialPositionMs: Long? = null) {
         if (scrubPreviewJob?.isActive == true) {
             if (initialPositionMs != null) {
                 scrubRequests?.trySend(initialPositionMs)
+                scrubWarmUpJob?.cancel()
+                scrubPreviewExtractor?.cancelWarmUp()
             }
             return
         }
@@ -736,18 +755,51 @@ class PlayerViewModel : ViewModel() {
             }
             try {
                 extractor.prepare(uri)
+                if (extractor.isSessionUnavailable) {
+                    return@launch
+                }
                 val initialTargetMs = requests.tryReceive().getOrNull()
                 if (initialTargetMs != null) {
-                    decodeAndPublishScrubPreview(extractor, initialTargetMs)
+                    if (!decodeAndPublishScrubPreview(extractor, initialTargetMs)) {
+                        return@launch
+                    }
                 } else {
-                    extractor.warmUp()
+                    var warmUpFailure: Exception? = null
+                    val warmUpJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            extractor.warmUp()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            warmUpFailure = e
+                        }
+                    }
+                    scrubWarmUpJob = warmUpJob
+                    if (!requests.isEmpty) {
+                        warmUpJob.cancel()
+                        extractor.cancelWarmUp()
+                    }
+                    try {
+                        warmUpJob.join()
+                    } finally {
+                        if (scrubWarmUpJob === warmUpJob) {
+                            scrubWarmUpJob = null
+                        }
+                    }
+                    currentCoroutineContext().ensureActive()
+                    warmUpFailure?.let { throw it }
+                    if (extractor.isSessionUnavailable) {
+                        return@launch
+                    }
                 }
                 // Awaiting each frame before taking the next request is what paces this:
                 // one extraction in flight, newest target wins. Firing requests faster
                 // than the decoder can serve them only builds a backlog the user then
                 // has to wait out.
                 for (positionMs in requests) {
-                    decodeAndPublishScrubPreview(extractor, positionMs)
+                    if (!decodeAndPublishScrubPreview(extractor, positionMs)) {
+                        return@launch
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -771,6 +823,11 @@ class PlayerViewModel : ViewModel() {
                 //
                 // release() is idempotent, so this and the deterministic release in
                 // releaseScrubPreview() can't conflict; whichever runs first wins.
+                scrubWarmUpJob = null
+                if (scrubRequests === requests) {
+                    requests.close()
+                    scrubRequests = null
+                }
                 extractor.release()
                 if (scrubPreviewExtractor === extractor) {
                     scrubPreviewExtractor = null
@@ -779,16 +836,25 @@ class PlayerViewModel : ViewModel() {
         }
     }
 
+    /**
+     * Decode and publish [positionMs], returning `false` if the decoding session became
+     * unavailable so the caller ends the worker and allows later scrubs to start fresh.
+     */
     private suspend fun decodeAndPublishScrubPreview(
         extractor: ScrubPreviewExtractor,
         positionMs: Long
-    ) {
+    ): Boolean {
         val generation = scrubPreviewGeneration
-        val bitmap = extractor.frameAt(positionMs) ?: return
+        val bitmap = extractor.frameAt(positionMs)
+        if (bitmap == null) {
+            return !extractor.isSessionUnavailable
+        }
         // The preview was retired while this frame was being decoded — the
         // player owns the surface again, so this result is no longer wanted.
-        if (generation != scrubPreviewGeneration) return
-        _scrubPreview.value = bitmap
+        if (generation == scrubPreviewGeneration) {
+            _scrubPreview.value = bitmap
+        }
+        return true
     }
 
     /**
@@ -804,6 +870,8 @@ class PlayerViewModel : ViewModel() {
     private fun releaseScrubPreview() {
         scrubPreviewIdleJob?.cancel()
         scrubPreviewIdleJob = null
+        scrubWarmUpJob?.cancel()
+        scrubWarmUpJob = null
         scrubRequests?.close()
         scrubRequests = null
         scrubPreviewJob?.cancel()

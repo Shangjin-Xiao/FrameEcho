@@ -4,20 +4,35 @@ package com.shangjin.frameecho.core.media.extraction
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.media.MediaCodec
 import android.net.Uri
+import android.util.Log
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.decoder.DecoderException
 import androidx.media3.effect.Presentation
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.inspector.FrameExtractor as Media3FrameExtractor
 import com.google.common.util.concurrent.ListenableFuture
+import com.shangjin.frameecho.core.media.utils.LogUtils
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 internal interface PreviewDecoderSession : AutoCloseable {
@@ -32,6 +47,9 @@ internal fun interface PreviewSessionFactory {
         mediaCodecSelector: MediaCodecSelector
     ): PreviewDecoderSession
 }
+
+private class WarmUpSupersededException :
+    CancellationException("Scrub preview warm-up superseded by target request")
 
 /**
  * Frame source for the seek-bar preview overlay.
@@ -54,15 +72,17 @@ internal fun interface PreviewSessionFactory {
  * Hardware decoding ([MediaCodecSelector.DEFAULT]) is preferred so high-resolution (1080p/4K/8K)
  * frames stay on the GPU pipeline instead of software-decoding full-resolution buffers on the CPU.
  * Because Media3's internal `FrameExtractorRenderer` does not enable decoder fallback, if the
- * hardware codec fails (for example when concurrent codec instances are exhausted while the main
- * player holds the sole hardware decoder), the session automatically falls back once to
- * [MediaCodecSelector.PREFER_SOFTWARE] for the active URI.
+ * hardware codec fails with a codec/renderer error (for example when concurrent codec instances
+ * are exhausted while the main player holds the sole hardware decoder), the session automatically
+ * falls back once to [MediaCodecSelector.PREFER_SOFTWARE] for the active URI. Non-codec transient
+ * errors retry on the hardware session instead of degrading to CPU decoding.
  *
  * Not thread-safe. Create, use and [release] from a single thread (the main thread).
  */
 class ScrubPreviewExtractor internal constructor(
     private val previewShortSidePx: Int = DEFAULT_PREVIEW_SHORT_SIDE_PX,
-    private val sessionFactory: PreviewSessionFactory
+    private val sessionFactory: PreviewSessionFactory,
+    private val onTerminalFailure: ((message: String, error: Throwable) -> Unit)? = null
 ) {
 
     constructor(
@@ -70,15 +90,28 @@ class ScrubPreviewExtractor internal constructor(
         previewShortSidePx: Int = DEFAULT_PREVIEW_SHORT_SIDE_PX
     ) : this(
         previewShortSidePx = previewShortSidePx,
-        sessionFactory = defaultPreviewSessionFactory(context)
+        sessionFactory = defaultPreviewSessionFactory(context),
+        onTerminalFailure = { message, error ->
+            logPreviewWarningSafe(context, message, error)
+        }
     )
 
     private var session: PreviewDecoderSession? = null
     private var preparedUri: Uri? = null
     private var activeCodecSelector: MediaCodecSelector = MediaCodecSelector.DEFAULT
     private var isWarmedUp: Boolean = false
+    private var activeWarmUpJob: Job? = null
+
+    /**
+     * Whether this extractor currently has no active decoding session (for example before
+     * [prepare], after [release], or after terminal decode failure).
+     */
+    val isSessionUnavailable: Boolean
+        get() = session == null
 
     companion object {
+        private const val TAG = "ScrubPreviewExtractor"
+
         /**
          * Short side of extracted previews. Big enough to judge the shot while dragging,
          * small enough that each bitmap is a few hundred KB rather than tens of MB.
@@ -98,15 +131,23 @@ class ScrubPreviewExtractor internal constructor(
         session = try {
             activeCodecSelector = MediaCodecSelector.DEFAULT
             sessionFactory.create(videoUri, previewShortSidePx, MediaCodecSelector.DEFAULT)
-        } catch (_: Exception) {
+        } catch (primaryError: Exception) {
+            val retrySelector = if (isDecoderRelatedFailure(primaryError)) {
+                MediaCodecSelector.PREFER_SOFTWARE
+            } else {
+                MediaCodecSelector.DEFAULT
+            }
             try {
-                activeCodecSelector = MediaCodecSelector.PREFER_SOFTWARE
-                sessionFactory.create(
-                    videoUri,
-                    previewShortSidePx,
-                    MediaCodecSelector.PREFER_SOFTWARE
+                activeCodecSelector = retrySelector
+                sessionFactory.create(videoUri, previewShortSidePx, retrySelector)
+            } catch (retryError: Exception) {
+                recordTerminalFailure(
+                    message = "Failed to prepare scrub preview session",
+                    primaryError = primaryError,
+                    terminalError = retryError
                 )
-            } catch (_: Exception) {
+                activeCodecSelector = MediaCodecSelector.DEFAULT
+                preparedUri = null
                 null
             }
         }
@@ -118,11 +159,37 @@ class ScrubPreviewExtractor internal constructor(
      *
      * Uses `getFrame(0L)` rather than `getThumbnail()` so videos carrying non-zero cover
      * metadata don't pay a second seek after the mandatory `0ms` preparation decode.
-     * Idempotent for an already-warmed session.
+     * Idempotent for an already-warmed session, and immediately superseded if [cancelWarmUp]
+     * or [frameAt] is invoked while warm-up is still in flight.
      */
     suspend fun warmUp() {
         if (session == null || isWarmedUp) return
-        extractWithFallback(0L)
+        try {
+            coroutineScope {
+                val job = launch(start = CoroutineStart.UNDISPATCHED) {
+                    extractWithFallback(0L)
+                }
+                activeWarmUpJob = job
+                try {
+                    job.join()
+                } finally {
+                    if (activeWarmUpJob === job) {
+                        activeWarmUpJob = null
+                    }
+                }
+            }
+        } catch (_: WarmUpSupersededException) {
+            currentCoroutineContext().ensureActive()
+        }
+    }
+
+    /**
+     * Cancel an in-flight [warmUp] extraction so a queued scrub target can proceed immediately
+     * without waiting for the `0ms` warm-up frame to complete.
+     */
+    fun cancelWarmUp() {
+        activeWarmUpJob?.cancel(WarmUpSupersededException())
+        activeWarmUpJob = null
     }
 
     /**
@@ -135,12 +202,14 @@ class ScrubPreviewExtractor internal constructor(
      * @return the frame, or null if this extractor has no session or extraction failed.
      */
     suspend fun frameAt(positionMs: Long): Bitmap? {
+        cancelWarmUp()
         if (session == null) return null
         return extractWithFallback(positionMs)
     }
 
     /** Close the decoding session, freeing its decoder and GL context. */
     fun release() {
+        cancelWarmUp()
         val openSession = session
         session = null
         preparedUri = null
@@ -160,49 +229,140 @@ class ScrubPreviewExtractor internal constructor(
             bitmap
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (primaryError: Exception) {
             currentSession.closeQuietly()
             if (session !== currentSession || preparedUri != uri) {
                 return null
             }
-            if (activeCodecSelector !== MediaCodecSelector.DEFAULT) {
+            val codecFailure = isDecoderRelatedFailure(primaryError)
+            if (activeCodecSelector !== MediaCodecSelector.DEFAULT && codecFailure) {
+                recordTerminalFailure(
+                    message = "Scrub preview software decoder failed at ${positionMs}ms",
+                    primaryError = primaryError,
+                    terminalError = primaryError
+                )
                 session = null
+                activeCodecSelector = MediaCodecSelector.DEFAULT
                 isWarmedUp = false
                 return null
             }
-            val softwareSession = try {
-                sessionFactory.create(
-                    uri,
-                    previewShortSidePx,
-                    MediaCodecSelector.PREFER_SOFTWARE
-                )
+            val retrySelector = if (codecFailure) {
+                MediaCodecSelector.PREFER_SOFTWARE
+            } else {
+                activeCodecSelector
+            }
+            val retrySession = try {
+                sessionFactory.create(uri, previewShortSidePx, retrySelector)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (createError: Exception) {
+                recordTerminalFailure(
+                    message = "Scrub preview retry session creation failed at ${positionMs}ms",
+                    primaryError = primaryError,
+                    terminalError = createError
+                )
                 session = null
+                activeCodecSelector = MediaCodecSelector.DEFAULT
                 isWarmedUp = false
                 return null
             }
-            session = softwareSession
-            activeCodecSelector = MediaCodecSelector.PREFER_SOFTWARE
+            session = retrySession
+            activeCodecSelector = retrySelector
             isWarmedUp = false
             try {
-                val bitmap = softwareSession.extractFrame(positionMs)
+                val bitmap = retrySession.extractFrame(positionMs)
                 if (bitmap != null) {
                     isWarmedUp = true
                 }
                 bitmap
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                softwareSession.closeQuietly()
-                if (session === softwareSession) {
+            } catch (retryError: Exception) {
+                recordTerminalFailure(
+                    message = if (codecFailure) {
+                        "Scrub preview failed at ${positionMs}ms after software fallback"
+                    } else {
+                        "Scrub preview failed at ${positionMs}ms after session retry"
+                    },
+                    primaryError = primaryError,
+                    terminalError = retryError
+                )
+                retrySession.closeQuietly()
+                if (session === retrySession) {
                     session = null
+                    activeCodecSelector = MediaCodecSelector.DEFAULT
                     isWarmedUp = false
                 }
                 null
             }
         }
+    }
+
+    private fun recordTerminalFailure(
+        message: String,
+        primaryError: Throwable,
+        terminalError: Throwable
+    ) {
+        if (terminalError !== primaryError && !terminalError.suppressed.contains(primaryError)) {
+            terminalError.addSuppressed(primaryError)
+        }
+        val fullMessage = "$message (initial=${primaryError.javaClass.simpleName})"
+        val logger = onTerminalFailure
+        if (logger != null) {
+            logger(fullMessage, terminalError)
+        } else {
+            logPreviewWarningSafe(null, fullMessage, terminalError)
+        }
+    }
+}
+
+internal fun isDecoderRelatedFailure(error: Throwable): Boolean {
+    var current: Throwable? = error
+    var depth = 0
+    while (current != null && depth < 8) {
+        when (current) {
+            is PlaybackException -> {
+                if (current.errorCode in
+                    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED..
+                    PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED ||
+                    current.errorCode ==
+                    PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED ||
+                    current.errorCode ==
+                    PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
+                ) {
+                    return true
+                }
+                if (current is ExoPlaybackException &&
+                    current.type == ExoPlaybackException.TYPE_RENDERER
+                ) {
+                    return true
+                }
+            }
+            is DecoderException,
+            is MediaCodecRenderer.DecoderInitializationException,
+            is MediaCodecUtil.DecoderQueryException,
+            is VideoFrameProcessingException,
+            is MediaCodec.CodecException -> return true
+        }
+        current = current.cause
+        depth++
+    }
+    return false
+}
+
+private fun logPreviewWarningSafe(
+    context: Context?,
+    message: String,
+    error: Throwable
+) {
+    try {
+        if (context != null) {
+            LogUtils.w(context, "ScrubPreviewExtractor", message, error)
+        } else {
+            Log.w("ScrubPreviewExtractor", "$message: ${error.javaClass.simpleName}")
+        }
+    } catch (_: RuntimeException) {
+        // android.util.Log may be unmocked in local JVM unit tests.
     }
 }
 

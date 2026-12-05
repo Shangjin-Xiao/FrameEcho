@@ -20,6 +20,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
 import com.shangjin.frameecho.app.ui.player.PlayerViewModel
 import com.shangjin.frameecho.core.common.FileUtils
 import io.mockk.Runs
@@ -42,7 +53,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.startCoroutine
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 class PlaybackControlsTest {
 
@@ -223,26 +243,74 @@ class PlaybackControlsTest {
         assertEquals(1, localFractionStateReads)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun testTryAcquireScrubDragStart_firesOncePerGestureAndSuppressesDuringExport() {
+    fun testScrubSliderPointerGestures_resetsGateAfterTapAndCancelledGestureWithoutManualReset() = runTest {
         val gate = AtomicBoolean(false)
+        var exporting = true
+        var sliderDragging = false
+        var fineScrubbing = false
+        var pressWarmUpCalls = 0
+        var confirmedDragStartCalls = 0
+        val pointerScope = FakePointerInputScope()
 
-        // Export in progress suppresses pointer-down warm-up without latching the gate
-        assertFalse(tryAcquireScrubDragStart(gate, isExporting = true, isSliderDragging = false))
+        val gestureJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+            pointerScope.detectScrubSliderPointerGestures(
+                pressWarmUpNotified = gate,
+                fineScrubThresholdPx = 24f,
+                isExporting = { exporting },
+                isSliderDragging = { sliderDragging },
+                isFineScrubbing = { fineScrubbing },
+                onSliderPressStarted = { pressWarmUpCalls += 1 },
+                onEnterFineScrub = { fineScrubbing = true },
+                onExitFineScrub = { fineScrubbing = false },
+                onResetFineScrubOnGestureEnd = { fineScrubbing = false }
+            )
+        }
+
+        // 1. Export in progress suppresses pointer-down warm-up and leaves gate unlatched
+        pointerScope.sendChange(uptimeMillis = 10L, x = 100f, y = 24f, pressed = true, prevPressed = false)
+        assertEquals(0, pressWarmUpCalls)
+        assertEquals(0, confirmedDragStartCalls)
+        assertFalse(gate.get())
+        pointerScope.sendChange(uptimeMillis = 20L, x = 100f, y = 24f, pressed = false, prevPressed = true)
         assertFalse(gate.get())
 
-        // Pointer-down before touch-slop acquires gate and triggers onDragStarted once
-        assertTrue(tryAcquireScrubDragStart(gate, isExporting = false, isSliderDragging = false))
+        // 2. Tap gesture without slider drag: pointer-down warms up once, does NOT trigger onDragStarted,
+        // and pointer-up cleanup automatically resets gate without any manual gate.set(false)
+        exporting = false
+        pointerScope.sendChange(uptimeMillis = 30L, x = 120f, y = 24f, pressed = true, prevPressed = false)
+        assertEquals(1, pressWarmUpCalls)
+        assertEquals(0, confirmedDragStartCalls)
         assertTrue(gate.get())
 
-        // Subsequent initial onSliderValueChange in the same gesture is deduplicated
-        assertFalse(tryAcquireScrubDragStart(gate, isExporting = false, isSliderDragging = false))
-        // Active drag also suppresses re-triggering
-        assertFalse(tryAcquireScrubDragStart(gate, isExporting = false, isSliderDragging = true))
+        // Sub-slop pointer move within the same gesture does not re-trigger press warm-up
+        pointerScope.sendChange(uptimeMillis = 40L, x = 122f, y = 24f, pressed = true, prevPressed = true)
+        assertEquals(1, pressWarmUpCalls)
 
-        // Gesture completion resets gate so next touch gesture warms up again
-        gate.set(false)
-        assertTrue(tryAcquireScrubDragStart(gate, isExporting = false, isSliderDragging = false))
+        // Finger lifts without ever entering slider drag -> production finally block clears gate
+        pointerScope.sendChange(uptimeMillis = 50L, x = 122f, y = 24f, pressed = false, prevPressed = true)
+        assertFalse(gate.get())
+        assertEquals(0, confirmedDragStartCalls)
+
+        // 3. Subsequent touch gesture immediately triggers warm-up again without manual gate reset
+        pointerScope.sendChange(uptimeMillis = 60L, x = 140f, y = 24f, pressed = true, prevPressed = false)
+        assertEquals(2, pressWarmUpCalls)
+        assertTrue(gate.get())
+
+        // 4. Cancelled gesture also resets gate via production finally cleanup so next press works
+        pointerScope.cancelCurrentGesture()
+        assertFalse(gate.get())
+
+        pointerScope.sendChange(uptimeMillis = 70L, x = 160f, y = 24f, pressed = true, prevPressed = false)
+        assertEquals(3, pressWarmUpCalls)
+        assertTrue(gate.get())
+
+        // Active slider drag suppresses redundant press warm-up
+        sliderDragging = true
+        assertFalse(tryAcquireScrubPressWarmUp(gate, isExporting = false, isSliderDragging = true))
+
+        gestureJob.cancel()
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -906,6 +974,89 @@ private class UnitApplier : AbstractApplier<Unit>(Unit) {
     override fun remove(index: Int, count: Int) = Unit
     override fun move(from: Int, to: Int, count: Int) = Unit
     override fun onClear() = Unit
+}
+
+private class FakePointerInputScope : PointerInputScope {
+    override val density: Float = 1f
+    override val fontScale: Float = 1f
+    override val size: IntSize = IntSize(400, 48)
+    override val viewConfiguration: ViewConfiguration = mockk(relaxed = true)
+
+    private var currentPointerEvent = PointerEvent(emptyList())
+    private var pendingContinuation: Continuation<PointerEvent>? = null
+    private var lastUptimeMillis: Long = 0L
+    private var lastOffset: Offset = Offset.Zero
+
+    fun sendChange(
+        uptimeMillis: Long,
+        x: Float,
+        y: Float,
+        pressed: Boolean,
+        prevPressed: Boolean
+    ) {
+        val position = Offset(x, y)
+        val change = PointerInputChange(
+            id = PointerId(1L),
+            uptimeMillis = uptimeMillis,
+            position = position,
+            pressed = pressed,
+            pressure = if (pressed) 1f else 0f,
+            previousUptimeMillis = lastUptimeMillis,
+            previousPosition = if (prevPressed) lastOffset else position,
+            previousPressed = prevPressed,
+            isInitiallyConsumed = false,
+            type = PointerType.Touch
+        )
+        lastUptimeMillis = uptimeMillis
+        lastOffset = position
+        val event = PointerEvent(listOf(change))
+        currentPointerEvent = event
+        val continuation = pendingContinuation ?: error("No active awaitPointerEvent continuation")
+        pendingContinuation = null
+        continuation.resume(event)
+    }
+
+    fun cancelCurrentGesture(
+        cause: CancellationException = CancellationException("Pointer gesture cancelled")
+    ) {
+        currentPointerEvent = PointerEvent(emptyList())
+        val continuation = pendingContinuation ?: error("No active awaitPointerEvent continuation")
+        pendingContinuation = null
+        continuation.resumeWithException(cause)
+    }
+
+    override suspend fun <R> awaitPointerEventScope(
+        block: suspend AwaitPointerEventScope.() -> R
+    ): R = suspendCancellableCoroutine { outerContinuation ->
+        val scope = object : AwaitPointerEventScope, Density by this@FakePointerInputScope {
+            override val size: IntSize
+                get() = this@FakePointerInputScope.size
+            override val currentEvent: PointerEvent
+                get() = currentPointerEvent
+            override val viewConfiguration: ViewConfiguration
+                get() = this@FakePointerInputScope.viewConfiguration
+
+            override suspend fun awaitPointerEvent(pass: PointerEventPass): PointerEvent =
+                suspendCoroutineUninterceptedOrReturn { cont ->
+                    pendingContinuation = cont
+                    COROUTINE_SUSPENDED
+                }
+        }
+        block.startCoroutine(
+            scope,
+            object : Continuation<R> {
+                override val context = EmptyCoroutineContext
+                override fun resumeWith(result: Result<R>) {
+                    if (outerContinuation.isActive) {
+                        outerContinuation.resumeWith(result)
+                    }
+                }
+            }
+        )
+        outerContinuation.invokeOnCancellation {
+            pendingContinuation = null
+        }
+    }
 }
 
 @Composable
