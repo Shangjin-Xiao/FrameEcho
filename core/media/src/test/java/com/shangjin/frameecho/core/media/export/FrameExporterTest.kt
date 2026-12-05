@@ -470,6 +470,38 @@ class FrameExporterTest {
     }
 
     @Test
+    fun `exportMotionPhoto skips compatible audio pre-roll samples before actualStartUs instead of clamping to zero`() {
+        withSdkInt(Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            // Video starts at 1.5s (actualStartUs = 1_500_000L). Pre-roll AAC frames at 0.5s and 1.2s
+            // must be skipped rather than clamped to PTS 0, while 1.6s and 1.8s frames are muxed.
+            val aacSamples = listOf(
+                FakeSample(500_000L, 32L, ByteArray(32) { 0x11 }),
+                FakeSample(1_200_000L, 32L, ByteArray(32) { 0x12 }),
+                FakeSample(1_600_000L, 32L, ByteArray(32) { 0x21 }),
+                FakeSample(1_800_000L, 32L, ByteArray(32) { 0x22 })
+            )
+
+            val outcome = runExportScenario(
+                name = "compatible_audio_skips_preroll",
+                videoMaxInputSize = 65_536,
+                audioMime = MediaFormat.MIMETYPE_AUDIO_AAC,
+                videoReportedSampleSize = 16L,
+                audioReportedSampleSize = 32L,
+                customAudioSamples = aacSamples
+            )
+
+            assertFalse(outcome.triggeredOom)
+            assertTrue("Expected Success, got ${outcome.result}", outcome.result is ExportResult.Success)
+            val success = outcome.result as ExportResult.Success
+            assertFalse(success.audioDropped)
+            assertEquals(1, outcome.muxerInstanceCount)
+            assertEquals(2, outcome.audioReadSampleCount)
+            assertEquals(2, outcome.muxerAudioSamplesWritten)
+            assertEquals(listOf(100_000L, 300_000L), outcome.muxerAudioPresentationTimesUs)
+        }
+    }
+
+    @Test
     fun `exportMotionPhoto retries video-only when compatible audio track has zero samples in clip range`() {
         withSdkInt(Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             // Audio sample timestamp (4.0s) is past clip endUs (3.0s), so 0 audio samples are written in Phase 2.
@@ -690,6 +722,7 @@ class FrameExporterTest {
         val addedTrackMimes = mutableListOf<String?>()
         val addedTrackMaxInputSizes = mutableListOf<Int?>()
         val samplesWrittenByTrack = mutableMapOf<Int, Int>()
+        val writtenPtsByTrack = mutableMapOf<Int, MutableList<Long>>()
     }
 
     private data class ScenarioOutcome(
@@ -708,6 +741,7 @@ class FrameExporterTest {
         val muxerAddedTrackMimes: List<String?>,
         val muxerAddedTrackMaxInputSizes: List<Int?>,
         val muxerAudioSamplesWritten: Int,
+        val muxerAudioPresentationTimesUs: List<Long>,
         val abandonedMuxerAudioSamplesWritten: Int,
         val leftoverTempClipFiles: Int,
         val exportedFileBytes: ByteArray,
@@ -992,8 +1026,10 @@ class FrameExporterTest {
                     sampleDirectMemory()
                     val trackId = firstArg<Int>()
                     val buf = secondArg<ByteBuffer>()
+                    val info = thirdArg<MediaCodec.BufferInfo>()
                     maxObservedBufferCapacity = maxOf(maxObservedBufferCapacity, buf.capacity())
                     state.samplesWrittenByTrack[trackId] = (state.samplesWrittenByTrack[trackId] ?: 0) + 1
+                    state.writtenPtsByTrack.getOrPut(trackId) { mutableListOf() }.add(info.presentationTimeUs)
                     if (clipFile.length() == 0L) {
                         clipFile.writeBytes(byteArrayOf(0, 0, 0, 8, 0x66, 0x74, 0x79, 0x70))
                     }
@@ -1080,6 +1116,11 @@ class FrameExporterTest {
         } else {
             0
         }
+        val muxerAudioPts = if (audioMuxerTrackIdx >= 0) {
+            finalMuxer?.writtenPtsByTrack?.get(audioMuxerTrackIdx)?.toList().orEmpty()
+        } else {
+            emptyList()
+        }
         val abandonedAudioWritten = allMuxerStates
             .filter { it !== finalMuxer }
             .sumOf { state ->
@@ -1107,6 +1148,7 @@ class FrameExporterTest {
             muxerAddedTrackMimes = finalMuxer?.addedTrackMimes?.toList() ?: emptyList(),
             muxerAddedTrackMaxInputSizes = finalMuxer?.addedTrackMaxInputSizes?.toList() ?: emptyList(),
             muxerAudioSamplesWritten = muxerAudioWritten,
+            muxerAudioPresentationTimesUs = muxerAudioPts,
             abandonedMuxerAudioSamplesWritten = abandonedAudioWritten,
             leftoverTempClipFiles = leftoverTempFiles,
             exportedFileBytes = outputBytes.toByteArray(),

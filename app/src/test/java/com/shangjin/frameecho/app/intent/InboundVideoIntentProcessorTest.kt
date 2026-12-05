@@ -21,6 +21,7 @@ import java.io.FileNotFoundException
 import java.nio.file.Files
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -452,6 +453,30 @@ class InboundVideoIntentProcessorTest {
             every { itemCount } returns 1
             every { getItemAt(0) } returns item
         }
+    }
+
+    @Test
+    fun `shouldDispatchInitialIntent suppresses same intent after rotation but accepts new intent after process death`() {
+        val processor = InboundVideoIntentProcessor(fdPathResolver = { null })
+        val uriA = createContentUri(path = "/document/video:1").also {
+            every { it.toString() } returns "content://com.android.providers.media.documents/document/video:1"
+        }
+        val uriB = createContentUri(path = "/document/video:2").also {
+            every { it.toString() } returns "content://com.android.providers.media.documents/document/video:2"
+        }
+        val intentA = createIntent(action = Intent.ACTION_SEND, streamExtra = uriA, type = "video/mp4")
+        val intentASameActionDifferentUri =
+            createIntent(action = Intent.ACTION_SEND, streamExtra = uriB, type = "video/mp4")
+        val intentB = createIntent(action = Intent.ACTION_VIEW, data = uriB, type = "video/mp4")
+        val launcherIntent = createIntent(action = Intent.ACTION_MAIN)
+
+        val keyA = processor.buildIntentKey(intentA)
+        assertEquals(64, keyA?.length)
+        assertFalse(processor.shouldDispatchInitialIntent(true, keyA, intentA))
+        assertTrue(processor.shouldDispatchInitialIntent(true, keyA, intentASameActionDifferentUri))
+        assertTrue(processor.shouldDispatchInitialIntent(true, keyA, intentB))
+        assertTrue(processor.shouldDispatchInitialIntent(true, null, intentA))
+        assertFalse(processor.shouldDispatchInitialIntent(false, null, launcherIntent))
     }
 
     @Suppress("DEPRECATION")

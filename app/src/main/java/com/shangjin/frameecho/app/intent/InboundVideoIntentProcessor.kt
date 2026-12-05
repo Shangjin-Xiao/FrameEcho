@@ -11,6 +11,7 @@ import android.system.Os
 import androidx.core.content.IntentCompat
 import com.shangjin.frameecho.core.media.utils.LogUtils
 import java.io.File
+import java.security.MessageDigest
 import java.util.Collections
 import java.util.Locale
 import java.util.WeakHashMap
@@ -84,6 +85,8 @@ class InboundVideoIntentProcessor(
             "com.shangjin.frameecho.extra.INBOUND_VIDEO_CONSUMED"
         const val STATE_KEY_INITIAL_INTENT_HANDLED =
             "com.shangjin.frameecho.state.INITIAL_INTENT_HANDLED"
+        const val STATE_KEY_INITIAL_INTENT_KEY =
+            "com.shangjin.frameecho.state.INITIAL_INTENT_KEY"
         private const val DELETED_FD_SUFFIX = " (deleted)"
 
         internal fun defaultResolveFdPath(pfd: ParcelFileDescriptor): String? {
@@ -171,6 +174,55 @@ class InboundVideoIntentProcessor(
         }
     }
 
+    private fun resolveInboundUri(intent: Intent, action: String): Uri? {
+        return when (action) {
+            Intent.ACTION_VIEW -> intent.data ?: extractFirstClipDataUri(intent)
+            Intent.ACTION_SEND ->
+                extractStreamExtraUri(intent) ?: extractFirstClipDataUri(intent) ?: intent.data
+            else -> null
+        }
+    }
+
+    /**
+     * Computes a fixed-size comparison digest for an inbound `ACTION_VIEW` / `ACTION_SEND` intent
+     * so recreated activities can suppress duplicate initial deliveries while avoiding delimiter
+     * collisions and oversized saved-state payloads.
+     */
+    fun buildIntentKey(intent: Intent?): String? {
+        if (intent == null) return null
+        val action = intent.action ?: return null
+        if (action != Intent.ACTION_VIEW && action != Intent.ACTION_SEND) {
+            return null
+        }
+        val uriText = try {
+            resolveInboundUri(intent, action)?.toString().orEmpty()
+        } catch (_: RuntimeException) {
+            ""
+        }
+        val typeText = try {
+            intent.type.orEmpty()
+        } catch (_: RuntimeException) {
+            ""
+        }
+        val encoded = "${action.length}:$action|${uriText.length}:$uriText|${typeText.length}:$typeText"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(encoded.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { byte -> "%02x".format(Locale.ROOT, byte) }
+    }
+
+    /**
+     * Returns whether `onCreate` should dispatch [intent] given previously saved activity state.
+     */
+    fun shouldDispatchInitialIntent(
+        savedInitialIntentHandled: Boolean,
+        savedHandledIntentKey: String?,
+        intent: Intent?
+    ): Boolean {
+        val currentKey = buildIntentKey(intent) ?: return false
+        if (!savedInitialIntentHandled) return true
+        return currentKey != savedHandledIntentKey
+    }
+
     /**
      * Synchronously inspects and claims an external video [Intent] on the caller thread,
      * marking it consumed so subsequent configuration changes or history launches ignore it.
@@ -203,12 +255,7 @@ class InboundVideoIntentProcessor(
         }
 
         return try {
-            val uri = when (action) {
-                Intent.ACTION_VIEW -> intent.data ?: extractFirstClipDataUri(intent)
-                Intent.ACTION_SEND ->
-                    extractStreamExtraUri(intent) ?: extractFirstClipDataUri(intent) ?: intent.data
-                else -> null
-            }
+            val uri = resolveInboundUri(intent, action)
             ClaimedInboundIntent.Candidate(uri = uri, declaredMimeType = intent.type)
         } catch (e: RuntimeException) {
             LogUtils.w(context, TAG, "Failed to extract URI from inbound intent", e)

@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
     private val nextInboundEventId = AtomicLong(1L)
     private var latestValidationEventId: Long = 0L
     private var initialIntentHandled: Boolean = false
+    private var handledIntentKey: String? = null
     private var activeValidationJob: Job? = null
 
     private val newIntentListener = Consumer<Intent> { newIntent ->
@@ -50,8 +51,15 @@ class MainActivity : ComponentActivity() {
             InboundVideoIntentProcessor.STATE_KEY_INITIAL_INTENT_HANDLED,
             false
         ) == true
-        if (!initialIntentHandled) {
-            initialIntentHandled = true
+        handledIntentKey = savedInstanceState?.getString(
+            InboundVideoIntentProcessor.STATE_KEY_INITIAL_INTENT_KEY
+        )
+        if (inboundProcessor.shouldDispatchInitialIntent(
+                savedInitialIntentHandled = initialIntentHandled,
+                savedHandledIntentKey = handledIntentKey,
+                intent = intent
+            )
+        ) {
             dispatchInboundIntent(intent)
         }
 
@@ -79,6 +87,10 @@ class MainActivity : ComponentActivity() {
             InboundVideoIntentProcessor.STATE_KEY_INITIAL_INTENT_HANDLED,
             initialIntentHandled
         )
+        outState.putString(
+            InboundVideoIntentProcessor.STATE_KEY_INITIAL_INTENT_KEY,
+            handledIntentKey
+        )
     }
 
     override fun onDestroy() {
@@ -103,12 +115,25 @@ class MainActivity : ComponentActivity() {
                 when (result) {
                     InboundVideoResult.Ignored -> Unit
                     is InboundVideoResult.Valid -> {
+                        if (latestValidationEventId == eventId) {
+                            // Persist handled state only after validation completes so process
+                            // death mid-validation retries on recreation. Note: Android restores
+                            // the original launch Intent across process death without transient
+                            // extras, so re-sharing the identical URI/MIME after process kill
+                            // shares the same intent signature.
+                            initialIntentHandled = true
+                            handledIntentKey = inboundProcessor.buildIntentKey(targetIntent)
+                        }
                         _inboundVideoEvent.value = InboundVideoEvent.OpenVideo(
                             id = eventId,
                             uri = result.uri
                         )
                     }
                     is InboundVideoResult.Invalid -> {
+                        if (latestValidationEventId == eventId) {
+                            initialIntentHandled = true
+                            handledIntentKey = inboundProcessor.buildIntentKey(targetIntent)
+                        }
                         _inboundVideoEvent.value = InboundVideoEvent.Error(
                             id = eventId,
                             error = result.error

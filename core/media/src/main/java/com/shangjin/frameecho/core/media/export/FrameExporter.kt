@@ -1333,6 +1333,7 @@ class FrameExporter internal constructor(
                                     videoCursorPositioned = false
                                     extractor.selectTrack(audioTrackIndex)
                                     if (seekAndValidateAudioTrack(extractor, actualStartUs, endUs)) {
+                                        var audioSourceSamples = 0
                                         while (true) {
                                             if (++sampleCount % 10 == 0) {
                                                 currentCoroutineContext().ensureActive()
@@ -1349,6 +1350,17 @@ class FrameExporter internal constructor(
                                                         "(sampleTime=$sampleTime, clipStart=$actualStartUs)"
                                                 )
                                             }
+                                            if (++audioSourceSamples > MAX_AUDIO_SOURCE_SAMPLES) {
+                                                throw RemuxBudgetExceededException(
+                                                    clipStartUs = actualStartUs,
+                                                    message = "Audio remux exceeded source sample budget " +
+                                                        "($audioSourceSamples/$MAX_AUDIO_SOURCE_SAMPLES)"
+                                                )
+                                            }
+                                            if (sampleTime < actualStartUs) {
+                                                if (!extractor.advance()) break
+                                                continue
+                                            }
 
                                             val (sampleSize, readBuffer) = readSampleIntoBoundedBuffer(
                                                 sourceExtractor = extractor,
@@ -1364,7 +1376,7 @@ class FrameExporter internal constructor(
 
                                             bufferInfo.offset = 0
                                             bufferInfo.size = sampleSize
-                                            bufferInfo.presentationTimeUs = (sampleTime - actualStartUs).coerceAtLeast(0L)
+                                            bufferInfo.presentationTimeUs = sampleTime - actualStartUs
                                             bufferInfo.flags = convertSampleToCodecFlags(extractor.sampleFlags)
 
                                             activeMuxer.writeSampleData(muxerAudioTrack, requireNotNull(readBuffer), bufferInfo)
