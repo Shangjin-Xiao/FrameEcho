@@ -246,34 +246,34 @@ fun PlaybackControls(
     }
 
     val abortActiveSliderDragIfNeeded = remember(exoPlayer) {
-        {
+        { resumePlaybackIfWasPlaying: Boolean ->
             if (isSliderDragging || isFineScrubbing) {
                 val wasDragging = isSliderDragging
+                val wasPlaying = wasPlayingBeforeSliderDrag
                 wasPlayingBeforeSliderDrag = false
                 isSliderDragging = false
                 isFineScrubbing = false
                 pressWarmUpNotified.set(false)
                 fineScrubOffsetMs.longValue = 0L
                 sliderTargetPositionMs.longValue = NO_SCRUB_TARGET_MS
-                if (wasDragging) {
-                    val fallbackPosition = currentPositionProvider()
-                    currentOnScrubStateChanged(false, fallbackPosition, false)
-                    currentOnDragEnded()
-                }
-                val abortHandler = currentOnScrubModeAborted
-                if (abortHandler != null) {
-                    abortHandler()
-                } else {
-                    exoPlayer.setSeekParameters(SeekParameters.EXACT)
-                    exoPlayer.setScrubbingModeEnabled(false)
-                }
+                abortActiveSliderDragCleanup(
+                    exoPlayer = exoPlayer,
+                    wasDragging = wasDragging,
+                    wasPlayingBeforeSliderDrag = wasPlaying,
+                    resumePlaybackIfWasPlaying = resumePlaybackIfWasPlaying,
+                    isExporting = currentIsExporting,
+                    currentPositionProvider = currentPositionProvider,
+                    onScrubStateChanged = currentOnScrubStateChanged,
+                    onDragEnded = currentOnDragEnded,
+                    onScrubModeAborted = currentOnScrubModeAborted
+                )
             }
         }
     }
 
     DisposableEffect(exoPlayer, videoSessionId) {
         onDispose {
-            abortActiveSliderDragIfNeeded()
+            abortActiveSliderDragIfNeeded(false)
         }
     }
 
@@ -325,7 +325,11 @@ fun PlaybackControls(
                 if (wasPlayingBeforeSliderDrag) {
                     exoPlayer.pause()
                 }
-                val startPositionMs = currentPositionProvider()
+                val startPositionMs = if (wasPlayingBeforeSliderDrag) {
+                    exoPlayer.currentPosition.coerceAtLeast(0L)
+                } else {
+                    currentPositionProvider()
+                }
                 val enableScrubHandler = currentOnEnableScrubbingMode
                 if (enableScrubHandler != null) {
                     enableScrubHandler(DEFAULT_SCRUBBING_MODE_PARAMETERS, startPositionMs)
@@ -473,7 +477,7 @@ fun PlaybackControls(
                                 isFineScrubbing = false
                             },
                             onCancelActiveDrag = {
-                                abortActiveSliderDragIfNeeded()
+                                abortActiveSliderDragIfNeeded(true)
                             }
                         )
                     }
@@ -1025,3 +1029,39 @@ internal fun tryAcquireScrubPressWarmUp(
     if (isExporting || isSliderDragging) return false
     return pressWarmUpNotified.compareAndSet(false, true)
 }
+
+/**
+ * Shared cleanup routine when an active slider drag is aborted:
+ * - On pointer gesture cancellation within the same video session ([resumePlaybackIfWasPlaying] == true),
+ *   restores `SeekParameters.EXACT` / exits `ScrubbingMode` first and then calls [ExoPlayer.play] if
+ *   playback was active before the drag started and no export is running.
+ * - On `DisposableEffect.onDispose` ([resumePlaybackIfWasPlaying] == false), cleans up scrubbing state
+ *   without ever resuming playback on a disposed or switched video session.
+ */
+internal fun abortActiveSliderDragCleanup(
+    exoPlayer: ExoPlayer,
+    wasDragging: Boolean,
+    wasPlayingBeforeSliderDrag: Boolean,
+    resumePlaybackIfWasPlaying: Boolean,
+    isExporting: Boolean,
+    currentPositionProvider: () -> Long,
+    onScrubStateChanged: (isScrubbing: Boolean, previewPositionMs: Long, isFine: Boolean) -> Unit,
+    onDragEnded: () -> Unit,
+    onScrubModeAborted: (() -> Unit)?
+) {
+    if (wasDragging) {
+        val fallbackPosition = currentPositionProvider()
+        onScrubStateChanged(false, fallbackPosition, false)
+        onDragEnded()
+    }
+    if (onScrubModeAborted != null) {
+        onScrubModeAborted()
+    } else {
+        exoPlayer.setSeekParameters(SeekParameters.EXACT)
+        exoPlayer.setScrubbingModeEnabled(false)
+    }
+    if (resumePlaybackIfWasPlaying && wasPlayingBeforeSliderDrag && !isExporting) {
+        exoPlayer.play()
+    }
+}
+

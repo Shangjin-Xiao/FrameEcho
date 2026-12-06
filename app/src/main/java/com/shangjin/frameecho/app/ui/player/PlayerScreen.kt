@@ -278,6 +278,7 @@ fun PlayerScreen(
             exoPlayer.setMediaItem(MediaItem.fromUri(uri))
             exoPlayer.prepare()
             exoPlayer.seekTo(savedPositionMs)
+            seekCoordinator.attachInitialSeekRenderBarrier(exoPlayer)
         } else {
             isScrubbing = false
             seekCoordinator.onVideoCleared(exoPlayer)
@@ -323,6 +324,7 @@ fun PlayerScreen(
                 newPosition: Player.PositionInfo,
                 reason: Int
             ) {
+                seekCoordinator.onPositionDiscontinuity(reason, newPosition.positionMs)
                 // While scrubbing or while a newer exact seek target is settling, ignore stale
                 // seek discontinuities so coarse pre-warm keyframes never clobber the locked target.
                 if (reason == Player.DISCONTINUITY_REASON_SEEK &&
@@ -346,6 +348,7 @@ fun PlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                isScrubbing = false
                 seekCoordinator.onPlayerError(exoPlayer)
                 LogUtils.w(
                     context,
@@ -584,7 +587,13 @@ fun PlayerScreen(
                         videoSessionId = uiState.videoSessionId,
                         scrubAnchorPositionMs = {
                             val anchor = seekCoordinator.lastAnchorPositionMs
-                            if (anchor != C.TIME_UNSET) anchor else playbackPositionState.value
+                            if (anchor != C.TIME_UNSET) {
+                                anchor
+                            } else if (seekCoordinator.hasRenderedFirstFrame) {
+                                exoPlayer.currentPosition.coerceAtLeast(0L)
+                            } else {
+                                playbackPositionState.value
+                            }
                         },
                         onEnableScrubbingMode = { params, startPosMs ->
                             seekCoordinator.enableScrubbingMode(exoPlayer, params, startPosMs)
@@ -603,7 +612,7 @@ fun PlayerScreen(
                                 seekCoordinator.issueExactSeek(
                                     exoPlayer = exoPlayer,
                                     targetMs = targetMs,
-                                    holdPreviewUntilRendered = scrubPreviewState.value != null
+                                    holdPreviewUntilRendered = isScrubbing && scrubPreviewState.value != null
                                 )
                             }
                         },

@@ -1093,6 +1093,105 @@ class PlaybackControlsTest {
         gestureJob.cancel()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun testAbortActiveSliderDragCleanup_resumesPlaybackOnGestureCancelOnlyAndNeverOnDispose() = runTest {
+        val events = mutableListOf<String>()
+        val exoPlayer = io.mockk.mockk<androidx.media3.exoplayer.ExoPlayer>(relaxed = true) {
+            io.mockk.every { play() } answers { events.add("play") }
+            io.mockk.every { setSeekParameters(any()) } answers { events.add("setSeekParameters") }
+            io.mockk.every { setScrubbingModeEnabled(any()) } answers {
+                events.add("setScrubbingModeEnabled(${firstArg<Boolean>()})")
+            }
+        }
+
+        // 1) System gesture cancellation mid-drag while video was playing before drag -> restores & calls play()
+        val fakeScope = FakePointerInputScope()
+        val warmUpFlag = AtomicBoolean(false)
+        var isDragging = false
+        var isFine = false
+
+        val gestureJob = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            fakeScope.detectScrubSliderPointerGestures(
+                pressWarmUpNotified = warmUpFlag,
+                fineScrubThresholdPx = 24f,
+                isExporting = { false },
+                isSliderDragging = { isDragging },
+                isFineScrubbing = { isFine },
+                onSliderPressStarted = {},
+                onEnterFineScrub = { isFine = true },
+                onExitFineScrub = { isFine = false },
+                onResetFineScrubOnGestureEnd = { isFine = false },
+                onCancelActiveDrag = {
+                    val wasDragging = isDragging
+                    isDragging = false
+                    isFine = false
+                    abortActiveSliderDragCleanup(
+                        exoPlayer = exoPlayer,
+                        wasDragging = wasDragging,
+                        wasPlayingBeforeSliderDrag = true,
+                        resumePlaybackIfWasPlaying = true,
+                        isExporting = false,
+                        currentPositionProvider = { 6_400L },
+                        onScrubStateChanged = { scrubbing, pos, _ ->
+                            events.add("scrubState($scrubbing,$pos)")
+                        },
+                        onDragEnded = { events.add("dragEnded") },
+                        onScrubModeAborted = { events.add("scrubAborted") }
+                    )
+                }
+            )
+        }
+
+        fakeScope.sendChange(uptimeMillis = 10L, x = 80f, y = 24f, pressed = true, prevPressed = false)
+        isDragging = true
+        fakeScope.sendChange(uptimeMillis = 20L, x = 150f, y = 24f, pressed = true, prevPressed = true)
+        fakeScope.cancelCurrentGesture(CancellationException("System back gesture"))
+
+        assertEquals(
+            "Gesture cancellation must restore scrubbing state BEFORE resuming exoPlayer.play()",
+            listOf("scrubState(false,6400)", "dragEnded", "scrubAborted", "play"),
+            events
+        )
+        gestureJob.cancel()
+
+        // 2) Gesture cancellation while an export is running -> must NOT resume playback
+        events.clear()
+        abortActiveSliderDragCleanup(
+            exoPlayer = exoPlayer,
+            wasDragging = true,
+            wasPlayingBeforeSliderDrag = true,
+            resumePlaybackIfWasPlaying = true,
+            isExporting = true,
+            currentPositionProvider = { 6_400L },
+            onScrubStateChanged = { _, _, _ -> },
+            onDragEnded = {},
+            onScrubModeAborted = { events.add("scrubAborted") }
+        )
+        assertEquals(listOf("scrubAborted"), events)
+
+        // 3) DisposableEffect.onDispose (component teardown / video session switch) -> NEVER calls play()
+        events.clear()
+        abortActiveSliderDragCleanup(
+            exoPlayer = exoPlayer,
+            wasDragging = true,
+            wasPlayingBeforeSliderDrag = true,
+            resumePlaybackIfWasPlaying = false,
+            isExporting = false,
+            currentPositionProvider = { 6_400L },
+            onScrubStateChanged = { scrubbing, pos, _ ->
+                events.add("scrubState($scrubbing,$pos)")
+            },
+            onDragEnded = { events.add("dragEnded") },
+            onScrubModeAborted = { events.add("scrubAborted") }
+        )
+        assertEquals(
+            "DisposableEffect.onDispose must clean up scrubbing state without calling play()",
+            listOf("scrubState(false,6400)", "dragEnded", "scrubAborted"),
+            events
+        )
+    }
+
     private fun uiStateThumbnailCount(durationMs: Long): Int =
         PlayerViewModel.thumbnailCountForDuration(durationMs)
 
