@@ -28,6 +28,8 @@ import com.shangjin.frameecho.core.media.utils.getIntegerOrNullSafe
 import com.shangjin.frameecho.core.model.CapturedFrame
 import com.shangjin.frameecho.core.model.ColorSpaceInfo
 import com.shangjin.frameecho.core.model.VideoMetadata
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
@@ -43,6 +45,22 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+
+/**
+ * Pull-based dynamic cursor for single-session progressive thumbnail extraction.
+ *
+ * Implementations return either the next timestamp in microseconds (`>= 0L`) to decode,
+ * [FLUSH_PARTIAL_CHUNK] to flush any uncommitted `1..chunkSize-1` bitmaps in `pendingChunk`
+ * before steering to a new viewport anchor or suspending, or [END_OF_STREAM] when complete.
+ */
+fun interface ThumbnailCursor {
+    companion object {
+        const val END_OF_STREAM: Long = Long.MIN_VALUE
+        const val FLUSH_PARTIAL_CHUNK: Long = Long.MIN_VALUE + 1L
+    }
+
+    suspend fun nextTimestampUs(hasPendingChunk: Boolean): Long
+}
 
 /**
  * High-performance video frame extraction engine.
@@ -571,9 +589,47 @@ class FrameExtractor(
         currentCoroutineContext().ensureActive()
         if (timestampsUs.isEmpty()) return
 
+        var nextIndex = 0
+        extractThumbnails(
+            videoUri = videoUri,
+            targetWidth = targetWidth,
+            chunkSize = chunkSize,
+            cursor = ThumbnailCursor {
+                if (nextIndex < timestampsUs.size) {
+                    timestampsUs[nextIndex++]
+                } else {
+                    ThumbnailCursor.END_OF_STREAM
+                }
+            },
+            onChunk = onChunk
+        )
+    }
+
+    /**
+     * Stream downscaled thumbnails progressively inside a single decoding session by pulling
+     * timestamps on demand from [cursor].
+     *
+     * Supports mid-stream viewport re-anchoring and partial-chunk flushing
+     * ([ThumbnailCursor.FLUSH_PARTIAL_CHUNK]) without recreating the underlying
+     * [MediaMetadataRetriever] or Media3 GPU session, while enforcing the 150-frame and
+     * 4.5M-pixel per-session budgets.
+     */
+    suspend fun extractThumbnails(
+        videoUri: Uri,
+        targetWidth: Int,
+        chunkSize: Int = DEFAULT_THUMBNAIL_CHUNK_SIZE,
+        cursor: ThumbnailCursor,
+        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit
+    ) {
+        require(targetWidth > 0) { "targetWidth must be positive, was $targetWidth" }
+        require(chunkSize > 0) { "chunkSize must be positive, was $chunkSize" }
+        currentCoroutineContext().ensureActive()
+
         val startGeneration = cacheGeneration.get()
         val resolved = resolveColorSpace(videoUri, startGeneration)
         val colorSpace = resolved.colorSpace
+        val uncommittedPulledTimestamps = ArrayDeque<Long>()
+        val committedPullCountHolder = IntArray(1)
 
         if (colorSpace.isHdr) {
             val dims = resolveVideoDisplayDimensions(videoUri, resolved.mediaFormat)
@@ -586,14 +642,16 @@ class FrameExtractor(
                     (MAX_THUMBNAIL_BATCH_PIXELS / (width.toLong() * height)).toInt()
                 )
                 if (maxCount <= 0) return
-                val limit = minOf(timestampsUs.size, maxCount)
                 val streamedViaGpu = streamHdrThumbnailsViaMedia3(
                     videoUri = videoUri,
-                    timestampsUs = timestampsUs,
-                    limit = limit,
+                    startGeneration = startGeneration,
+                    cursor = cursor,
+                    maxCount = maxCount,
                     width = width,
                     height = height,
                     chunkSize = chunkSize,
+                    uncommittedPulledTimestamps = uncommittedPulledTimestamps,
+                    committedPullCountHolder = committedPullCountHolder,
                     onChunk = onChunk
                 )
                 if (streamedViaGpu) {
@@ -625,12 +683,33 @@ class FrameExtractor(
             )
             if (maxCount <= 0) return@useRetriever
 
-            val limit = minOf(timestampsUs.size, maxCount)
-            val pendingChunk = ArrayList<Pair<Long, Bitmap>>(minOf(chunkSize, limit))
+            var pulledCount = committedPullCountHolder[0].coerceAtLeast(0)
+            if (pulledCount >= maxCount && uncommittedPulledTimestamps.isEmpty()) {
+                return@useRetriever
+            }
+
+            val pendingChunk = ArrayList<Pair<Long, Bitmap>>(minOf(chunkSize, maxCount))
+            val emittedBitmaps: MutableSet<Bitmap> =
+                Collections.newSetFromMap(IdentityHashMap<Bitmap, Boolean>())
             try {
-                for (i in 0 until limit) {
+                while (pulledCount < maxCount) {
                     currentCoroutineContext().ensureActive()
-                    val ts = timestampsUs[i]
+                    val ts = if (uncommittedPulledTimestamps.isNotEmpty()) {
+                        uncommittedPulledTimestamps.removeFirst()
+                    } else {
+                        val step = cursor.nextTimestampUs(pendingChunk.isNotEmpty())
+                        if (step == ThumbnailCursor.END_OF_STREAM) {
+                            break
+                        }
+                        if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
+                            if (pendingChunk.isNotEmpty()) {
+                                emitPendingChunkRetriever(pendingChunk, emittedBitmaps, onChunk)
+                            }
+                            continue
+                        }
+                        step
+                    }
+                    pulledCount += 1
                     val rawThumb = if (colorSpace.isHdr) {
                         extractHdrFallbackThumbnailInternal(retriever, ts, width, height)
                     } else {
@@ -642,20 +721,14 @@ class FrameExtractor(
                     }
                     currentCoroutineContext().ensureActive()
                     if (pendingChunk.size >= chunkSize) {
-                        val chunk = pendingChunk.toList()
-                        pendingChunk.clear()
-                        onChunk(chunk)
+                        emitPendingChunkRetriever(pendingChunk, emittedBitmaps, onChunk)
                     }
                 }
                 if (pendingChunk.isNotEmpty()) {
-                    currentCoroutineContext().ensureActive()
-                    val chunk = pendingChunk.toList()
-                    pendingChunk.clear()
-                    onChunk(chunk)
+                    emitPendingChunkRetriever(pendingChunk, emittedBitmaps, onChunk)
                 }
             } catch (t: Throwable) {
-                pendingChunk.forEach { (_, bitmap) -> releaseBitmap(bitmap) }
-                pendingChunk.clear()
+                recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
                 throw t
             }
         }
@@ -1020,71 +1093,98 @@ class FrameExtractor(
 
     private suspend fun streamHdrThumbnailsViaMedia3(
         videoUri: Uri,
-        timestampsUs: List<Long>,
-        limit: Int,
+        startGeneration: Long,
+        cursor: ThumbnailCursor,
+        maxCount: Int,
         width: Int,
         height: Int,
         chunkSize: Int,
+        uncommittedPulledTimestamps: ArrayDeque<Long>,
+        committedPullCountHolder: IntArray,
         onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
         var session: Media3FrameSession? = null
         var emittedAnyChunk = false
-        val pendingChunk = ArrayList<Pair<Long, Bitmap>>(minOf(chunkSize, limit))
+        val pendingChunk = ArrayList<Pair<Long, Bitmap>>(minOf(chunkSize, maxCount))
+        val emittedBitmaps: MutableSet<Bitmap> =
+            Collections.newSetFromMap(IdentityHashMap<Bitmap, Boolean>())
         try {
             session = media3SessionFactory(
                 Media3SessionConfig(
                     videoUri = videoUri,
-                    mediaId = "hdr-stream-thumbs-${sessionNonce.incrementAndGet()}:$videoUri:${width}x$height",
+                    mediaId = "hdr-stream-thumbs:$startGeneration:$videoUri:${width}x$height",
                     seekParameters = SeekParameters.CLOSEST_SYNC,
                     extractHdrFrames = false,
                     targetWidth = width,
                     targetHeight = height
                 )
             )
-            for (i in 0 until limit) {
+            var pulledCount = 0
+            while (pulledCount < maxCount) {
                 currentCoroutineContext().ensureActive()
-                val ts = timestampsUs[i]
-                val bitmap = session.extractFrame(timestampUsToPositionMs(ts))
+                val step = invokeCursorPropagatingConsumerErrors(pendingChunk.isNotEmpty(), cursor)
+                if (step == ThumbnailCursor.END_OF_STREAM) {
+                    break
+                }
+                if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
+                    if (pendingChunk.isNotEmpty()) {
+                        emitPendingChunkMedia3(
+                            pendingChunk = pendingChunk,
+                            emittedBitmaps = emittedBitmaps,
+                            uncommittedPulledTimestamps = uncommittedPulledTimestamps,
+                            pulledCount = pulledCount,
+                            committedPullCountHolder = committedPullCountHolder,
+                            onChunk = onChunk
+                        )
+                        emittedAnyChunk = true
+                    }
+                    continue
+                }
+                pulledCount += 1
+                uncommittedPulledTimestamps.addLast(step)
+                val bitmap = session.extractFrame(timestampUsToPositionMs(step))
                 if (bitmap != null && !bitmap.isRecycled) {
-                    pendingChunk.add(ts to bitmap)
-                } else if (!emittedAnyChunk && pendingChunk.isEmpty() && i == 0) {
+                    pendingChunk.add(step to bitmap)
+                } else if (!emittedAnyChunk && pendingChunk.isEmpty() && pulledCount == 1) {
                     return@withContext false
                 }
                 currentCoroutineContext().ensureActive()
                 if (pendingChunk.size >= chunkSize) {
-                    val chunk = pendingChunk.toList()
-                    pendingChunk.clear()
+                    emitPendingChunkMedia3(
+                        pendingChunk = pendingChunk,
+                        emittedBitmaps = emittedBitmaps,
+                        uncommittedPulledTimestamps = uncommittedPulledTimestamps,
+                        pulledCount = pulledCount,
+                        committedPullCountHolder = committedPullCountHolder,
+                        onChunk = onChunk
+                    )
                     emittedAnyChunk = true
-                    invokeChunkPropagatingConsumerErrors(chunk, onChunk)
                 }
             }
             if (pendingChunk.isNotEmpty()) {
-                currentCoroutineContext().ensureActive()
-                val chunk = pendingChunk.toList()
-                pendingChunk.clear()
+                emitPendingChunkMedia3(
+                    pendingChunk = pendingChunk,
+                    emittedBitmaps = emittedBitmaps,
+                    uncommittedPulledTimestamps = uncommittedPulledTimestamps,
+                    pulledCount = pulledCount,
+                    committedPullCountHolder = committedPullCountHolder,
+                    onChunk = onChunk
+                )
                 emittedAnyChunk = true
-                invokeChunkPropagatingConsumerErrors(chunk, onChunk)
             }
             true
         } catch (e: ConsumerCallbackException) {
-            pendingChunk.forEach { (_, bmp) -> releaseBitmap(bmp) }
-            pendingChunk.clear()
+            recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
             throw e.cause
         } catch (e: CancellationException) {
-            pendingChunk.forEach { (_, bmp) -> releaseBitmap(bmp) }
-            pendingChunk.clear()
+            recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
             throw e
         } catch (e: SecurityException) {
-            pendingChunk.forEach { (_, bmp) -> releaseBitmap(bmp) }
-            pendingChunk.clear()
+            recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
             throw e
         } catch (e: Exception) {
-            pendingChunk.forEach { (_, bmp) -> releaseBitmap(bmp) }
-            pendingChunk.clear()
-            if (emittedAnyChunk) {
-                throw e
-            }
+            recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
             safeLogW("Media3 GPU HDR progressive thumbnail stream failed, falling back", e)
             false
         } finally {
@@ -1092,7 +1192,70 @@ class FrameExtractor(
         }
     }
 
+    private suspend fun emitPendingChunkRetriever(
+        pendingChunk: MutableList<Pair<Long, Bitmap>>,
+        emittedBitmaps: MutableSet<Bitmap>,
+        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit
+    ) {
+        currentCoroutineContext().ensureActive()
+        val chunk = pendingChunk.toList()
+        onChunk(chunk)
+        recordEmittedChunkBitmaps(chunk, emittedBitmaps)
+        pendingChunk.clear()
+    }
+
+    private suspend fun emitPendingChunkMedia3(
+        pendingChunk: MutableList<Pair<Long, Bitmap>>,
+        emittedBitmaps: MutableSet<Bitmap>,
+        uncommittedPulledTimestamps: ArrayDeque<Long>,
+        pulledCount: Int,
+        committedPullCountHolder: IntArray,
+        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit
+    ) {
+        currentCoroutineContext().ensureActive()
+        val chunk = pendingChunk.toList()
+        invokeChunkPropagatingConsumerErrors(chunk, onChunk)
+        recordEmittedChunkBitmaps(chunk, emittedBitmaps)
+        pendingChunk.clear()
+        committedPullCountHolder[0] = pulledCount
+        uncommittedPulledTimestamps.clear()
+    }
+
+    private fun recordEmittedChunkBitmaps(
+        chunk: List<Pair<Long, Bitmap>>,
+        emittedBitmaps: MutableSet<Bitmap>
+    ) {
+        for ((_, bmp) in chunk) {
+            emittedBitmaps.add(bmp)
+        }
+    }
+
+    private fun recycleUnemittedPendingChunk(
+        pendingChunk: MutableList<Pair<Long, Bitmap>>,
+        protectedBitmaps: MutableSet<Bitmap>
+    ) {
+        for ((_, bmp) in pendingChunk) {
+            if (protectedBitmaps.add(bmp)) {
+                releaseBitmap(bmp)
+            }
+        }
+        pendingChunk.clear()
+    }
+
     private class ConsumerCallbackException(override val cause: Throwable) : RuntimeException(cause)
+
+    private suspend fun invokeCursorPropagatingConsumerErrors(
+        hasPendingChunk: Boolean,
+        cursor: ThumbnailCursor
+    ): Long {
+        try {
+            return cursor.nextTimestampUs(hasPendingChunk)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            throw ConsumerCallbackException(t)
+        }
+    }
 
     private suspend fun invokeChunkPropagatingConsumerErrors(
         chunk: List<Pair<Long, Bitmap>>,

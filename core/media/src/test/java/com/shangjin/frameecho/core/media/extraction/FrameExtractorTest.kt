@@ -470,6 +470,165 @@ class FrameExtractorTest {
     }
 
     @Test
+    fun `dynamic cursor SDR extractThumbnails flushes 1 to 7 frame partial chunks across multiple anchor jumps in single session`() = runBlocking {
+        stubRetriever(1920, 1080)
+        val allDecodedBitmaps = mutableListOf<Bitmap>()
+        every {
+            anyConstructed<MediaMetadataRetriever>().getScaledFrameAtTime(any(), any(), any(), any())
+        } answers {
+            mockk<Bitmap>().also { bmp ->
+                every { bmp.isRecycled } returns false
+                every { bmp.recycle() } returns Unit
+                allDecodedBitmaps.add(bmp)
+            }
+        }
+
+        // Scripted cursor: 3 frames -> jump (flush 3) -> 7 frames -> jump (flush 7) -> 10 frames (chunk 8 + tail 2)
+        val steps = ArrayDeque<Long>().apply {
+            (0L until 3L).forEach { add(it * 1_000L) }
+            add(ThumbnailCursor.FLUSH_PARTIAL_CHUNK)
+            (50L until 57L).forEach { add(it * 1_000L) }
+            add(ThumbnailCursor.FLUSH_PARTIAL_CHUNK)
+            (120L until 130L).forEach { add(it * 1_000L) }
+            add(ThumbnailCursor.END_OF_STREAM)
+        }
+        val observedHasPendingFlags = mutableListOf<Boolean>()
+        val emittedChunks = mutableListOf<List<Pair<Long, Bitmap>>>()
+
+        frameExtractor.extractThumbnails(
+            videoUri = videoUri,
+            targetWidth = 120,
+            chunkSize = 8,
+            cursor = ThumbnailCursor { hasPending ->
+                observedHasPendingFlags.add(hasPending)
+                steps.removeFirst()
+            }
+        ) { chunk ->
+            emittedChunks.add(chunk)
+        }
+
+        assertEquals(listOf(3, 7, 8, 2), emittedChunks.map { it.size })
+        val expectedTimestamps =
+            (0L until 3L).map { it * 1_000L } +
+                (50L until 57L).map { it * 1_000L } +
+                (120L until 130L).map { it * 1_000L }
+        assertEquals(expectedTimestamps, emittedChunks.flatten().map { it.first })
+        assertEquals(20, allDecodedBitmaps.size)
+        // Zero partial-chunk bitmaps discarded or recycled
+        allDecodedBitmaps.forEach { bmp ->
+            verify(exactly = 0) { bmp.recycle() }
+        }
+        // Single MediaMetadataRetriever session across all anchor jumps
+        verify(exactly = 1) { anyConstructed<MediaMetadataRetriever>().setDataSource(context, videoUri) }
+        verify(exactly = 20) { anyConstructed<MediaMetadataRetriever>().getScaledFrameAtTime(any(), any(), any(), any()) }
+        verify(exactly = 1) { anyConstructed<MediaMetadataRetriever>().release() }
+    }
+
+    @Test
+    fun `dynamic cursor extractThumbnails enforces 150 frame cap and 4_5M pixel budget across SDK 26, 27, and 34`() = runBlocking {
+        stubRetriever(240, 240)
+        val fullBitmap = mockk<Bitmap>(relaxed = true)
+        every { fullBitmap.width } returns 240
+        every { fullBitmap.height } returns 240
+        every { anyConstructed<MediaMetadataRetriever>().getFrameAtTime(any(), any()) } returns fullBitmap
+        every { Bitmap.createScaledBitmap(any(), any(), any(), any()) } answers { mockk<Bitmap>(relaxed = true) }
+        every {
+            anyConstructed<MediaMetadataRetriever>().getScaledFrameAtTime(any(), any(), any(), any())
+        } answers { mockk<Bitmap>(relaxed = true) }
+
+        // 1. SDR / Retriever paths across SDK 26, 27, and 34: 240x240 -> 78-frame pixel budget cap
+        for (sdk in listOf(26, 27, 34)) {
+            var nextTs = 0L
+            var flushedOnce = false
+            val chunks = mutableListOf<List<Pair<Long, Bitmap>>>()
+            FrameExtractor(context, sdkInt = sdk).extractThumbnails(
+                videoUri = videoUri,
+                targetWidth = 240,
+                chunkSize = 8,
+                cursor = ThumbnailCursor { hasPending ->
+                    // Interleave a partial flush at frame 5 to ensure FLUSH_PARTIAL_CHUNK does not consume frame quota
+                    if (nextTs == 5L && hasPending && !flushedOnce) {
+                        flushedOnce = true
+                        ThumbnailCursor.FLUSH_PARTIAL_CHUNK
+                    } else if (nextTs < 1_000L) {
+                        nextTs++
+                    } else {
+                        ThumbnailCursor.END_OF_STREAM
+                    }
+                }
+            ) { chunk ->
+                chunks.add(chunk)
+            }
+            val flattened = chunks.flatten()
+            assertEquals("SDK $sdk must cap 240x240 stream at 78 frames", 78, flattened.size)
+            assertEquals((0L until 78L).toList(), flattened.map { it.first })
+            assertTrue(flattened.size * 240L * 240L <= 4_500_000L)
+        }
+
+        // 2. HDR Media3 path on SDK 34: both 240x240 pixel budget (78) and 120x68 frame cap (150)
+        mockkObject(MetadataExtractor, ColorSpaceDetector)
+        val hdrUri = mockk<Uri> {
+            every { this@mockk.toString() } returns "content://videos/hdr_budget_sdk34.mp4"
+        }
+        val squareHdrFormat = mockk<MediaFormat>(relaxed = true) {
+            every { containsKey(MediaFormat.KEY_WIDTH) } returns true
+            every { getInteger(MediaFormat.KEY_WIDTH) } returns 1080
+            every { containsKey(MediaFormat.KEY_HEIGHT) } returns true
+            every { getInteger(MediaFormat.KEY_HEIGHT) } returns 1080
+        }
+        every { MetadataExtractor.getVideoTrackFormat(context, hdrUri) } returns squareHdrFormat
+        every { ColorSpaceDetector.detect(squareHdrFormat) } returns ColorSpaceInfo(
+            type = ColorSpaceType.HDR10,
+            colorGamut = ColorGamut.BT2020
+        )
+
+        var hdrSessionsCreated = 0
+        var hdrSessionsClosed = 0
+        val hdrExtractor = FrameExtractor(context, sdkInt = 34)
+        hdrExtractor.media3SessionFactory = {
+            hdrSessionsCreated += 1
+            object : FrameExtractor.Media3FrameSession {
+                override suspend fun extractFrame(positionMs: Long): Bitmap =
+                    mockk(relaxed = true) { every { isRecycled } returns false }
+                override fun close() {
+                    hdrSessionsClosed += 1
+                }
+            }
+        }
+
+        var hdrPixelTs = 0L
+        val hdrPixelFrames = mutableListOf<Pair<Long, Bitmap>>()
+        hdrExtractor.extractThumbnails(
+            videoUri = hdrUri,
+            targetWidth = 240,
+            chunkSize = 8,
+            cursor = ThumbnailCursor {
+                if (hdrPixelTs < 1_000L) (hdrPixelTs++) * 1_000L else ThumbnailCursor.END_OF_STREAM
+            }
+        ) { chunk ->
+            hdrPixelFrames.addAll(chunk)
+        }
+        assertEquals(78, hdrPixelFrames.size)
+        assertTrue(hdrPixelFrames.size * 240L * 240L <= 4_500_000L)
+
+        var hdrCapTs = 0L
+        val hdrCapFrames = mutableListOf<Pair<Long, Bitmap>>()
+        hdrExtractor.extractThumbnails(
+            videoUri = hdrUri,
+            targetWidth = 120,
+            chunkSize = 8,
+            cursor = ThumbnailCursor {
+                if (hdrCapTs < 1_000L) (hdrCapTs++) * 1_000L else ThumbnailCursor.END_OF_STREAM
+            }
+        ) { chunk ->
+            hdrCapFrames.addAll(chunk)
+        }
+        assertEquals(150, hdrCapFrames.size)
+        assertEquals(2, hdrSessionsCreated)
+        assertEquals(2, hdrSessionsClosed)
+    }
+
+    @Test
     fun `extractFrameWithInfo reuses cache within session and refreshes metadata and color space after invalidateCache`(): Unit = runBlocking {
         mockkObject(MetadataExtractor, ColorSpaceDetector)
         val sameUri = mockk<Uri> {
@@ -998,6 +1157,520 @@ class FrameExtractorTest {
         assertEquals(120, thumbConfig!!.targetWidth)
         assertEquals(68, thumbConfig!!.targetHeight)
         assertEquals("Thumbnail session must be deterministically closed after batch", 1, thumbClosed)
+    }
+
+    @Test
+    fun `dynamic cursor HDR extractThumbnails reuses single Media3 session with stable mediaId across jumps and flushes partial chunks`() = runBlocking {
+        mockkObject(MetadataExtractor, ColorSpaceDetector)
+        val uri = mockk<Uri> {
+            every { this@mockk.toString() } returns "content://videos/hdr_dynamic_cursor.mp4"
+        }
+        val mediaFormat = mockk<MediaFormat>(relaxed = true) {
+            every { containsKey(MediaFormat.KEY_WIDTH) } returns true
+            every { getInteger(MediaFormat.KEY_WIDTH) } returns 3840
+            every { containsKey(MediaFormat.KEY_HEIGHT) } returns true
+            every { getInteger(MediaFormat.KEY_HEIGHT) } returns 2160
+            every { containsKey(MediaFormat.KEY_ROTATION) } returns true
+            every { getInteger(MediaFormat.KEY_ROTATION) } returns 0
+        }
+        every { MetadataExtractor.getVideoTrackFormat(context, uri) } returns mediaFormat
+        every { ColorSpaceDetector.detect(mediaFormat) } returns ColorSpaceInfo(
+            type = ColorSpaceType.HDR10,
+            colorGamut = ColorGamut.BT2020
+        )
+        every { MetadataExtractor.extract(context, uri, null, any()) } returns VideoMetadata()
+
+        val createdConfigs = mutableListOf<FrameExtractor.Media3SessionConfig>()
+        val decodedBitmaps = mutableListOf<Bitmap>()
+        var closedSessions = 0
+        val extractor = FrameExtractor(context, sdkInt = 34)
+        extractor.media3SessionFactory = { cfg ->
+            createdConfigs.add(cfg)
+            object : FrameExtractor.Media3FrameSession {
+                override suspend fun extractFrame(positionMs: Long): Bitmap {
+                    return mockk<Bitmap>().also { bmp ->
+                        every { bmp.isRecycled } returns false
+                        every { bmp.recycle() } returns Unit
+                        every { bmp.width } returns (cfg.targetWidth ?: 3840)
+                        every { bmp.height } returns (cfg.targetHeight ?: 2160)
+                        decodedBitmaps.add(bmp)
+                    }
+                }
+                override fun close() {
+                    closedSessions += 1
+                }
+            }
+        }
+
+        // Jump after 1 frame, then after 6 frames, then finish 9 frames (chunk of 8 + tail of 1)
+        val steps = ArrayDeque<Long>().apply {
+            add(0L)
+            add(ThumbnailCursor.FLUSH_PARTIAL_CHUNK)
+            (40L until 46L).forEach { add(it * 1_000_000L) }
+            add(ThumbnailCursor.FLUSH_PARTIAL_CHUNK)
+            (90L until 99L).forEach { add(it * 1_000_000L) }
+            add(ThumbnailCursor.END_OF_STREAM)
+        }
+        val emittedChunks = mutableListOf<List<Pair<Long, Bitmap>>>()
+
+        extractor.extractThumbnails(
+            videoUri = uri,
+            targetWidth = 120,
+            chunkSize = 8,
+            cursor = ThumbnailCursor { steps.removeFirst() }
+        ) { chunk ->
+            emittedChunks.add(chunk)
+        }
+
+        assertEquals("Single Media3FrameSession must serve all mid-stream jumps", 1, createdConfigs.size)
+        assertEquals(1, closedSessions)
+        assertEquals(listOf(1, 6, 8, 1), emittedChunks.map { it.size })
+        decodedBitmaps.forEach { bmp ->
+            verify(exactly = 0) { bmp.recycle() }
+        }
+
+        val firstStreamMediaId = createdConfigs[0].mediaId
+        assertEquals("hdr-stream-thumbs:0:$uri:120x68", firstStreamMediaId)
+        org.junit.Assert.assertNotEquals("Must not collide with ScrubPreviewExtractor empty mediaId", "", firstStreamMediaId)
+
+        // A second thumbnail stream in the same cacheGeneration must produce the exact same deterministic mediaId
+        extractor.extractThumbnails(
+            videoUri = uri,
+            timestampsUs = listOf(5_000_000L),
+            targetWidth = 120
+        ) { }
+        assertEquals(firstStreamMediaId, createdConfigs[1].mediaId)
+
+        // Single-frame exact capture uses a strictly distinct mediaId namespace
+        extractor.extractFrameWithInfo(uri, 5_000_000L)
+        org.junit.Assert.assertNotEquals(firstStreamMediaId, createdConfigs[2].mediaId)
+        assertTrue(createdConfigs[2].mediaId.startsWith("hdr-capture-"))
+
+        // invalidateCache() advances cacheGeneration so reopened same-URI videos do not reuse stale dedupe frames
+        extractor.invalidateCache()
+        extractor.extractThumbnails(
+            videoUri = uri,
+            timestampsUs = listOf(5_000_000L),
+            targetWidth = 120
+        ) { }
+        assertEquals("hdr-stream-thumbs:1:$uri:120x68", createdConfigs[3].mediaId)
+        org.junit.Assert.assertNotEquals(firstStreamMediaId, createdConfigs[3].mediaId)
+    }
+
+    @Test
+    fun `HDR Media3 stream protects shared deduplicated keyframe Bitmap from recycle when cancelled before second chunk emits`() = runBlocking {
+        mockkObject(MetadataExtractor, ColorSpaceDetector)
+        val uri = mockk<Uri> {
+            every { this@mockk.toString() } returns "content://videos/hdr_shared_bitmap.mp4"
+        }
+        val mediaFormat = mockk<MediaFormat>(relaxed = true) {
+            every { containsKey(MediaFormat.KEY_WIDTH) } returns true
+            every { getInteger(MediaFormat.KEY_WIDTH) } returns 1920
+            every { containsKey(MediaFormat.KEY_HEIGHT) } returns true
+            every { getInteger(MediaFormat.KEY_HEIGHT) } returns 1080
+        }
+        every { MetadataExtractor.getVideoTrackFormat(context, uri) } returns mediaFormat
+        every { ColorSpaceDetector.detect(mediaFormat) } returns ColorSpaceInfo(
+            type = ColorSpaceType.HLG,
+            colorGamut = ColorGamut.BT2020
+        )
+
+        val chunk1DistinctBitmaps = List(7) {
+            mockk<Bitmap> {
+                every { isRecycled } returns false
+                every { recycle() } returns Unit
+            }
+        }
+        // Adjacent slots 7 (end of chunk 1) and 8 (start of chunk 2) hit the same sync frame in Media3
+        val sharedDedupeBitmap = mockk<Bitmap> {
+            every { isRecycled } returns false
+            every { recycle() } returns Unit
+        }
+        val uncommittedDistinctBitmap = mockk<Bitmap> {
+            every { isRecycled } returns false
+            every { recycle() } returns Unit
+        }
+
+        var extractCallIndex = 0
+        var sessionCloses = 0
+        lateinit var streamJob: Job
+        val extractor = FrameExtractor(context, sdkInt = 34)
+        extractor.media3SessionFactory = {
+            object : FrameExtractor.Media3FrameSession {
+                override suspend fun extractFrame(positionMs: Long): Bitmap {
+                    val idx = extractCallIndex++
+                    return when {
+                        idx < 7 -> chunk1DistinctBitmaps[idx]
+                        idx == 7 -> sharedDedupeBitmap
+                        idx == 8 -> sharedDedupeBitmap // Reused instance in uncommitted chunk 2
+                        else -> {
+                            streamJob.cancel()
+                            uncommittedDistinctBitmap
+                        }
+                    }
+                }
+                override fun close() {
+                    sessionCloses += 1
+                }
+            }
+        }
+
+        val publishedBitmaps = mutableListOf<Bitmap>()
+        val timestamps = (0L until 20L).map { it * 100_000L }
+        streamJob = launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
+            extractor.extractThumbnails(uri, timestamps, targetWidth = 120, chunkSize = 8) { chunk ->
+                publishedBitmaps.addAll(chunk.map { it.second })
+            }
+        }
+        streamJob.start()
+        streamJob.join()
+
+        assertEquals(8, publishedBitmaps.size)
+        assertSame(sharedDedupeBitmap, publishedBitmaps.last())
+        // Neither distinct bitmaps from chunk 1 nor the shared keyframe bitmap may be recycled!
+        chunk1DistinctBitmaps.forEach { bmp ->
+            verify(exactly = 0) { bmp.recycle() }
+        }
+        verify(exactly = 0) { sharedDedupeBitmap.recycle() }
+        // The distinct uncommitted bitmap in pendingChunk MUST be recycled
+        verify(exactly = 1) { uncommittedDistinctBitmap.recycle() }
+        assertEquals(1, sessionCloses)
+    }
+
+    @Test
+    fun `HDR Media3 failure after pulling multiple timestamps before first chunk replays all pulled timestamps in retriever fallback`() = runBlocking {
+        mockkObject(MetadataExtractor, ColorSpaceDetector, com.shangjin.frameecho.core.media.colorspace.HdrToneMapper)
+        mockkConstructor(MediaMetadataRetriever.BitmapParams::class)
+        every {
+            anyConstructed<MediaMetadataRetriever.BitmapParams>().preferredConfig = any()
+        } returns Unit
+
+        val uri = mockk<Uri> {
+            every { this@mockk.toString() } returns "content://videos/hdr_multi_pull_pre_chunk_fallback.mp4"
+        }
+        val hdrInfo = ColorSpaceInfo(
+            type = ColorSpaceType.HDR10,
+            transferFunction = com.shangjin.frameecho.core.model.TransferFunction.PQ,
+            colorGamut = ColorGamut.BT2020,
+            bitDepth = 10
+        )
+        val mediaFormat = mockk<MediaFormat>(relaxed = true) {
+            every { containsKey(MediaFormat.KEY_WIDTH) } returns true
+            every { getInteger(MediaFormat.KEY_WIDTH) } returns 3840
+            every { containsKey(MediaFormat.KEY_HEIGHT) } returns true
+            every { getInteger(MediaFormat.KEY_HEIGHT) } returns 2160
+            every { containsKey(MediaFormat.KEY_ROTATION) } returns true
+            every { getInteger(MediaFormat.KEY_ROTATION) } returns 0
+        }
+        every { MetadataExtractor.getVideoTrackFormat(context, uri) } returns mediaFormat
+        every { ColorSpaceDetector.detect(mediaFormat) } returns hdrInfo
+        stubRetriever(3840, 2160)
+
+        val retrieverTimestamps = mutableListOf<Long>()
+        every {
+            anyConstructed<MediaMetadataRetriever>().getScaledFrameAtTime(any(), any(), any(), any(), any())
+        } answers {
+            retrieverTimestamps.add(firstArg<Long>())
+            val raw = mockk<Bitmap>(relaxed = true) {
+                every { isRecycled } returns false
+            }
+            val mapped = mockk<Bitmap>(relaxed = true) {
+                every { isRecycled } returns false
+            }
+            every {
+                com.shangjin.frameecho.core.media.colorspace.HdrToneMapper.process(raw, hdrInfo, false)
+            } returns mapped
+            raw
+        }
+
+        val uncommittedGpuBitmaps = List(3) {
+            mockk<Bitmap> {
+                every { isRecycled } returns false
+                every { recycle() } returns Unit
+            }
+        }
+        var media3Calls = 0
+        var media3Closed = 0
+        val extractor = FrameExtractor(context, sdkInt = 34)
+        extractor.media3SessionFactory = {
+            object : FrameExtractor.Media3FrameSession {
+                override suspend fun extractFrame(positionMs: Long): Bitmap {
+                    val idx = media3Calls++
+                    if (idx < 3) {
+                        return uncommittedGpuBitmaps[idx]
+                    }
+                    throw IllegalStateException("Media3 failed on 4th pulled timestamp before first chunk")
+                }
+
+                override fun close() {
+                    media3Closed += 1
+                }
+            }
+        }
+
+        val expectedTimestamps = (0L until 12L).map { it * 1_000_000L }
+        val steps = ArrayDeque(expectedTimestamps + ThumbnailCursor.END_OF_STREAM)
+        val emitted = mutableListOf<Pair<Long, Bitmap>>()
+
+        extractor.extractThumbnails(
+            videoUri = uri,
+            targetWidth = 120,
+            chunkSize = 8,
+            cursor = ThumbnailCursor { steps.removeFirst() }
+        ) { chunk ->
+            emitted.addAll(chunk)
+        }
+
+        assertEquals(1, media3Closed)
+        uncommittedGpuBitmaps.forEach { bmp ->
+            verify(exactly = 1) { bmp.recycle() }
+        }
+        assertEquals(
+            "Retriever fallback must replay all 4 timestamps pulled by Media3 and finish remaining slots",
+            expectedTimestamps,
+            retrieverTimestamps
+        )
+        assertEquals(expectedTimestamps, emitted.map { it.first })
+        verify(exactly = 1) { anyConstructed<MediaMetadataRetriever>().setDataSource(context, uri) }
+        verify(exactly = 1) { anyConstructed<MediaMetadataRetriever>().release() }
+    }
+
+    @Test
+    fun `HDR Media3 failure after emitting first chunk resumes remaining extraction via retriever without losing mid-chunk or remaining slots`() = runBlocking {
+        mockkObject(MetadataExtractor, ColorSpaceDetector, com.shangjin.frameecho.core.media.colorspace.HdrToneMapper)
+        mockkConstructor(MediaMetadataRetriever.BitmapParams::class)
+        every {
+            anyConstructed<MediaMetadataRetriever.BitmapParams>().preferredConfig = any()
+        } returns Unit
+
+        val uri = mockk<Uri> {
+            every { this@mockk.toString() } returns "content://videos/hdr_post_chunk_fallback.mp4"
+        }
+        val hdrInfo = ColorSpaceInfo(
+            type = ColorSpaceType.HLG,
+            transferFunction = com.shangjin.frameecho.core.model.TransferFunction.HLG,
+            colorGamut = ColorGamut.BT2020,
+            bitDepth = 10
+        )
+        val mediaFormat = mockk<MediaFormat>(relaxed = true) {
+            every { containsKey(MediaFormat.KEY_WIDTH) } returns true
+            every { getInteger(MediaFormat.KEY_WIDTH) } returns 3840
+            every { containsKey(MediaFormat.KEY_HEIGHT) } returns true
+            every { getInteger(MediaFormat.KEY_HEIGHT) } returns 2160
+            every { containsKey(MediaFormat.KEY_ROTATION) } returns true
+            every { getInteger(MediaFormat.KEY_ROTATION) } returns 0
+        }
+        every { MetadataExtractor.getVideoTrackFormat(context, uri) } returns mediaFormat
+        every { ColorSpaceDetector.detect(mediaFormat) } returns hdrInfo
+        stubRetriever(3840, 2160)
+
+        val retrieverTimestamps = mutableListOf<Long>()
+        every {
+            anyConstructed<MediaMetadataRetriever>().getScaledFrameAtTime(any(), any(), any(), any(), any())
+        } answers {
+            retrieverTimestamps.add(firstArg<Long>())
+            val raw = mockk<Bitmap>(relaxed = true) {
+                every { isRecycled } returns false
+            }
+            val mapped = mockk<Bitmap>(relaxed = true) {
+                every { isRecycled } returns false
+            }
+            every {
+                com.shangjin.frameecho.core.media.colorspace.HdrToneMapper.process(raw, hdrInfo, false)
+            } returns mapped
+            raw
+        }
+
+        val chunk1DistinctBitmaps = List(7) {
+            mockk<Bitmap> {
+                every { isRecycled } returns false
+                every { recycle() } returns Unit
+            }
+        }
+        val sharedBoundaryBitmap = mockk<Bitmap> {
+            every { isRecycled } returns false
+            every { recycle() } returns Unit
+        }
+        val uncommittedDistinctFrame9 = mockk<Bitmap> {
+            every { isRecycled } returns false
+            every { recycle() } returns Unit
+        }
+
+        var media3Calls = 0
+        var media3Closed = 0
+        val extractor = FrameExtractor(context, sdkInt = 34)
+        extractor.media3SessionFactory = {
+            object : FrameExtractor.Media3FrameSession {
+                override suspend fun extractFrame(positionMs: Long): Bitmap {
+                    val idx = media3Calls++
+                    return when {
+                        idx < 7 -> chunk1DistinctBitmaps[idx]
+                        idx == 7 -> sharedBoundaryBitmap // Emitted at end of chunk 1
+                        idx == 8 -> sharedBoundaryBitmap // Shared keyframe in uncommitted chunk 2
+                        idx == 9 -> uncommittedDistinctFrame9 // Distinct frame in uncommitted chunk 2
+                        else -> throw IllegalStateException("Media3 decoder died on frame 10 after emitting chunk 1")
+                    }
+                }
+
+                override fun close() {
+                    media3Closed += 1
+                }
+            }
+        }
+
+        val allTimestamps = (0L until 20L).map { it * 1_000_000L }
+        val steps = ArrayDeque(allTimestamps + ThumbnailCursor.END_OF_STREAM)
+        val emitted = mutableListOf<Pair<Long, Bitmap>>()
+
+        extractor.extractThumbnails(
+            videoUri = uri,
+            targetWidth = 120,
+            chunkSize = 8,
+            cursor = ThumbnailCursor { steps.removeFirst() }
+        ) { chunk ->
+            emitted.addAll(chunk)
+        }
+
+        assertEquals(1, media3Closed)
+        chunk1DistinctBitmaps.forEach { bmp -> verify(exactly = 0) { bmp.recycle() } }
+        verify(exactly = 0) { sharedBoundaryBitmap.recycle() }
+        verify(exactly = 1) { uncommittedDistinctFrame9.recycle() }
+
+        // Retriever only decodes frames 8..19 (replaying 8, 9, 10 and pulling 11..19), never duplicating 0..7
+        assertEquals(allTimestamps.drop(8), retrieverTimestamps)
+        assertEquals(allTimestamps, emitted.map { it.first })
+        verify(exactly = 1) { anyConstructed<MediaMetadataRetriever>().setDataSource(context, uri) }
+        verify(exactly = 1) { anyConstructed<MediaMetadataRetriever>().release() }
+    }
+
+    @Test
+    fun `onChunk callback failure recycles uncommitted chunk bitmaps while protecting shared bitmaps from earlier chunks in SDR and HDR`() = runBlocking {
+        mockkStatic(android.util.Log::class)
+        every { android.util.Log.e(any(), any(), any()) } returns 0
+        every { android.util.Log.e(any(), any()) } returns 0
+
+        // 1. SDR / Retriever path: chunk 1 (partial flush) succeeds with shared bitmap; chunk 2 onChunk throws
+        stubRetriever(1920, 1080)
+        val sdrFirstDistinct = mockk<Bitmap> {
+            every { isRecycled } returns false
+            every { recycle() } returns Unit
+        }
+        val sdrShared = mockk<Bitmap> {
+            every { isRecycled } returns false
+            every { recycle() } returns Unit
+        }
+        val sdrFailedDistinct = mockk<Bitmap> {
+            every { isRecycled } returns false
+            every { recycle() } returns Unit
+        }
+        val sdrSequence = ArrayDeque(listOf(sdrFirstDistinct, sdrShared, sdrShared, sdrFailedDistinct))
+        every {
+            anyConstructed<MediaMetadataRetriever>().getScaledFrameAtTime(any(), any(), any(), any())
+        } answers { sdrSequence.removeFirst() }
+
+        val sdrSteps = ArrayDeque(
+            listOf(
+                0L,
+                1_000L,
+                ThumbnailCursor.FLUSH_PARTIAL_CHUNK,
+                2_000L,
+                3_000L,
+                ThumbnailCursor.END_OF_STREAM
+            )
+        )
+        var sdrCallbackCount = 0
+        try {
+            frameExtractor.extractThumbnails(
+                videoUri = videoUri,
+                targetWidth = 120,
+                chunkSize = 8,
+                cursor = ThumbnailCursor { sdrSteps.removeFirst() }
+            ) {
+                sdrCallbackCount += 1
+                if (sdrCallbackCount == 2) {
+                    throw IllegalStateException("SDR consumer failed")
+                }
+            }
+            fail("Expected IllegalStateException from SDR onChunk")
+        } catch (e: IllegalStateException) {
+            assertEquals("SDR consumer failed", e.message)
+        }
+
+        verify(exactly = 0) { sdrFirstDistinct.recycle() }
+        verify(exactly = 0) { sdrShared.recycle() }
+        verify(exactly = 1) { sdrFailedDistinct.recycle() }
+
+        // 2. HDR Media3 path: chunk 1 succeeds with shared bitmap; chunk 2 (partial flush) onChunk throws
+        mockkObject(MetadataExtractor, ColorSpaceDetector)
+        val hdrUri = mockk<Uri> {
+            every { this@mockk.toString() } returns "content://videos/hdr_callback_failure.mp4"
+        }
+        val mediaFormat = mockk<MediaFormat>(relaxed = true) {
+            every { containsKey(MediaFormat.KEY_WIDTH) } returns true
+            every { getInteger(MediaFormat.KEY_WIDTH) } returns 1920
+            every { containsKey(MediaFormat.KEY_HEIGHT) } returns true
+            every { getInteger(MediaFormat.KEY_HEIGHT) } returns 1080
+        }
+        every { MetadataExtractor.getVideoTrackFormat(context, hdrUri) } returns mediaFormat
+        every { ColorSpaceDetector.detect(mediaFormat) } returns ColorSpaceInfo(
+            type = ColorSpaceType.HDR10,
+            colorGamut = ColorGamut.BT2020
+        )
+
+        val hdrFirstDistinct = mockk<Bitmap> {
+            every { isRecycled } returns false
+            every { recycle() } returns Unit
+        }
+        val hdrShared = mockk<Bitmap> {
+            every { isRecycled } returns false
+            every { recycle() } returns Unit
+        }
+        val hdrFailedDistinct = mockk<Bitmap> {
+            every { isRecycled } returns false
+            every { recycle() } returns Unit
+        }
+        val hdrSequence = ArrayDeque(listOf(hdrFirstDistinct, hdrShared, hdrShared, hdrFailedDistinct))
+        val hdrExtractor = FrameExtractor(context, sdkInt = 34)
+        hdrExtractor.media3SessionFactory = {
+            object : FrameExtractor.Media3FrameSession {
+                override suspend fun extractFrame(positionMs: Long): Bitmap = hdrSequence.removeFirst()
+                override fun close() = Unit
+            }
+        }
+
+        val hdrSteps = ArrayDeque(
+            listOf(
+                0L,
+                1_000_000L,
+                2_000_000L,
+                3_000_000L,
+                ThumbnailCursor.FLUSH_PARTIAL_CHUNK,
+                ThumbnailCursor.END_OF_STREAM
+            )
+        )
+        var hdrCallbackCount = 0
+        try {
+            hdrExtractor.extractThumbnails(
+                videoUri = hdrUri,
+                targetWidth = 120,
+                chunkSize = 2,
+                cursor = ThumbnailCursor { hdrSteps.removeFirst() }
+            ) {
+                hdrCallbackCount += 1
+                if (hdrCallbackCount == 2) {
+                    throw IllegalArgumentException("HDR consumer failed")
+                }
+            }
+            fail("Expected IllegalArgumentException from HDR onChunk")
+        } catch (e: IllegalArgumentException) {
+            assertEquals("HDR consumer failed", e.message)
+        }
+
+        verify(exactly = 0) { hdrFirstDistinct.recycle() }
+        verify(exactly = 0) { hdrShared.recycle() }
+        verify(exactly = 1) { hdrFailedDistinct.recycle() }
+        // Consumer callback failure must NOT trigger retriever fallback on hdrUri
+        verify(exactly = 0) { anyConstructed<MediaMetadataRetriever>().setDataSource(context, hdrUri) }
     }
 
     @Test

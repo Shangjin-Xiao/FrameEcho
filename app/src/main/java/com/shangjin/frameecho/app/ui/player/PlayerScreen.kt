@@ -557,8 +557,11 @@ fun PlayerScreen(
                                 // Moving again — cancel the pending hand-back to the surface.
                                 awaitingSettledFrame = false
                                 viewModel.requestScrubPreview(posMs)
-                            } else if (isFine && scrubPreviewState.value != null) {
-                                viewModel.clearScrubPreview()
+                            } else {
+                                viewModel.endCoarseScrub()
+                                if (isFine && scrubPreviewState.value != null) {
+                                    viewModel.clearScrubPreview()
+                                }
                             }
                         },
                         isScrubPreviewLive = { scrubPreviewState.value != null },
