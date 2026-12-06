@@ -215,14 +215,26 @@ class PlayerViewModel : ViewModel() {
 
     fun initialize(context: Context) {
         appContext = context.applicationContext
-        if (frameExtractor == null) {
-            frameExtractor = FrameExtractor(context.applicationContext)
-            frameExporter = FrameExporter(context.applicationContext)
-        }
         if (preferencesStore == null) {
-            preferencesStore = PlayerPreferencesStore(context.applicationContext)
-            applyPersistedQuickSettings(context.applicationContext)
+            val appCtx = context.applicationContext
+            preferencesStore = PlayerPreferencesStore(appCtx)
+            applyPersistedQuickSettings(appCtx)
         }
+    }
+
+    internal val isInitialized: Boolean
+        get() = preferencesStore != null
+
+    private fun ensureFrameExtractor(): FrameExtractor? {
+        frameExtractor?.let { return it }
+        val ctx = appContext ?: return null
+        return FrameExtractor(ctx).also { frameExtractor = it }
+    }
+
+    private fun ensureFrameExporter(): FrameExporter? {
+        frameExporter?.let { return it }
+        val ctx = appContext ?: return null
+        return FrameExporter(ctx).also { frameExporter = it }
     }
 
     /**
@@ -364,7 +376,7 @@ class PlayerViewModel : ViewModel() {
         cancelHdrCaptureIdleRelease()
         cancelExport()
         cancelHdrCaptureIdleRelease()
-        frameExtractor?.invalidateCache()
+        ensureFrameExtractor()?.invalidateCache()
         clearThumbnailCache()
         // The preview session is bound to a single URI — tear it down before switching.
         releaseScrubPreview()
@@ -453,6 +465,7 @@ class PlayerViewModel : ViewModel() {
     }
 
     fun setPlaying(playing: Boolean) {
+        if (_uiState.value.isPlaying == playing) return
         _uiState.update { it.copy(isPlaying = playing) }
     }
 
@@ -895,8 +908,8 @@ class PlayerViewModel : ViewModel() {
             _uiState.value.isExporting
         ) return
         val uri = _uiState.value.videoUri ?: return
-        val extractor = frameExtractor ?: return
-        val exporter = frameExporter ?: return
+        val extractor = ensureFrameExtractor() ?: return
+        val exporter = ensureFrameExporter() ?: return
 
         cancelHdrCaptureIdleRelease()
         captureAndSaveJob = viewModelScope.launch {
@@ -1106,52 +1119,65 @@ class PlayerViewModel : ViewModel() {
     }
 
     private fun applyPersistedQuickSettings(context: Context) {
+        val store = preferencesStore ?: return
+        val cached = store.peekCached()
+        if (cached != null && cached.customExportTreeUri.isNullOrEmpty()) {
+            applyPersistedSnapshot(context, cached)
+            return
+        }
         viewModelScope.launch {
-            val persisted = preferencesStore?.load() ?: return@launch
-            _uiState.update { state ->
-                if (!persisted.rememberQuickSettings) {
-                    state.copy(
-                        isMuted = false,
-                        rememberQuickSettings = false,
-                        exportConfig = state.exportConfig.copy(muteAudio = false)
-                    )
-                } else {
-                    val savedFormat = persisted.format?.let { name ->
-                        try { ExportFormat.valueOf(name) } catch (e: Exception) { null }
-                    } ?: state.exportConfig.format
+            val persisted = store.load()
+            applyPersistedSnapshot(context, persisted)
+        }
+    }
 
-                    val savedDirectory = persisted.exportDirectory?.let { name ->
-                        try { ExportDirectory.valueOf(name) } catch (e: Exception) { null }
-                    } ?: state.exportConfig.exportDirectory
+    private fun applyPersistedSnapshot(
+        context: Context,
+        persisted: PersistedPlayerSettings
+    ) {
+        _uiState.update { state ->
+            if (!persisted.rememberQuickSettings) {
+                state.copy(
+                    isMuted = false,
+                    rememberQuickSettings = false,
+                    exportConfig = state.exportConfig.copy(muteAudio = false)
+                )
+            } else {
+                val savedFormat = persisted.format?.let { name ->
+                    try { ExportFormat.valueOf(name) } catch (_: Exception) { null }
+                } ?: state.exportConfig.format
 
-                    val savedTreeUriStr = persisted.customExportTreeUri
-                    val validatedUri = if (!savedTreeUriStr.isNullOrEmpty()) {
-                        val parsed = Uri.parse(savedTreeUriStr)
-                        val hasPermission = try {
-                            context.contentResolver.persistedUriPermissions.any { perm ->
-                                perm.uri == parsed && perm.isWritePermission
-                            }
-                        } catch (e: Exception) {
-                            false
+                val savedDirectory = persisted.exportDirectory?.let { name ->
+                    try { ExportDirectory.valueOf(name) } catch (_: Exception) { null }
+                } ?: state.exportConfig.exportDirectory
+
+                val savedTreeUriStr = persisted.customExportTreeUri
+                val validatedUri = if (!savedTreeUriStr.isNullOrEmpty()) {
+                    val parsed = Uri.parse(savedTreeUriStr)
+                    val hasPermission = try {
+                        context.contentResolver.persistedUriPermissions.any { perm ->
+                            perm.uri == parsed && perm.isWritePermission
                         }
-                        if (hasPermission) parsed else null
-                    } else null
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (hasPermission) parsed else null
+                } else null
 
-                    state.copy(
-                        isMuted = persisted.isMuted,
-                        rememberQuickSettings = true,
-                        customExportTreeUri = validatedUri,
-                        exportConfig = state.exportConfig.copy(
-                            format = savedFormat,
-                            quality = persisted.quality,
-                            preserveMetadata = persisted.preserveMetadata,
-                            motionPhoto = persisted.motionPhoto,
-                            customFileName = persisted.customFileName,
-                            exportDirectory = savedDirectory,
-                            muteAudio = persisted.isMuted
-                        )
+                state.copy(
+                    isMuted = persisted.isMuted,
+                    rememberQuickSettings = true,
+                    customExportTreeUri = validatedUri,
+                    exportConfig = state.exportConfig.copy(
+                        format = savedFormat,
+                        quality = persisted.quality,
+                        preserveMetadata = persisted.preserveMetadata,
+                        motionPhoto = persisted.motionPhoto,
+                        customFileName = persisted.customFileName,
+                        exportDirectory = savedDirectory,
+                        muteAudio = persisted.isMuted
                     )
-                }
+                )
             }
         }
     }

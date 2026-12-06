@@ -2,7 +2,13 @@
 
 package com.shangjin.frameecho.app.ui.player.components
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.view.Gravity
+import android.view.SurfaceView
+import android.view.View
+import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
@@ -53,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.res.stringResource
@@ -60,9 +67,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
 import com.shangjin.frameecho.R
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 private val whiteColor60 = Color.White.copy(alpha = 0.6f)
 
@@ -135,6 +145,14 @@ fun VideoSurface(
 
     // Tap-to-play/pause visual feedback (null = hidden)
     var tapFeedbackIsPlaying by remember { mutableStateOf<Boolean?>(null) }
+    var hasShownTapFeedback by remember { mutableStateOf(false) }
+    var hasShownCaptureFlash by remember { mutableStateOf(showCaptureFlash) }
+    if (tapFeedbackIsPlaying != null && !hasShownTapFeedback) {
+        hasShownTapFeedback = true
+    }
+    if (showCaptureFlash && !hasShownCaptureFlash) {
+        hasShownCaptureFlash = true
+    }
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
 
     // Derive colors with copy(alpha) directly. Do NOT use remember{} for Color.copy()
@@ -147,8 +165,8 @@ fun VideoSurface(
     val inverseSurfaceColor70 = colorScheme.inverseSurface.copy(alpha = 0.7f)
     val inverseSurfaceColor60 = colorScheme.inverseSurface.copy(alpha = 0.6f)
 
-    LaunchedEffect(tapFeedbackIsPlaying) {
-        if (tapFeedbackIsPlaying != null) {
+    if (tapFeedbackIsPlaying != null) {
+        LaunchedEffect(tapFeedbackIsPlaying) {
             delay(600L)
             tapFeedbackIsPlaying = null
         }
@@ -158,16 +176,21 @@ fun VideoSurface(
     val currentExoPlayer by rememberUpdatedState(exoPlayer)
 
     // Reset zoom when video changes (parent re-creates this composable)
+    val letterboxColorArgb = colorScheme.surfaceContainerLow.toArgb()
     Box(modifier = modifier) {
         AndroidView(
             factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    controllerAutoShow = false
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                    setOnClickListener(null)
+                LightweightVideoSurfaceView(ctx).apply {
+                    setLetterboxColor(letterboxColorArgb)
+                    bindPlayer(exoPlayer)
                 }
+            },
+            update = { view ->
+                view.setLetterboxColor(letterboxColorArgb)
+                view.bindPlayer(exoPlayer)
+            },
+            onRelease = { view ->
+                view.bindPlayer(null)
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -340,41 +363,45 @@ fun VideoSurface(
         }
 
         // Tap-to-play/pause visual feedback overlay
-        AnimatedVisibility(
-            visible = tapFeedbackIsPlaying != null,
-            enter = fadeIn() + scaleIn(initialScale = 0.7f),
-            exit = fadeOut() + scaleOut(targetScale = 0.7f),
-            modifier = Modifier.align(Alignment.Center)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = inverseSurfaceColor60,
-                modifier = Modifier.size(72.dp)
+        if (hasShownTapFeedback) {
+            AnimatedVisibility(
+                visible = tapFeedbackIsPlaying != null,
+                enter = fadeIn() + scaleIn(initialScale = 0.7f),
+                exit = fadeOut() + scaleOut(targetScale = 0.7f),
+                modifier = Modifier.align(Alignment.Center)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (tapFeedbackIsPlaying == true)
-                            Icons.Default.PlayArrow else Icons.Default.Pause,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.inverseOnSurface,
-                        modifier = Modifier.size(40.dp)
-                    )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = inverseSurfaceColor60,
+                    modifier = Modifier.size(72.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (tapFeedbackIsPlaying == true)
+                                Icons.Default.PlayArrow else Icons.Default.Pause,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.inverseOnSurface,
+                            modifier = Modifier.size(40.dp)
+                        )
+                    }
                 }
             }
         }
 
         // Capture flash overlay (camera shutter effect)
-        AnimatedVisibility(
-            visible = showCaptureFlash,
-            enter = fadeIn(animationSpec = tween(50)),
-            exit = fadeOut(animationSpec = tween(200)),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(whiteColor60)
-            )
+        if (hasShownCaptureFlash) {
+            AnimatedVisibility(
+                visible = showCaptureFlash,
+                enter = fadeIn(animationSpec = tween(50)),
+                exit = fadeOut(animationSpec = tween(200)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(whiteColor60)
+                )
+            }
         }
 
         // Zoom level indicator + reset button (visible when zoomed in)
@@ -415,5 +442,121 @@ fun VideoSurface(
                 }
             }
         }
+    }
+}
+
+/**
+ * 专为 FrameEcho 定制的极简视频渲染容器：
+ * 仅包含 1 个居中自适应宽高比的 [SurfaceView] 与首帧快门遮罩 [shutterView]，
+ * 完全省去 Media3 `PlayerView` 构造函数中 40+ 个控制器/字幕/广告/列表 XML 视图的布局膨胀开销。
+ */
+private class LightweightVideoSurfaceView(context: Context) : FrameLayout(context) {
+
+    private val surfaceView = SurfaceView(context)
+    private val shutterView = View(context).apply {
+        setBackgroundColor(AndroidColor.BLACK)
+    }
+
+    private var boundPlayer: ExoPlayer? = null
+    private var videoAspectRatio: Float = 0f
+    private var letterboxColorArgb: Int = AndroidColor.BLACK
+
+    private val playerListener = object : Player.Listener {
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            updateAspectRatio(videoSize)
+        }
+
+        override fun onRenderedFirstFrame() {
+            shutterView.visibility = View.GONE
+        }
+
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                shutterView.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    init {
+        val matchCenterParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER)
+        addView(surfaceView, matchCenterParams)
+        addView(shutterView, matchCenterParams)
+        isClickable = false
+        isFocusable = false
+    }
+
+    fun bindPlayer(player: ExoPlayer?) {
+        if (boundPlayer === player) return
+        boundPlayer?.let { old ->
+            old.removeListener(playerListener)
+            old.clearVideoSurfaceView(surfaceView)
+        }
+        boundPlayer = player
+        if (player != null) {
+            shutterView.visibility = View.VISIBLE
+            player.addListener(playerListener)
+            player.setVideoSurfaceView(surfaceView)
+            updateAspectRatio(player.videoSize)
+        } else {
+            videoAspectRatio = 0f
+        }
+    }
+
+    fun setLetterboxColor(argb: Int) {
+        if (letterboxColorArgb != argb) {
+            letterboxColorArgb = argb
+            if (videoAspectRatio > 0f) {
+                setBackgroundColor(argb)
+            }
+        }
+    }
+
+    private fun updateAspectRatio(videoSize: VideoSize) {
+        val nextRatio = if (videoSize.width > 0 && videoSize.height > 0) {
+            (videoSize.width * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+        } else {
+            0f
+        }
+        if (abs(nextRatio - videoAspectRatio) > 0.001f) {
+            videoAspectRatio = nextRatio
+            if (nextRatio > 0f) {
+                setBackgroundColor(letterboxColorArgb)
+            } else {
+                background = null
+            }
+            requestLayout()
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val containerWidth = measuredWidth
+        val containerHeight = measuredHeight
+        val ratio = videoAspectRatio
+        if (ratio <= 0f || containerWidth <= 0 || containerHeight <= 0) return
+
+        val containerRatio = containerWidth.toFloat() / containerHeight.toFloat()
+        val targetWidth: Int
+        val targetHeight: Int
+        if (containerRatio > ratio) {
+            targetHeight = containerHeight
+            targetWidth = (containerHeight * ratio).roundToInt().coerceAtMost(containerWidth)
+        } else {
+            targetWidth = containerWidth
+            targetHeight = (containerWidth / ratio).roundToInt().coerceAtMost(containerHeight)
+        }
+        val childWidthSpec = MeasureSpec.makeMeasureSpec(targetWidth, MeasureSpec.EXACTLY)
+        val childHeightSpec = MeasureSpec.makeMeasureSpec(targetHeight, MeasureSpec.EXACTLY)
+        surfaceView.measure(childWidthSpec, childHeightSpec)
+        shutterView.measure(childWidthSpec, childHeightSpec)
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        boundPlayer?.let { active ->
+            active.removeListener(playerListener)
+            active.clearVideoSurfaceView(surfaceView)
+        }
+        boundPlayer = null
     }
 }

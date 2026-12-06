@@ -14,22 +14,22 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -40,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -51,8 +50,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.shangjin.frameecho.core.media.utils.LogUtils
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shangjin.frameecho.core.media.utils.LogUtils
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -63,10 +62,12 @@ import com.shangjin.frameecho.R
 import com.shangjin.frameecho.app.intent.ExportedMediaActionResult
 import com.shangjin.frameecho.app.intent.ExportedMediaDispatcher
 import com.shangjin.frameecho.app.intent.InboundVideoEvent
+import com.shangjin.frameecho.app.ui.components.ALL_ONBOARDING_STEP_KEYS
 import com.shangjin.frameecho.app.ui.components.LEGACY_ONBOARDING_STEP_KEYS
 import com.shangjin.frameecho.app.ui.components.OnboardingManager
 import com.shangjin.frameecho.app.ui.components.OnboardingOverlay
 import com.shangjin.frameecho.app.ui.components.ThumbnailTimeline
+import com.shangjin.frameecho.app.ui.components.navigationBarBottomPadding
 import com.shangjin.frameecho.app.ui.components.rememberAllOnboardingSteps
 import com.shangjin.frameecho.app.ui.export.ExportSettingsSheet
 import com.shangjin.frameecho.app.ui.player.components.EmptyState
@@ -78,6 +79,7 @@ import com.shangjin.frameecho.app.ui.player.components.PlayerTopBar
 import com.shangjin.frameecho.app.ui.player.components.VideoSurface
 import com.shangjin.frameecho.core.model.ExportResult
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
@@ -100,77 +102,47 @@ fun PlayerScreen(
     isResolvingInboundVideo: Boolean = false,
     onInboundVideoEventConsumed: (Long) -> Unit = {},
     onExitExternalSession: () -> Unit = {},
-    onNavigateToAbout: () -> Unit = {}
+    onNavigateToAbout: () -> Unit = {},
+    onLaunchVideoPicker: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
-    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val scope = rememberCoroutineScope()
 
-    // Onboarding state — version-based, only shows unseen steps
-    val onboardingManager = remember { OnboardingManager(context) }
-    val allOnboardingSteps = rememberAllOnboardingSteps()
-    var unseenSteps by remember { mutableStateOf<List<com.shangjin.frameecho.app.ui.components.OnboardingStep>>(emptyList()) }
-    var showOnboarding by remember { mutableStateOf(false) }
-    var onboardingStep by remember { mutableIntStateOf(0) }
+    if (!viewModel.isInitialized) {
+        LaunchedEffect(Unit) {
+            viewModel.initialize(context)
+        }
+    }
 
-    // Trigger onboarding when a video is loaded — only show unseen steps
-    LaunchedEffect(uiState.videoUri) {
-        if (uiState.videoUri != null) {
-            val allKeys = allOnboardingSteps.map { it.key }
-            val unseenKeys = onboardingManager.getUnseenStepKeys(allKeys, LEGACY_ONBOARDING_STEP_KEYS).toSet()
-            if (unseenKeys.isNotEmpty()) {
-                unseenSteps = allOnboardingSteps.filter { it.key in unseenKeys }
-                onboardingStep = 0
-                delay(800)
-                showOnboarding = true
+    if (inboundVideoEvent != null) {
+        LaunchedEffect(inboundVideoEvent) {
+            viewModel.initialize(context)
+            when (inboundVideoEvent) {
+                is InboundVideoEvent.OpenVideo -> viewModel.onExternalVideoReceived(inboundVideoEvent.uri)
+                is InboundVideoEvent.Error -> viewModel.onExternalVideoError(inboundVideoEvent.error)
             }
+            onInboundVideoEventConsumed(inboundVideoEvent.id)
         }
     }
 
-    // Initialize ViewModel
-    LaunchedEffect(Unit) {
-        viewModel.initialize(context)
-    }
-
-    // Consume external ACTION_VIEW / ACTION_SEND video events after ViewModel initialization
-    LaunchedEffect(inboundVideoEvent) {
-        val event = inboundVideoEvent ?: return@LaunchedEffect
-        viewModel.initialize(context)
-        when (event) {
-            is InboundVideoEvent.OpenVideo -> viewModel.onExternalVideoReceived(event.uri)
-            is InboundVideoEvent.Error -> viewModel.onExternalVideoError(event.error)
+    val fallbackVideoPickerLauncher = if (onLaunchVideoPicker == null) {
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.GetContent()
+        ) { uri: Uri? ->
+            uri?.let { viewModel.setVideoUri(it) }
         }
-        onInboundVideoEventConsumed(event.id)
+    } else {
+        null
+    }
+    val launchVideoPicker: () -> Unit = onLaunchVideoPicker ?: {
+        fallbackVideoPickerLauncher?.launch("video/*")
     }
 
-    // Video picker launcher
-    val videoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        uri?.let { viewModel.setVideoUri(it) }
-    }
-
-    // SAF folder picker launcher for custom export directory
-    val folderPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-            } catch (e: SecurityException) {
-                LogUtils.w(context, "PlayerScreen", "Failed to take persistable URI permission", e)
-            }
-            viewModel.setCustomExportTreeUri(uri)
-        }
-    }
-
-    // ExoPlayer instance — lifecycle-aware via DisposableEffect
-    val exoPlayer = remember {
+    // 按需懒加载 ExoPlayer：空状态阶段不创建解码渲染器与播放线程；首次加载视频时实例化并在会话内复用
+    val exoPlayerHolder = remember { mutableStateOf<ExoPlayer?>(null) }
+    val activeExoPlayer: ExoPlayer? = if (uiState.videoUri != null && exoPlayerHolder.value == null) {
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
         ExoPlayer.Builder(context)
@@ -180,14 +152,17 @@ fun PlayerScreen(
             .apply {
                 playWhenReady = false
             }
+            .also { exoPlayerHolder.value = it }
+    } else {
+        exoPlayerHolder.value
     }
 
     // Back handler: end external Intent session to return to caller app, or return to in-app home
     BackHandler(enabled = uiState.videoUri != null) {
         if (uiState.isCapturing || uiState.isExporting) return@BackHandler
         val shouldExitExternalSession = uiState.isExternalSession
-        exoPlayer.stop()
-        exoPlayer.clearMediaItems()
+        activeExoPlayer?.stop()
+        activeExoPlayer?.clearMediaItems()
         viewModel.clearVideoUri()
         if (shouldExitExternalSession) {
             onExitExternalSession()
@@ -197,17 +172,7 @@ fun PlayerScreen(
     var pendingCaptureAfterPermission by remember { mutableStateOf(false) }
     val hapticFeedback = LocalHapticFeedback.current
 
-    // Video loading state (ExoPlayer buffering)
-    var isVideoLoading by remember { mutableStateOf(false) }
     var showBufferingIndicator by remember { mutableStateOf(false) }
-    LaunchedEffect(isVideoLoading) {
-        if (isVideoLoading) {
-            delay(500L)
-            showBufferingIndicator = true
-        } else {
-            showBufferingIndicator = false
-        }
-    }
 
     // Scrub sync state (shared between PlaybackControls and ThumbnailTimeline)
     var isScrubbing by remember { mutableStateOf(false) }
@@ -219,18 +184,13 @@ fun PlayerScreen(
 
     // Preview frame drawn over the surface while coarse-scrubbing. Collected without `by`
     // so this composable never reads the value — only VideoSurface does, via a lambda.
-    val scrubPreviewState = viewModel.scrubPreview.collectAsStateWithLifecycle()
+    val scrubPreviewState = viewModel.scrubPreview.collectAsState()
     // True between issuing a frame-exact seek and the player actually rendering it. The
     // preview is held until then, otherwise retiring it would flash the pre-seek frame.
     var awaitingSettledFrame by remember { mutableStateOf(false) }
 
-    // Safety net for the above: a seek to a position the player is already at renders no
-    // new frame, so onRenderedFirstFrame may never come. Retire the preview regardless
-    // rather than leaving it stuck over the video. Deliberately long — a slow exact seek
-    // on a long-GOP 4K clip must be allowed to finish and report, since expiring early
-    // shows the pre-seek frame, which is the very thing the preview exists to hide.
-    LaunchedEffect(awaitingSettledFrame) {
-        if (awaitingSettledFrame) {
+    if (awaitingSettledFrame) {
+        LaunchedEffect(Unit) {
             delay(1_500L)
             awaitingSettledFrame = false
             viewModel.clearScrubPreview()
@@ -241,200 +201,215 @@ fun PlayerScreen(
     var showCaptureFlash by remember { mutableStateOf(false) }
 
     val runCaptureAndSave by rememberUpdatedState(newValue = {
-        if (uiState.isCapturing || uiState.isExporting) {
+        val player = activeExoPlayer
+        if (player == null || uiState.isCapturing || uiState.isExporting) {
             Unit
         } else {
             hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-            exoPlayer.pause()
-            viewModel.updatePosition(exoPlayer.currentPosition)
+            player.pause()
+            viewModel.updatePosition(player.currentPosition)
             viewModel.captureAndSave(uiState.exportConfig.motionPhoto)
         }
     })
 
-    val writePermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted: Boolean ->
-        if (granted && pendingCaptureAfterPermission) {
-            pendingCaptureAfterPermission = false
-            runCaptureAndSave()
-        } else {
-            pendingCaptureAfterPermission = false
+    val writePermissionLauncher = if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) { granted: Boolean ->
+            if (granted && pendingCaptureAfterPermission) {
+                pendingCaptureAfterPermission = false
+                runCaptureAndSave()
+            } else {
+                pendingCaptureAfterPermission = false
+            }
         }
+    } else {
+        null
     }
 
-    // Camera flash effect on successful export
-    LaunchedEffect(uiState.exportResult) {
-        if (uiState.exportResult is ExportResult.Success) {
+    if (uiState.exportResult is ExportResult.Success) {
+        LaunchedEffect(uiState.exportResult) {
             showCaptureFlash = true
             delay(150)
             showCaptureFlash = false
         }
     }
 
-    // Update ExoPlayer when video URI or session changes
-    LaunchedEffect(uiState.videoUri, uiState.videoSessionId) {
-        uiState.videoUri?.let { uri ->
-            exoPlayer.pause()
-            exoPlayer.setMediaItem(MediaItem.fromUri(uri))
-            exoPlayer.prepare()
-            val savedPositionMs = viewModel.playbackPositionMs.value
-            exoPlayer.seekTo(savedPositionMs.coerceAtLeast(0L))
-        }
-    }
-
-    LaunchedEffect(uiState.isMuted) {
-        exoPlayer.volume = if (uiState.isMuted) 0f else 1f
-    }
-
-    // Periodically sync player position to ViewModel
-    LaunchedEffect(uiState.isPlaying) {
-        while (uiState.isPlaying) {
-            if (!isScrubbing) {
-                viewModel.updatePosition(exoPlayer.currentPosition)
+    if (activeExoPlayer != null) {
+        LaunchedEffect(activeExoPlayer, uiState.videoUri, uiState.videoSessionId) {
+            uiState.videoUri?.let { uri ->
+                if (activeExoPlayer.playWhenReady || activeExoPlayer.isPlaying) {
+                    activeExoPlayer.pause()
+                }
+                val savedPositionMs = viewModel.playbackPositionMs.value.coerceAtLeast(0L)
+                activeExoPlayer.setMediaItem(MediaItem.fromUri(uri), savedPositionMs)
+                activeExoPlayer.prepare()
             }
-            delay(250L)
         }
-    }
 
-    // Listen to player state changes + extract frame rate from video track
-    DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                isVideoLoading = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY) {
-                    viewModel.updateDuration(exoPlayer.duration)
-                    // Extract frame rate from ExoPlayer's selected video track
-                    exoPlayer.videoFormat?.takeIf { it.frameRate > 0f }?.let { format ->
-                        viewModel.updateVideoFrameRate(format.frameRate)
+        LaunchedEffect(activeExoPlayer, uiState.isMuted) {
+            activeExoPlayer.volume = if (uiState.isMuted) 0f else 1f
+        }
+
+        if (uiState.isPlaying) {
+            LaunchedEffect(activeExoPlayer) {
+                while (true) {
+                    if (!isScrubbing) {
+                        viewModel.updatePosition(activeExoPlayer.currentPosition)
+                    }
+                    delay(250L)
+                }
+            }
+        }
+
+        DisposableEffect(activeExoPlayer) {
+            var bufferingDelayJob: Job? = null
+            val listener = object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_BUFFERING) {
+                        if (bufferingDelayJob == null && !showBufferingIndicator) {
+                            bufferingDelayJob = scope.launch {
+                                delay(500L)
+                                showBufferingIndicator = true
+                            }
+                        }
+                    } else {
+                        bufferingDelayJob?.cancel()
+                        bufferingDelayJob = null
+                        if (showBufferingIndicator) {
+                            showBufferingIndicator = false
+                        }
+                    }
+                    if (playbackState == Player.STATE_READY) {
+                        viewModel.updateDuration(activeExoPlayer.duration)
+                        activeExoPlayer.videoFormat?.takeIf { it.frameRate > 0f }?.let { format ->
+                            viewModel.updateVideoFrameRate(format.frameRate)
+                        }
                     }
                 }
-            }
 
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int
-            ) {
-                // While scrubbing, every seek fires a discontinuity. Pushing those into
-                // the ViewModel would recompose the whole screen per pointer event, and
-                // the position shown during a drag comes from the scrub preview anyway.
-                if (reason == Player.DISCONTINUITY_REASON_SEEK && !isScrubbing) {
-                    viewModel.updatePosition(newPosition.positionMs)
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int
+                ) {
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK && !isScrubbing) {
+                        viewModel.updatePosition(newPosition.positionMs)
+                    }
+                }
+
+                override fun onRenderedFirstFrame() {
+                    if (awaitingSettledFrame) {
+                        awaitingSettledFrame = false
+                        viewModel.clearScrubPreview()
+                    }
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    viewModel.setPlaying(isPlaying)
+                    if (!isPlaying && !isScrubbing) {
+                        viewModel.updatePosition(activeExoPlayer.currentPosition)
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    bufferingDelayJob?.cancel()
+                    bufferingDelayJob = null
+                    if (showBufferingIndicator) {
+                        showBufferingIndicator = false
+                    }
+                    if (awaitingSettledFrame) {
+                        awaitingSettledFrame = false
+                        viewModel.clearScrubPreview()
+                    }
+                    LogUtils.w(
+                        context,
+                        "PlayerScreen",
+                        "ExoPlayer playback error (code=${error.errorCode})",
+                        error
+                    )
+                    viewModel.onPlaybackError(error.errorCode, error.cause)
                 }
             }
+            activeExoPlayer.addListener(listener)
 
-            override fun onRenderedFirstFrame() {
-                // Fires after every seek once the new frame is on screen — the cue to
-                // hand the surface back and drop the preview overlay.
-                if (awaitingSettledFrame) {
-                    awaitingSettledFrame = false
-                    viewModel.clearScrubPreview()
+            onDispose {
+                bufferingDelayJob?.cancel()
+                activeExoPlayer.removeListener(listener)
+                activeExoPlayer.release()
+            }
+        }
+
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner, activeExoPlayer) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_STOP -> {
+                        if (activeExoPlayer.playWhenReady || activeExoPlayer.isPlaying) {
+                            activeExoPlayer.pause()
+                        }
+                    }
+                    Lifecycle.Event.ON_DESTROY -> {
+                        activeExoPlayer.stop()
+                        activeExoPlayer.clearMediaItems()
+                    }
+                    else -> { /* no-op */ }
                 }
             }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+    }
 
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                viewModel.setPlaying(isPlaying)
-                if (!isPlaying && !isScrubbing) {
-                    viewModel.updatePosition(exoPlayer.currentPosition)
-                }
-            }
+    if (uiState.exportResult != null) {
+        val exportSuccessMsg = stringResource(R.string.export_success_message)
+        val exportFallbackMsg = stringResource(R.string.export_format_fallback_message)
+        val exportAudioDroppedMsg = stringResource(R.string.export_audio_dropped_message)
+        val exportFallbackAudioDroppedMsg = stringResource(R.string.export_fallback_audio_dropped_message)
+        val shareActionLabel = stringResource(R.string.snackbar_action_share)
+        val shareFrameChooserTitle = stringResource(R.string.share_captured_frame)
+        val exportedFileUnavailableMsg = stringResource(R.string.error_exported_file_unavailable)
+        val noAppToOpenMediaMsg = stringResource(R.string.error_no_app_to_open_media)
 
-            override fun onPlayerError(error: PlaybackException) {
-                isVideoLoading = false
-                if (awaitingSettledFrame) {
-                    awaitingSettledFrame = false
-                    viewModel.clearScrubPreview()
-                }
-                LogUtils.w(
-                    context,
-                    "PlayerScreen",
-                    "ExoPlayer playback error (code=${error.errorCode})",
-                    error
+        ExportResultSnackbarEffect(
+            exportResult = uiState.exportResult,
+            snackbarHostState = snackbarHostState,
+            snackbarCoroutineScope = scope,
+            exportSuccessMsg = exportSuccessMsg,
+            exportFallbackMsg = exportFallbackMsg,
+            exportAudioDroppedMsg = exportAudioDroppedMsg,
+            exportFallbackAudioDroppedMsg = exportFallbackAudioDroppedMsg,
+            shareActionLabel = shareActionLabel,
+            onClearExportResult = viewModel::clearExportResult,
+            onShareExportedResult = { result ->
+                val dispatchResult = ExportedMediaDispatcher.Default.share(
+                    context = context,
+                    outputPath = result.outputPath,
+                    mimeType = result.format.mimeType,
+                    chooserTitle = shareFrameChooserTitle
                 )
-                viewModel.onPlaybackError(error.errorCode, error.cause)
-            }
-        }
-        exoPlayer.addListener(listener)
-
-        onDispose {
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
-        }
-    }
-
-    // Pause ExoPlayer when app goes to background;
-    // stop playback fully on ON_DESTROY to release codec resources promptly
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, exoPlayer) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> exoPlayer.pause()
-                Lifecycle.Event.ON_DESTROY -> {
-                    exoPlayer.stop()
-                    exoPlayer.clearMediaItems()
+                when (dispatchResult) {
+                    ExportedMediaActionResult.SUCCESS -> null
+                    ExportedMediaActionResult.FILE_UNAVAILABLE -> exportedFileUnavailableMsg
+                    ExportedMediaActionResult.NO_APP_AVAILABLE -> noAppToOpenMediaMsg
                 }
-                else -> { /* no-op */ }
             }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        )
     }
 
-    // Localized strings for snackbar & exported media actions
-    val exportSuccessMsg = stringResource(R.string.export_success_message)
-    val exportFallbackMsg = stringResource(R.string.export_format_fallback_message)
-    val exportAudioDroppedMsg = stringResource(R.string.export_audio_dropped_message)
-    val exportFallbackAudioDroppedMsg = stringResource(R.string.export_fallback_audio_dropped_message)
-    val shareActionLabel = stringResource(R.string.snackbar_action_share)
-    val shareFrameChooserTitle = stringResource(R.string.share_captured_frame)
-    val viewFrameChooserTitle = stringResource(R.string.view_captured_frame)
-    val exportedFileUnavailableMsg = stringResource(R.string.error_exported_file_unavailable)
-    val noAppToOpenMediaMsg = stringResource(R.string.error_no_app_to_open_media)
-
-    val resolveDispatchErrorMessage: (ExportedMediaActionResult) -> String? = { dispatchResult ->
-        when (dispatchResult) {
-            ExportedMediaActionResult.SUCCESS -> null
-            ExportedMediaActionResult.FILE_UNAVAILABLE -> exportedFileUnavailableMsg
-            ExportedMediaActionResult.NO_APP_AVAILABLE -> noAppToOpenMediaMsg
-        }
-    }
-
-    // Show export result
-    ExportResultSnackbarEffect(
-        exportResult = uiState.exportResult,
-        snackbarHostState = snackbarHostState,
-        snackbarCoroutineScope = scope,
-        exportSuccessMsg = exportSuccessMsg,
-        exportFallbackMsg = exportFallbackMsg,
-        exportAudioDroppedMsg = exportAudioDroppedMsg,
-        exportFallbackAudioDroppedMsg = exportFallbackAudioDroppedMsg,
-        shareActionLabel = shareActionLabel,
-        onClearExportResult = viewModel::clearExportResult,
-        onShareExportedResult = { result ->
-            val dispatchResult = ExportedMediaDispatcher.Default.share(
-                context = context,
-                outputPath = result.outputPath,
-                mimeType = result.format.mimeType,
-                chooserTitle = shareFrameChooserTitle
-            )
-            resolveDispatchErrorMessage(dispatchResult)
-        }
-    )
-
-    // Show errors
-    val captureErrorMsg = stringResource(R.string.error_capture_failed)
-    val exportErrorMsgGeneric = stringResource(R.string.error_export_failed)
-    val permissionErrorMsg = stringResource(R.string.error_permission_denied)
-    val unsupportedVideoFormatMsg = stringResource(R.string.error_unsupported_video_format)
-    val externalVideoAccessFailedMsg = stringResource(R.string.error_external_video_access_failed)
-    LaunchedEffect(uiState.error) {
-        uiState.error?.let { error ->
-            val message = when (error) {
+    uiState.error?.let { activeError ->
+        val captureErrorMsg = stringResource(R.string.error_capture_failed)
+        val exportErrorMsgGeneric = stringResource(R.string.error_export_failed)
+        val permissionErrorMsg = stringResource(R.string.error_permission_denied)
+        val unsupportedVideoFormatMsg = stringResource(R.string.error_unsupported_video_format)
+        val externalVideoAccessFailedMsg = stringResource(R.string.error_external_video_access_failed)
+        LaunchedEffect(activeError) {
+            val message = when (activeError) {
                 is PlayerError.CaptureFailed -> captureErrorMsg
                 is PlayerError.PermissionDenied -> permissionErrorMsg
                 is PlayerError.UnsupportedVideoFormat -> unsupportedVideoFormatMsg
                 is PlayerError.ExternalVideoAccessFailed -> externalVideoAccessFailedMsg
-                is PlayerError.ExportFailed -> error.detail ?: exportErrorMsgGeneric
+                is PlayerError.ExportFailed -> activeError.detail ?: exportErrorMsgGeneric
             }
             snackbarHostState.showSnackbar(
                 message = message,
@@ -444,14 +419,17 @@ fun PlayerScreen(
         }
     }
 
+    var hasEverCapturedFrame by remember { mutableStateOf(false) }
+    if (uiState.capturedFrame != null && !hasEverCapturedFrame) {
+        hasEverCapturedFrame = true
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        Scaffold(
-            modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        PlayerScreenScaffold(
             topBar = {
                 PlayerTopBar(
                     hasVideo = uiState.videoUri != null,
-                    scrollBehavior = scrollBehavior,
-                    onSelectVideo = { videoPickerLauncher.launch("video/*") },
+                    onSelectVideo = launchVideoPicker,
                     onOpenSettings = { viewModel.toggleExportSettings() },
                     onNavigateToAbout = onNavigateToAbout
                 )
@@ -493,7 +471,7 @@ fun PlayerScreen(
                             )
                             if (requiresLegacyWritePermission) {
                                 pendingCaptureAfterPermission = true
-                                writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                writePermissionLauncher?.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                                 return@PlayerBottomBar
                             }
                             runCaptureAndSave()
@@ -501,15 +479,27 @@ fun PlayerScreen(
                     )
                 }
             },
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            containerColor = MaterialTheme.colorScheme.background
+            snackbarHost = {
+                if (uiState.error != null ||
+                    uiState.exportResult != null ||
+                    snackbarHostState.currentSnackbarData != null
+                ) {
+                    SnackbarHost(snackbarHostState)
+                }
+            },
+            containerColor = if (uiState.videoUri != null) {
+                androidx.compose.ui.graphics.Color.Unspecified
+            } else {
+                MaterialTheme.colorScheme.background
+            }
         ) { paddingValues ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(paddingValues)
             ) {
-                if (uiState.videoUri != null) {
+                val exoPlayer = activeExoPlayer
+                if (uiState.videoUri != null && exoPlayer != null) {
                     // Video Player
                     VideoSurface(
                         exoPlayer = exoPlayer,
@@ -607,57 +597,79 @@ fun PlayerScreen(
                     }
 
                     // Frame info card (persistent preview + system share & external view)
-                    val isBusyExporting = uiState.isCapturing || uiState.isExporting
-                    val lastExported = uiState.lastExportSuccess
-                    FrameInfoCard(
-                        capturedFrame = uiState.capturedFrame,
-                        previewBitmap = uiState.capturedPreviewBitmap,
-                        isMotionPhoto = lastExported?.isMotionPhoto ?: uiState.isCapturedMotionPhoto,
-                        isExporting = isBusyExporting,
-                        canOpenOrShare = !isBusyExporting &&
+                    if (hasEverCapturedFrame) {
+                        val isBusyExporting = uiState.isCapturing || uiState.isExporting
+                        val lastExported = uiState.lastExportSuccess
+                        val canOpenOrShare = !isBusyExporting &&
                             lastExported != null &&
-                            lastExported.outputPath.isNotBlank(),
-                        onShareClick = {
-                            val target = uiState.lastExportSuccess
-                            if (target != null && !uiState.isCapturing && !uiState.isExporting) {
-                                val dispatchResult = ExportedMediaDispatcher.Default.share(
-                                    context = context,
-                                    outputPath = target.outputPath,
-                                    mimeType = target.format.mimeType,
-                                    chooserTitle = shareFrameChooserTitle
-                                )
-                                resolveDispatchErrorMessage(dispatchResult)?.let { errorText ->
-                                    scope.launch {
-                                        snackbarHostState.currentSnackbarData?.dismiss()
-                                        snackbarHostState.showSnackbar(
-                                            message = errorText,
-                                            duration = SnackbarDuration.Long
-                                        )
+                            lastExported.outputPath.isNotBlank()
+                        val shareFrameChooserTitle =
+                            if (canOpenOrShare) stringResource(R.string.share_captured_frame) else ""
+                        val viewFrameChooserTitle =
+                            if (canOpenOrShare) stringResource(R.string.view_captured_frame) else ""
+                        val exportedFileUnavailableMsg =
+                            if (canOpenOrShare) stringResource(R.string.error_exported_file_unavailable) else ""
+                        val noAppToOpenMediaMsg =
+                            if (canOpenOrShare) stringResource(R.string.error_no_app_to_open_media) else ""
+
+                        FrameInfoCard(
+                            capturedFrame = uiState.capturedFrame,
+                            previewBitmap = uiState.capturedPreviewBitmap,
+                            isMotionPhoto = lastExported?.isMotionPhoto ?: uiState.isCapturedMotionPhoto,
+                            isExporting = isBusyExporting,
+                            canOpenOrShare = canOpenOrShare,
+                            onShareClick = {
+                                val target = uiState.lastExportSuccess
+                                if (target != null && !uiState.isCapturing && !uiState.isExporting) {
+                                    val dispatchResult = ExportedMediaDispatcher.Default.share(
+                                        context = context,
+                                        outputPath = target.outputPath,
+                                        mimeType = target.format.mimeType,
+                                        chooserTitle = shareFrameChooserTitle
+                                    )
+                                    val errorText = when (dispatchResult) {
+                                        ExportedMediaActionResult.SUCCESS -> null
+                                        ExportedMediaActionResult.FILE_UNAVAILABLE -> exportedFileUnavailableMsg
+                                        ExportedMediaActionResult.NO_APP_AVAILABLE -> noAppToOpenMediaMsg
+                                    }
+                                    if (errorText != null) {
+                                        scope.launch {
+                                            snackbarHostState.currentSnackbarData?.dismiss()
+                                            snackbarHostState.showSnackbar(
+                                                message = errorText,
+                                                duration = SnackbarDuration.Long
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            onViewClick = {
+                                val target = uiState.lastExportSuccess
+                                if (target != null && !uiState.isCapturing && !uiState.isExporting) {
+                                    val dispatchResult = ExportedMediaDispatcher.Default.view(
+                                        context = context,
+                                        outputPath = target.outputPath,
+                                        mimeType = target.format.mimeType,
+                                        chooserTitle = viewFrameChooserTitle
+                                    )
+                                    val errorText = when (dispatchResult) {
+                                        ExportedMediaActionResult.SUCCESS -> null
+                                        ExportedMediaActionResult.FILE_UNAVAILABLE -> exportedFileUnavailableMsg
+                                        ExportedMediaActionResult.NO_APP_AVAILABLE -> noAppToOpenMediaMsg
+                                    }
+                                    if (errorText != null) {
+                                        scope.launch {
+                                            snackbarHostState.currentSnackbarData?.dismiss()
+                                            snackbarHostState.showSnackbar(
+                                                message = errorText,
+                                                duration = SnackbarDuration.Long
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        },
-                        onViewClick = {
-                            val target = uiState.lastExportSuccess
-                            if (target != null && !uiState.isCapturing && !uiState.isExporting) {
-                                val dispatchResult = ExportedMediaDispatcher.Default.view(
-                                    context = context,
-                                    outputPath = target.outputPath,
-                                    mimeType = target.format.mimeType,
-                                    chooserTitle = viewFrameChooserTitle
-                                )
-                                resolveDispatchErrorMessage(dispatchResult)?.let { errorText ->
-                                    scope.launch {
-                                        snackbarHostState.currentSnackbarData?.dismiss()
-                                        snackbarHostState.showSnackbar(
-                                            message = errorText,
-                                            duration = SnackbarDuration.Long
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    )
+                        )
+                    }
                 } else if (isResolvingInboundVideo || inboundVideoEvent is InboundVideoEvent.OpenVideo) {
                     val loadingLabel = stringResource(R.string.video_loading)
                     Box(
@@ -671,7 +683,7 @@ fun PlayerScreen(
                 } else {
                     // Empty state
                     EmptyState(
-                        onSelectVideo = { videoPickerLauncher.launch("video/*") }
+                        onSelectVideo = launchVideoPicker
                     )
                 }
             }
@@ -689,6 +701,21 @@ fun PlayerScreen(
 
             // Export settings bottom sheet
             if (uiState.showExportSettings) {
+                val folderPickerLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocumentTree()
+                ) { uri: Uri? ->
+                    if (uri != null) {
+                        try {
+                            context.contentResolver.takePersistableUriPermission(
+                                uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                            )
+                        } catch (e: SecurityException) {
+                            LogUtils.w(context, "PlayerScreen", "Failed to take persistable URI permission", e)
+                        }
+                        viewModel.setCustomExportTreeUri(uri)
+                    }
+                }
                 ExportSettingsSheet(
                     config = uiState.exportConfig,
                     onConfigChange = { viewModel.updateExportConfig(it) },
@@ -702,8 +729,85 @@ fun PlayerScreen(
             }
         }
 
-        // Onboarding overlay — shows only unseen steps one bubble at a time
-        if (showOnboarding && uiState.videoUri != null && unseenSteps.isNotEmpty()) {
+        uiState.videoUri?.let { activeUri ->
+            DeferredPlayerOnboarding(
+                videoUri = activeUri,
+                scope = scope
+            )
+        }
+    }
+}
+
+/**
+ * 零 `SubcomposeLayout` 的轻量播放页骨架容器：
+ * 使用单遍 `Box + Column` 替代 Material 3 `Scaffold` 的 5 路子组合（topBar / bottomBar / snackbar / fab / body），
+ * 消除首帧重复组合开销，同时保持主体区域 `PaddingValues` 契约与子组件结构一致。
+ */
+@Composable
+private fun PlayerScreenScaffold(
+    modifier: Modifier = Modifier,
+    topBar: @Composable () -> Unit,
+    bottomBar: @Composable () -> Unit,
+    snackbarHost: @Composable () -> Unit,
+    containerColor: androidx.compose.ui.graphics.Color,
+    content: @Composable (PaddingValues) -> Unit
+) {
+    Box(
+        modifier = if (containerColor != androidx.compose.ui.graphics.Color.Unspecified) {
+            modifier.fillMaxSize().background(containerColor)
+        } else {
+            modifier.fillMaxSize()
+        }
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            topBar()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                content(PaddingValues(0.dp))
+            }
+            bottomBar()
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = navigationBarBottomPadding())
+        ) {
+            snackbarHost()
+        }
+    }
+}
+
+@Composable
+private fun DeferredPlayerOnboarding(
+    videoUri: Uri,
+    scope: CoroutineScope
+) {
+    val context = LocalContext.current
+    var unseenKeySet by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showOnboarding by remember { mutableStateOf(false) }
+    var onboardingStep by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(videoUri) {
+        delay(800)
+        val manager = OnboardingManager(context)
+        val unseen = manager.getUnseenStepKeys(ALL_ONBOARDING_STEP_KEYS, LEGACY_ONBOARDING_STEP_KEYS).toSet()
+        if (unseen.isNotEmpty()) {
+            unseenKeySet = unseen
+            onboardingStep = 0
+            showOnboarding = true
+        }
+    }
+
+    if (showOnboarding && unseenKeySet.isNotEmpty()) {
+        val onboardingManager = remember(context) { OnboardingManager(context) }
+        val allOnboardingSteps = rememberAllOnboardingSteps()
+        val unseenSteps = remember(allOnboardingSteps, unseenKeySet) {
+            allOnboardingSteps.filter { it.key in unseenKeySet }
+        }
+        if (unseenSteps.isNotEmpty()) {
             OnboardingOverlay(
                 steps = unseenSteps,
                 currentStep = onboardingStep,
@@ -714,16 +818,15 @@ fun PlayerScreen(
                 },
                 onSkip = {
                     showOnboarding = false
-                    // Mark all steps (both seen and unseen) as seen
                     scope.launch {
-                        onboardingManager.markAllSeen(allOnboardingSteps.map { it.key })
+                        onboardingManager.markAllSeen(ALL_ONBOARDING_STEP_KEYS)
                         onboardingManager.markOnboardingCompleted()
                     }
                 },
                 onFinish = {
                     showOnboarding = false
                     scope.launch {
-                        onboardingManager.markAllSeen(allOnboardingSteps.map { it.key })
+                        onboardingManager.markAllSeen(ALL_ONBOARDING_STEP_KEYS)
                         onboardingManager.markOnboardingCompleted()
                     }
                 }

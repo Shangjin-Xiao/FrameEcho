@@ -4,6 +4,18 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val robolectricSdk: Configuration by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+
+val robolectricSdkDir = layout.buildDirectory.dir("robolectric-sdk")
+val prepareRobolectricSdk = tasks.register<Sync>("prepareRobolectricSdk") {
+    from(robolectricSdk)
+    into(robolectricSdkDir)
+}
+
 android {
     namespace = "com.shangjin.frameecho"
     compileSdk = 36
@@ -90,9 +102,37 @@ android {
         compose = true
         buildConfig = true
     }
+
+    androidResources {
+        localeFilters += listOf("en", "es", "ja", "zh-rCN")
+    }
+
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.dependsOn(prepareRobolectricSdk)
+                it.systemProperty("robolectric.offline", "true")
+                it.systemProperty(
+                    "robolectric.dependency.dir",
+                    robolectricSdkDir.get().asFile.absolutePath
+                )
+                System.getProperty("startupBenchmarkWarmup")?.let { v ->
+                    it.systemProperty("startupBenchmarkWarmup", v)
+                }
+                System.getProperty("startupBenchmarkIterations")?.let { v ->
+                    it.systemProperty("startupBenchmarkIterations", v)
+                }
+                System.getProperty("captureStartupScreenshotsDir")?.let { v ->
+                    it.systemProperty("captureStartupScreenshotsDir", v)
+                }
+            }
+        }
+    }
 }
 
 dependencies {
+    robolectricSdk(libs.robolectric.android.all.sdk34)
     implementation(project(":core:model"))
     implementation(project(":core:media"))
     implementation(project(":core:common"))
@@ -104,9 +144,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
 
-    // Material Components (provides Theme.Material3.DayNight.NoActionBar for window theming)
-    implementation(libs.material)
-
     // Compose
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
@@ -116,12 +153,8 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
-    // Navigation
-    implementation(libs.androidx.navigation.compose)
-
     // Media3
     implementation(libs.androidx.media3.exoplayer)
-    implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.common)
 
     // Coroutines
@@ -131,7 +164,12 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
 
     // Testing
+    testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.junit)
+    testImplementation(libs.androidx.junit)
+    testImplementation(libs.androidx.test.core.ktx)
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.robolectric)
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)
 }
