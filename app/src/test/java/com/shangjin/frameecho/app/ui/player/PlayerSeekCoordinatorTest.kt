@@ -74,6 +74,9 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
+import java.io.DataInputStream
+import java.io.File
+import java.net.JarURLConnection
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayerSeekCoordinatorTest {
@@ -882,7 +885,7 @@ class PlayerSeekCoordinatorTest {
 
             coordinator.onNewVideoSession(exoPlayerWithLooper, 0L)
             coordinator.attachInitialSeekRenderBarrier(exoPlayerWithLooper)
-            barrierTargets.removeFirst().handleMessage(0, null)
+            barrierTargets.removeAt(0).handleMessage(0, null)
             coordinator.onRenderedFirstFrame(exoPlayerWithLooper)
             assertEquals(0L, coordinator.settledExactPositionMs)
             soughtPositions.clear()
@@ -891,7 +894,7 @@ class PlayerSeekCoordinatorTest {
             coordinator.enableScrubbingMode(exoPlayerWithLooper, DEFAULT_SCRUBBING_MODE_PARAMETERS, 0L)
             previewLive = true
             coordinator.issueCoarseSeek(exoPlayerWithLooper, 10_480L)
-            val coarseBarrier = barrierTargets.removeFirst()
+            val coarseBarrier = barrierTargets.removeAt(0)
             coarseBarrier.handleMessage(0, null)
 
             // 2) Before Seek #1's posted onRenderedFirstFrame runs on main thread, user releases at 15_420ms!
@@ -903,7 +906,7 @@ class PlayerSeekCoordinatorTest {
                 shouldResumePlayback = false
             )
             assertEquals(ExactSeekOutcome.ISSUED, releaseOutcome)
-            val exactBarrier = barrierTargets.removeFirst()
+            val exactBarrier = barrierTargets.removeAt(0)
 
             // 3) Stale onRenderedFirstFrame from Seek #1 arrives BEFORE exactBarrier!
             coordinator.onRenderedFirstFrame(exoPlayerWithLooper)
@@ -1438,6 +1441,131 @@ class PlayerSeekCoordinatorTest {
             unmockkStatic(androidPaintKtClass.kotlin)
             unmockkStatic(Trace::class)
             Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `compiled coordinator and test classes avoid JDK 21 SequencedCollection bytecode for JDK 17 CI compatibility`() {
+        val forbiddenJdk21SequencedMethods = setOf(
+            "removeFirst",
+            "removeLast",
+            "getFirst",
+            "getLast",
+            "addFirst",
+            "addLast",
+            "reversed"
+        )
+        val forbiddenJdk21Classes = setOf(
+            "java/util/SequencedCollection",
+            "java/util/SequencedSet",
+            "java/util/SequencedMap"
+        )
+        val targetPrefixes = listOf(
+            PlayerSeekCoordinator::class.java.name,
+            PlayerSeekCoordinatorTest::class.java.name
+        )
+        val classResources = targetPrefixes.flatMap { collectClassAndInnerResources(it) }.distinct()
+        assertTrue("Expected compiled coordinator and test classes on classpath", classResources.isNotEmpty())
+
+        val violations = mutableListOf<String>()
+        val loader = PlayerSeekCoordinatorTest::class.java.classLoader!!
+        for (resourcePath in classResources) {
+            val bytes = loader.getResourceAsStream(resourcePath)?.use { it.readBytes() }
+            assertTrue("Unable to read class bytes for $resourcePath", bytes != null && bytes.isNotEmpty())
+            for ((owner, memberName, descriptor) in extractConstantPoolMemberRefs(bytes!!)) {
+                if (owner in forbiddenJdk21Classes) {
+                    violations.add("$resourcePath -> $owner.$memberName$descriptor")
+                } else if (
+                    (owner == "java/util/List" || owner == "java/util/Collection") &&
+                    memberName in forbiddenJdk21SequencedMethods
+                ) {
+                    violations.add("$resourcePath -> $owner.$memberName$descriptor")
+                }
+            }
+        }
+        assertTrue(
+            "Found JDK 21+ SequencedCollection bytecode incompatible with JDK 17 CI runtime: $violations",
+            violations.isEmpty()
+        )
+    }
+
+    private fun collectClassAndInnerResources(outerClassName: String): List<String> {
+        val outerResourcePath = outerClassName.replace('.', '/') + ".class"
+        val classLoader = PlayerSeekCoordinatorTest::class.java.classLoader!!
+        val classUrl = classLoader.getResource(outerResourcePath) ?: return emptyList()
+        val innerPrefix = outerClassName.replace('.', '/') + "$"
+        return if (classUrl.protocol == "jar") {
+            val jarConn = classUrl.openConnection() as JarURLConnection
+            jarConn.jarFile.entries().asSequence()
+                .map { it.name }
+                .filter { it == outerResourcePath || (it.startsWith(innerPrefix) && it.endsWith(".class")) }
+                .toList()
+        } else {
+            val outerFile = File(classUrl.toURI())
+            val simpleInnerPrefix = outerFile.name.removeSuffix(".class") + "$"
+            val dirPrefix = outerResourcePath.substringBeforeLast('/')
+            outerFile.parentFile
+                ?.listFiles { file ->
+                    file.name == outerFile.name ||
+                        (file.name.startsWith(simpleInnerPrefix) && file.name.endsWith(".class"))
+                }
+                .orEmpty()
+                .map { "$dirPrefix/${it.name}" }
+        }
+    }
+
+    private fun extractConstantPoolMemberRefs(classBytes: ByteArray): List<Triple<String, String, String>> {
+        DataInputStream(classBytes.inputStream()).use { input ->
+            input.skipBytes(8) // magic + minor + major
+            val cpCount = input.readUnsignedShort()
+            val utf8 = arrayOfNulls<String>(cpCount)
+            val classNameIdx = IntArray(cpCount)
+            val refOwnerIdx = IntArray(cpCount)
+            val refNameAndTypeIdx = IntArray(cpCount)
+            val ntNameIdx = IntArray(cpCount)
+            val ntDescIdx = IntArray(cpCount)
+
+            var idx = 1
+            while (idx < cpCount) {
+                when (val tag = input.readUnsignedByte()) {
+                    1 -> {
+                        val len = input.readUnsignedShort()
+                        val buf = ByteArray(len)
+                        input.readFully(buf)
+                        utf8[idx] = String(buf, Charsets.UTF_8)
+                    }
+                    7, 8, 16, 19, 20 -> classNameIdx[idx] = input.readUnsignedShort()
+                    9, 10, 11 -> {
+                        refOwnerIdx[idx] = input.readUnsignedShort()
+                        refNameAndTypeIdx[idx] = input.readUnsignedShort()
+                    }
+                    12 -> {
+                        ntNameIdx[idx] = input.readUnsignedShort()
+                        ntDescIdx[idx] = input.readUnsignedShort()
+                    }
+                    3, 4, 17, 18 -> input.skipBytes(4)
+                    5, 6 -> {
+                        input.skipBytes(8)
+                        idx++
+                    }
+                    15 -> input.skipBytes(3)
+                    else -> error("Unexpected constant-pool tag $tag")
+                }
+                idx++
+            }
+
+            val refs = mutableListOf<Triple<String, String, String>>()
+            for (i in 1 until cpCount) {
+                val ownerClassCp = refOwnerIdx[i]
+                val ntCp = refNameAndTypeIdx[i]
+                if (ownerClassCp != 0 && ntCp != 0) {
+                    val owner = utf8[classNameIdx[ownerClassCp]] ?: continue
+                    val name = utf8[ntNameIdx[ntCp]] ?: continue
+                    val desc = utf8[ntDescIdx[ntCp]] ?: continue
+                    refs.add(Triple(owner, name, desc))
+                }
+            }
+            return refs
         }
     }
 }
