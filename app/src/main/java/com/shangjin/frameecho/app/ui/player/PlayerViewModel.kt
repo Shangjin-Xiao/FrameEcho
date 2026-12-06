@@ -544,11 +544,16 @@ class PlayerViewModel : ViewModel() {
         if (thumbnailCount <= 0) return
         val extractor = frameExtractor ?: return
 
+        val preferredAnchor = if (_isCoarseScrubActive.value && anchorIndex != null) {
+            activeThumbnailAnchorIndex
+        } else {
+            anchorIndex
+        }
         val resolvedAnchor = resolveAnchorIndex(
             thumbnailCount = thumbnailCount,
             durationMs = durationMs,
             currentPositionMs = _playbackPositionMs.value,
-            preferredIndex = anchorIndex
+            preferredIndex = preferredAnchor
         )
 
         val previousJob = batchThumbnailJob
@@ -558,10 +563,15 @@ class PlayerViewModel : ViewModel() {
                 durationMs == activeThumbnailDurationMs &&
                 thumbnailCount == activeThumbnailCount
             if (sameTimeline && existingCursor != null) {
-                activeThumbnailAnchorIndex = resolvedAnchor
                 if (anchorIndex != null) {
-                    existingCursor.onSlotRequested(resolvedAnchor)
+                    if (!_isCoarseScrubActive.value) {
+                        activeThumbnailAnchorIndex = resolvedAnchor
+                    }
+                    existingCursor.onSlotRequested(
+                        anchorIndex.coerceIn(0, thumbnailCount - 1)
+                    )
                 } else {
+                    activeThumbnailAnchorIndex = resolvedAnchor
                     existingCursor.onScrubOrPlaybackAnchorUpdated(resolvedAnchor)
                 }
                 return
@@ -585,7 +595,7 @@ class PlayerViewModel : ViewModel() {
         activeThumbnailAnchorIndex = resolvedAnchor
         activeThumbnailCursor = cursor
 
-        batchThumbnailJob = viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val callerContext = currentCoroutineContext()
             try {
                 // Wait for any canceled stream from a prior video/duration to release its decoder.
@@ -651,6 +661,8 @@ class PlayerViewModel : ViewModel() {
                 }
             }
         }
+        batchThumbnailJob = job
+        job.start()
     }
 
     private fun putMatchingSlotsForTimestamp(
@@ -763,8 +775,7 @@ class PlayerViewModel : ViewModel() {
         scrubPreviewIdleJob = null
         renewCoarseScrubLease()
         val state = _uiState.value
-        val cursor = activeThumbnailCursor
-        if (cursor != null && state.durationMs > 0L && state.thumbnailCount > 0) {
+        if (state.durationMs > 0L && state.thumbnailCount > 0) {
             val targetAnchor = resolveAnchorIndex(
                 thumbnailCount = state.thumbnailCount,
                 durationMs = state.durationMs,
@@ -772,7 +783,7 @@ class PlayerViewModel : ViewModel() {
                 preferredIndex = null
             )
             activeThumbnailAnchorIndex = targetAnchor
-            cursor.onScrubOrPlaybackAnchorUpdated(targetAnchor)
+            activeThumbnailCursor?.onScrubOrPlaybackAnchorUpdated(targetAnchor)
         }
         startScrubPreviewWorker(initialPositionMs = positionMs)
     }
@@ -1328,23 +1339,25 @@ private class DynamicThumbnailCursor(
         val coarseActive = isCoarseScrubActive.value
         synchronized(lock) {
             if (remainingUnclaimedCount == 0) return
-            if (!coarseActive) {
-                if (index in windowStart..windowEnd) {
-                    return
-                }
-                if (contiguousExpansionAllowed &&
-                    index == windowEnd + 1 &&
-                    (index - windowStart + 1) <= MAX_MERGED_VIEWPORT_SLOTS
-                ) {
-                    windowEnd = index
-                    return
-                }
-            } else if (index in windowStart..windowEnd) {
+            if (index in windowStart..windowEnd) {
+                return
+            }
+            if (contiguousExpansionAllowed &&
+                index > windowEnd &&
+                (index - windowStart + 1) <= MAX_MERGED_VIEWPORT_SLOTS &&
+                areAllClaimedLocked(windowEnd + 1, index - 1)
+            ) {
+                windowEnd = index
+                return
+            }
+            if (coarseActive) {
+                // Keep the scrub target anchor as the active window start instead of letting
+                // passive LazyRow edge/scroll slot requests preempt the scrub target.
                 return
             }
             if (claimed[index]) return
             setBaseWindowLocked(index)
-            contiguousExpansionAllowed = !coarseActive
+            contiguousExpansionAllowed = true
             viewportAnchorJumped = true
         }
     }
@@ -1354,9 +1367,14 @@ private class DynamicThumbnailCursor(
         val coarseActive = isCoarseScrubActive.value
         synchronized(lock) {
             if (remainingUnclaimedCount == 0) return
-            if (anchorIndex in windowStart..windowEnd) return
+            val desiredStart = clampedWindowStartLocked(anchorIndex)
+            if (coarseActive) {
+                if (desiredStart == windowStart) return
+            } else if (anchorIndex in windowStart..windowEnd) {
+                return
+            }
             setBaseWindowLocked(anchorIndex)
-            contiguousExpansionAllowed = !coarseActive
+            contiguousExpansionAllowed = true
             viewportAnchorJumped = true
         }
     }
@@ -1385,11 +1403,23 @@ private class DynamicThumbnailCursor(
         }
     }
 
+    private fun clampedWindowStartLocked(anchorIndex: Int): Int {
+        val span = minOf(chunkSize, thumbnailCount)
+        return anchorIndex.coerceIn(0, (thumbnailCount - span).coerceAtLeast(0))
+    }
+
     private fun setBaseWindowLocked(anchorIndex: Int) {
         val span = minOf(chunkSize, thumbnailCount)
-        val clampedStart = anchorIndex.coerceIn(0, (thumbnailCount - span).coerceAtLeast(0))
+        val clampedStart = clampedWindowStartLocked(anchorIndex)
         windowStart = clampedStart
         windowEnd = (clampedStart + span - 1).coerceAtMost(thumbnailCount - 1)
+    }
+
+    private fun areAllClaimedLocked(fromInclusive: Int, toInclusive: Int): Boolean {
+        for (i in fromInclusive..toInclusive) {
+            if (!claimed[i]) return false
+        }
+        return true
     }
 
     private fun pollNextLocked(hasPendingChunk: Boolean): Long {

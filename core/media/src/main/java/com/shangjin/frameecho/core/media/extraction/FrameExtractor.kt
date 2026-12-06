@@ -628,8 +628,8 @@ class FrameExtractor(
         val startGeneration = cacheGeneration.get()
         val resolved = resolveColorSpace(videoUri, startGeneration)
         val colorSpace = resolved.colorSpace
-        val firstPulledTimestampHolder = LongArray(1)
-        val hasFirstPulledTimestamp = BooleanArray(1)
+        val uncommittedPulledTimestamps = ArrayDeque<Long>()
+        val committedPullCountHolder = IntArray(1)
 
         if (colorSpace.isHdr) {
             val dims = resolveVideoDisplayDimensions(videoUri, resolved.mediaFormat)
@@ -650,8 +650,8 @@ class FrameExtractor(
                     width = width,
                     height = height,
                     chunkSize = chunkSize,
-                    firstPulledTimestampHolder = firstPulledTimestampHolder,
-                    hasFirstPulledTimestamp = hasFirstPulledTimestamp,
+                    uncommittedPulledTimestamps = uncommittedPulledTimestamps,
+                    committedPullCountHolder = committedPullCountHolder,
                     onChunk = onChunk
                 )
                 if (streamedViaGpu) {
@@ -683,18 +683,19 @@ class FrameExtractor(
             )
             if (maxCount <= 0) return@useRetriever
 
+            var pulledCount = committedPullCountHolder[0].coerceAtLeast(0)
+            if (pulledCount >= maxCount && uncommittedPulledTimestamps.isEmpty()) {
+                return@useRetriever
+            }
+
             val pendingChunk = ArrayList<Pair<Long, Bitmap>>(minOf(chunkSize, maxCount))
             val emittedBitmaps: MutableSet<Bitmap> =
                 Collections.newSetFromMap(IdentityHashMap<Bitmap, Boolean>())
-            var replayPending = hasFirstPulledTimestamp[0]
-            val replayedTimestampUs = firstPulledTimestampHolder[0]
-            var pulledCount = 0
             try {
                 while (pulledCount < maxCount) {
                     currentCoroutineContext().ensureActive()
-                    val ts = if (replayPending) {
-                        replayPending = false
-                        replayedTimestampUs
+                    val ts = if (uncommittedPulledTimestamps.isNotEmpty()) {
+                        uncommittedPulledTimestamps.removeFirst()
                     } else {
                         val step = cursor.nextTimestampUs(pendingChunk.isNotEmpty())
                         if (step == ThumbnailCursor.END_OF_STREAM) {
@@ -702,11 +703,7 @@ class FrameExtractor(
                         }
                         if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
                             if (pendingChunk.isNotEmpty()) {
-                                currentCoroutineContext().ensureActive()
-                                val chunk = pendingChunk.toList()
-                                pendingChunk.clear()
-                                onChunk(chunk)
-                                recordEmittedChunkBitmaps(chunk, emittedBitmaps)
+                                emitPendingChunkRetriever(pendingChunk, emittedBitmaps, onChunk)
                             }
                             continue
                         }
@@ -724,18 +721,11 @@ class FrameExtractor(
                     }
                     currentCoroutineContext().ensureActive()
                     if (pendingChunk.size >= chunkSize) {
-                        val chunk = pendingChunk.toList()
-                        pendingChunk.clear()
-                        onChunk(chunk)
-                        recordEmittedChunkBitmaps(chunk, emittedBitmaps)
+                        emitPendingChunkRetriever(pendingChunk, emittedBitmaps, onChunk)
                     }
                 }
                 if (pendingChunk.isNotEmpty()) {
-                    currentCoroutineContext().ensureActive()
-                    val chunk = pendingChunk.toList()
-                    pendingChunk.clear()
-                    onChunk(chunk)
-                    recordEmittedChunkBitmaps(chunk, emittedBitmaps)
+                    emitPendingChunkRetriever(pendingChunk, emittedBitmaps, onChunk)
                 }
             } catch (t: Throwable) {
                 recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
@@ -1109,8 +1099,8 @@ class FrameExtractor(
         width: Int,
         height: Int,
         chunkSize: Int,
-        firstPulledTimestampHolder: LongArray,
-        hasFirstPulledTimestamp: BooleanArray,
+        uncommittedPulledTimestamps: ArrayDeque<Long>,
+        committedPullCountHolder: IntArray,
         onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit
     ): Boolean = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
@@ -1133,26 +1123,26 @@ class FrameExtractor(
             var pulledCount = 0
             while (pulledCount < maxCount) {
                 currentCoroutineContext().ensureActive()
-                val step = cursor.nextTimestampUs(pendingChunk.isNotEmpty())
+                val step = invokeCursorPropagatingConsumerErrors(pendingChunk.isNotEmpty(), cursor)
                 if (step == ThumbnailCursor.END_OF_STREAM) {
                     break
                 }
                 if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
                     if (pendingChunk.isNotEmpty()) {
-                        currentCoroutineContext().ensureActive()
-                        val chunk = pendingChunk.toList()
-                        pendingChunk.clear()
+                        emitPendingChunkMedia3(
+                            pendingChunk = pendingChunk,
+                            emittedBitmaps = emittedBitmaps,
+                            uncommittedPulledTimestamps = uncommittedPulledTimestamps,
+                            pulledCount = pulledCount,
+                            committedPullCountHolder = committedPullCountHolder,
+                            onChunk = onChunk
+                        )
                         emittedAnyChunk = true
-                        invokeChunkPropagatingConsumerErrors(chunk, onChunk)
-                        recordEmittedChunkBitmaps(chunk, emittedBitmaps)
                     }
                     continue
                 }
                 pulledCount += 1
-                if (pulledCount == 1) {
-                    firstPulledTimestampHolder[0] = step
-                    hasFirstPulledTimestamp[0] = true
-                }
+                uncommittedPulledTimestamps.addLast(step)
                 val bitmap = session.extractFrame(timestampUsToPositionMs(step))
                 if (bitmap != null && !bitmap.isRecycled) {
                     pendingChunk.add(step to bitmap)
@@ -1161,20 +1151,27 @@ class FrameExtractor(
                 }
                 currentCoroutineContext().ensureActive()
                 if (pendingChunk.size >= chunkSize) {
-                    val chunk = pendingChunk.toList()
-                    pendingChunk.clear()
+                    emitPendingChunkMedia3(
+                        pendingChunk = pendingChunk,
+                        emittedBitmaps = emittedBitmaps,
+                        uncommittedPulledTimestamps = uncommittedPulledTimestamps,
+                        pulledCount = pulledCount,
+                        committedPullCountHolder = committedPullCountHolder,
+                        onChunk = onChunk
+                    )
                     emittedAnyChunk = true
-                    invokeChunkPropagatingConsumerErrors(chunk, onChunk)
-                    recordEmittedChunkBitmaps(chunk, emittedBitmaps)
                 }
             }
             if (pendingChunk.isNotEmpty()) {
-                currentCoroutineContext().ensureActive()
-                val chunk = pendingChunk.toList()
-                pendingChunk.clear()
+                emitPendingChunkMedia3(
+                    pendingChunk = pendingChunk,
+                    emittedBitmaps = emittedBitmaps,
+                    uncommittedPulledTimestamps = uncommittedPulledTimestamps,
+                    pulledCount = pulledCount,
+                    committedPullCountHolder = committedPullCountHolder,
+                    onChunk = onChunk
+                )
                 emittedAnyChunk = true
-                invokeChunkPropagatingConsumerErrors(chunk, onChunk)
-                recordEmittedChunkBitmaps(chunk, emittedBitmaps)
             }
             true
         } catch (e: ConsumerCallbackException) {
@@ -1188,14 +1185,40 @@ class FrameExtractor(
             throw e
         } catch (e: Exception) {
             recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
-            if (emittedAnyChunk) {
-                throw e
-            }
             safeLogW("Media3 GPU HDR progressive thumbnail stream failed, falling back", e)
             false
         } finally {
             session?.closeQuietly()
         }
+    }
+
+    private suspend fun emitPendingChunkRetriever(
+        pendingChunk: MutableList<Pair<Long, Bitmap>>,
+        emittedBitmaps: MutableSet<Bitmap>,
+        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit
+    ) {
+        currentCoroutineContext().ensureActive()
+        val chunk = pendingChunk.toList()
+        onChunk(chunk)
+        recordEmittedChunkBitmaps(chunk, emittedBitmaps)
+        pendingChunk.clear()
+    }
+
+    private suspend fun emitPendingChunkMedia3(
+        pendingChunk: MutableList<Pair<Long, Bitmap>>,
+        emittedBitmaps: MutableSet<Bitmap>,
+        uncommittedPulledTimestamps: ArrayDeque<Long>,
+        pulledCount: Int,
+        committedPullCountHolder: IntArray,
+        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit
+    ) {
+        currentCoroutineContext().ensureActive()
+        val chunk = pendingChunk.toList()
+        invokeChunkPropagatingConsumerErrors(chunk, onChunk)
+        recordEmittedChunkBitmaps(chunk, emittedBitmaps)
+        pendingChunk.clear()
+        committedPullCountHolder[0] = pulledCount
+        uncommittedPulledTimestamps.clear()
     }
 
     private fun recordEmittedChunkBitmaps(
@@ -1220,6 +1243,19 @@ class FrameExtractor(
     }
 
     private class ConsumerCallbackException(override val cause: Throwable) : RuntimeException(cause)
+
+    private suspend fun invokeCursorPropagatingConsumerErrors(
+        hasPendingChunk: Boolean,
+        cursor: ThumbnailCursor
+    ): Long {
+        try {
+            return cursor.nextTimestampUs(hasPendingChunk)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            throw ConsumerCallbackException(t)
+        }
+    }
 
     private suspend fun invokeChunkPropagatingConsumerErrors(
         chunk: List<Pair<Long, Bitmap>>,

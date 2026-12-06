@@ -1005,12 +1005,20 @@ class PlayerViewModelTest {
         val durationMs = 900_000L // 150 slots
         val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
         assertEquals(150, totalCount)
+        val denominator = (totalCount - 1).coerceAtLeast(1)
+        val timestampToIndex = (0 until totalCount).associateBy { idx ->
+            ((durationMs * idx) / denominator) * 1000L
+        }
 
         var sessionCount = 0
         var cancellations = 0
+        var partialFlushCount = 0
         val decodedBitmaps = mutableListOf<Bitmap>()
+        val pulledIndices = mutableListOf<Int>()
         // Jump across 18 distant anchors across the entire 150-slot timeline while partial chunks (3 frames) are buffered
-        val jumpSchedule = ArrayDeque(listOf(18, 42, 9, 67, 95, 31, 118, 143, 55, 83, 129, 14, 104, 76, 138, 25, 112, 60))
+        val scheduledAnchors = listOf(18, 42, 9, 67, 95, 31, 118, 143, 55, 83, 129, 14, 104, 76, 138, 25, 112, 60)
+        val jumpSchedule = ArrayDeque(scheduledAnchors)
+        val jumpOffsets = mutableListOf<Pair<Int, Int>>()
 
         coEvery {
             frameExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
@@ -1026,6 +1034,7 @@ class PlayerViewModelTest {
                     val step = cursor.nextTimestampUs(pending.isNotEmpty())
                     if (step == ThumbnailCursor.END_OF_STREAM) break
                     if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
+                        partialFlushCount += 1
                         if (pending.isNotEmpty()) {
                             val chunk = pending.toList()
                             pending.clear()
@@ -1033,6 +1042,7 @@ class PlayerViewModelTest {
                         }
                         continue
                     }
+                    pulledIndices.add(timestampToIndex.getValue(step))
                     val bmp = mockk<Bitmap> {
                         every { isRecycled } returns false
                         every { recycle() } returns Unit
@@ -1048,7 +1058,9 @@ class PlayerViewModelTest {
                     // Every 3 decoded frames (mid-chunk!), jump to the next scheduled timeline region
                     if (sinceLastJump == 3 && jumpSchedule.isNotEmpty()) {
                         sinceLastJump = 0
-                        viewModel.requestThumbnail(jumpSchedule.removeFirst())
+                        val nextAnchor = jumpSchedule.removeFirst()
+                        jumpOffsets.add(nextAnchor to pulledIndices.size)
+                        viewModel.requestThumbnail(nextAnchor)
                     }
                 }
                 if (pending.isNotEmpty()) {
@@ -1067,7 +1079,28 @@ class PlayerViewModelTest {
 
         assertEquals(1, sessionCount)
         assertEquals(0, cancellations)
+        assertEquals("Every scheduled mid-chunk re-anchor must flush the 3-frame partial chunk", scheduledAnchors.size, partialFlushCount)
         assertEquals("Each of the 150 slots must be decoded exactly once", 150, decodedBitmaps.size)
+        assertEquals(150, pulledIndices.size)
+        assertEquals(150, pulledIndices.toSet().size)
+        org.junit.Assert.assertNotEquals(
+            "Scheduled anchor jumps must steer extraction order rather than draining 0..149 sequentially",
+            (0 until 150).toList(),
+            pulledIndices
+        )
+        assertEquals(listOf(0, 1, 2), pulledIndices.subList(0, 3))
+        for ((anchor, offset) in jumpOffsets) {
+            val expectedWindowStart = anchor.coerceAtMost(totalCount - FrameExtractor.DEFAULT_THUMBNAIL_CHUNK_SIZE)
+            assertEquals(
+                "Re-anchor to $anchor at pull $offset must immediately steer next window start to $expectedWindowStart",
+                expectedWindowStart,
+                pulledIndices[offset]
+            )
+            assertTrue(
+                "Scheduled anchor $anchor must be decoded in the immediate 3-frame burst after re-anchoring",
+                anchor in pulledIndices.subList(offset, offset + 3)
+            )
+        }
         decodedBitmaps.forEach { bmp ->
             verify(exactly = 0) { bmp.recycle() }
         }
@@ -1226,11 +1259,21 @@ class PlayerViewModelTest {
             assertFalse("Underlying thumbnail session must stay open while yielding to scrub preview", sessionClosed)
             assertEquals(1, sessionCount)
 
-            // Renewing coarse scrub requests within lease keeps cursor suspended
+            // Renewing coarse scrub at t=150ms extends deadline from t=250ms to t=400ms
             advanceTimeBy(150L)
             localViewModel.requestScrubPreview(restingPosMs)
             runCurrent()
             assertEquals("Cursor must remain suspended during active coarse scrub", 3, pulledIndices.size)
+
+            // Advance to t=300ms (past the original 250ms deadline, before the renewed 400ms deadline)
+            advanceTimeBy(150L)
+            runCurrent()
+            assertEquals(
+                "Renewed lease must keep cursor suspended past the original 250ms deadline",
+                3,
+                pulledIndices.size
+            )
+            assertFalse(sessionClosed)
 
             // Finger settles and clearScrubPreview() runs -> immediately resumes on SAME session at resting anchor 90..97!
             localViewModel.clearScrubPreview()
@@ -1247,13 +1290,17 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `coarse scrub lease timeout automatically unblocks thumbnail cursor when no clearScrubPreview arrives`() {
+    fun `coarse scrub lease timeout respects renewal past original deadline and unblocks when renewed lease expires`() {
         val standardDispatcher = StandardTestDispatcher()
         Dispatchers.setMain(standardDispatcher)
         runTest(standardDispatcher) {
             val localViewModel = PlayerViewModel()
             val localExtractor = mockk<FrameExtractor>(relaxed = true)
-            localViewModel.setDependenciesForTesting(localExtractor, frameExporter)
+            val localScrubExtractor = mockk<ScrubPreviewExtractor>(relaxed = true)
+            coEvery { localScrubExtractor.frameAt(any()) } returns mockk(relaxed = true)
+            localViewModel.setDependenciesForTesting(localExtractor, frameExporter) {
+                localScrubExtractor
+            }
 
             val uri = mockk<Uri>()
             val durationMs = 900_000L
@@ -1274,21 +1321,136 @@ class PlayerViewModelTest {
             }
 
             localViewModel.setVideoUri(uri)
-            // Begin coarse scrub BEFORE first pull dispatches (stationary press-and-hold without onRenderedFirstFrame)
+            // Begin coarse scrub BEFORE first pull dispatches (initial deadline: t = 250ms)
             localViewModel.beginScrubPreview()
             localViewModel.updateDuration(durationMs)
             runCurrent()
 
-            assertEquals("Must stay suspended before 250ms lease expires", 0, pulledCount)
+            assertEquals("Must stay suspended before lease expires", 0, pulledCount)
 
-            advanceTimeBy(PlayerViewModel.COARSE_SCRUB_LEASE_MS - 1L)
+            // Renew lease at t = 150ms -> new deadline is t = 150ms + 250ms = 400ms
+            advanceTimeBy(150L)
+            localViewModel.requestScrubPreview(300_000L)
             runCurrent()
             assertEquals(0, pulledCount)
 
-            // At 250ms lease expiry, cursor automatically unblocks and finishes all 150 thumbnails
+            // Advance past original 250ms deadline to t = 300ms -> still paused
+            advanceTimeBy(150L)
+            runCurrent()
+            assertEquals("Must stay suspended past original 250ms deadline after renewal", 0, pulledCount)
+
+            // Advance to t = 399ms (1ms before renewed lease expires) -> still paused
+            advanceTimeBy(PlayerViewModel.COARSE_SCRUB_LEASE_MS - 151L)
+            runCurrent()
+            assertEquals(0, pulledCount)
+
+            // At t = 400ms renewed lease expiry, cursor automatically unblocks and finishes all 150 thumbnails
             advanceTimeBy(1L)
             runCurrent()
             assertEquals(150, pulledCount)
+        }
+    }
+
+    @Test
+    fun `coarse scrubbing across uncached slots preserves scrub target priority when LazyRow requests surrounding and trailing visible slots`() {
+        val standardDispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(standardDispatcher)
+        runTest(standardDispatcher) {
+            val localViewModel = PlayerViewModel()
+            val localExtractor = mockk<FrameExtractor>(relaxed = true)
+            val localScrubExtractor = mockk<ScrubPreviewExtractor>(relaxed = true)
+            coEvery { localScrubExtractor.frameAt(any()) } returns mockk(relaxed = true)
+            localViewModel.setDependenciesForTesting(localExtractor, frameExporter) {
+                localScrubExtractor
+            }
+
+            val uri = mockk<Uri>()
+            val durationMs = 900_000L // 150 slots
+            val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
+            val denominator = (totalCount - 1).coerceAtLeast(1)
+            val timestampToIndex = (0 until totalCount).associateBy { idx ->
+                ((durationMs * idx) / denominator) * 1000L
+            }
+
+            val initialPullDone = CompletableDeferred<Unit>()
+            val allowScrubCheck = CompletableDeferred<Unit>()
+            val pulledIndices = mutableListOf<Int>()
+
+            coEvery {
+                localExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
+            } coAnswers {
+                val chunkSize = arg<Int>(2)
+                val cursor = arg<ThumbnailCursor>(3)
+                val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
+                val pending = ArrayList<Pair<Long, Bitmap>>(chunkSize)
+                while (true) {
+                    val step = cursor.nextTimestampUs(pending.isNotEmpty())
+                    if (step == ThumbnailCursor.END_OF_STREAM) break
+                    if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
+                        if (pending.isNotEmpty()) {
+                            val chunk = pending.toList()
+                            pending.clear()
+                            onChunk(chunk)
+                        }
+                        continue
+                    }
+                    pulledIndices.add(timestampToIndex.getValue(step))
+                    pending.add(step to mockk(relaxed = true))
+                    if (pending.size >= chunkSize) {
+                        val chunk = pending.toList()
+                        pending.clear()
+                        onChunk(chunk)
+                    }
+                    if (pulledIndices.size == 2) {
+                        initialPullDone.complete(Unit)
+                        allowScrubCheck.await()
+                    }
+                }
+                if (pending.isNotEmpty()) {
+                    onChunk(pending.toList())
+                }
+            }
+
+            localViewModel.setVideoUri(uri)
+            localViewModel.updateDuration(durationMs)
+            runCurrent()
+            initialPullDone.await()
+
+            // Begin coarse scrubbing across slot 35 to final scrub target slot 90
+            val scrubTarget = 90
+            val scrubPosMs = (durationMs * scrubTarget) / denominator
+            localViewModel.beginScrubPreview()
+            localViewModel.requestScrubPreview((durationMs * 35) / denominator)
+            // Simulate intermediate LazyRow items mounting around slot 35 while scrubbing
+            for (slot in 29..42) {
+                localViewModel.requestThumbnail(slot)
+            }
+            localViewModel.requestScrubPreview(scrubPosMs)
+            // Simulate centered LazyRow mounting visible slots 83..100 around slot 90 plus a trailing edge slot
+            for (slot in 83..100) {
+                localViewModel.requestThumbnail(slot)
+            }
+            localViewModel.requestThumbnail(112)
+
+            allowScrubCheck.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(0, 1), pulledIndices)
+
+            localViewModel.clearScrubPreview()
+            runCurrent()
+
+            // Extraction MUST resume directly at scrubTarget 90 and include merged contiguous right-side slots 90..100,
+            // rather than being preempted by trailing edge slots 100 or 112!
+            assertEquals(
+                "Scrub target slot 90 must be the very first slot decoded upon resuming",
+                scrubTarget,
+                pulledIndices[2]
+            )
+            assertEquals((90..100).toList(), pulledIndices.subList(2, 13))
+            assertEquals(150, pulledIndices.size)
+            for (slot in 0 until totalCount) {
+                assertNotNull(localViewModel.getThumbnail(slot))
+            }
         }
     }
 
