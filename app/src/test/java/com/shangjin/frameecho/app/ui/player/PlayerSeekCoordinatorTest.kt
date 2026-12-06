@@ -858,15 +858,18 @@ class PlayerSeekCoordinatorTest {
             }
             var playerPos = 0L
             val soughtPositions = mutableListOf<Long>()
+            var previewLive = true
+            lateinit var coordinator: PlayerSeekCoordinator
             val exoPlayerWithLooper = mockk<ExoPlayer>(relaxed = true) {
                 every { isPlaying } returns false
                 every { applicationLooper } returns mainLooper
                 every { currentPosition } answers { playerPos }
                 every { seekTo(any()) } answers {
                     val target = firstArg<Long>()
-                    // Real ExoPlayerImpl masks currentPosition immediately on seekTo!
+                    // Real ExoPlayerImpl masks currentPosition and fires DISCONTINUITY_REASON_SEEK synchronously on seekTo!
                     playerPos = target
                     soughtPositions.add(target)
+                    coordinator.onPositionDiscontinuity(Player.DISCONTINUITY_REASON_SEEK, target)
                 }
                 every { createMessage(any()) } answers {
                     val targetArg = firstArg<PlayerMessage.Target>()
@@ -876,29 +879,57 @@ class PlayerSeekCoordinatorTest {
                     }
                 }
             }
-            var previewLive = true
-            val coordinator = PlayerSeekCoordinator(
+            coordinator = PlayerSeekCoordinator(
                 scope = this,
                 isScrubPreviewLive = { previewLive },
                 onClearScrubPreview = { previewLive = false }
             )
 
             coordinator.onNewVideoSession(exoPlayerWithLooper, 0L)
+            exoPlayerWithLooper.seekTo(0L)
             coordinator.attachInitialSeekRenderBarrier(exoPlayerWithLooper)
             barrierTargets.removeAt(0).handleMessage(0, null)
             coordinator.onRenderedFirstFrame(exoPlayerWithLooper)
             assertEquals(0L, coordinator.settledExactPositionMs)
             soughtPositions.clear()
 
-            // 1) Coarse seek #1 issued to 10_480ms; barrier #1 queued on playback thread
+            // (a) Un-superseded single seek: playbackLooper renders between MSG_SEEK_TO and MSG_SEND_MESSAGE
+            //     so onRenderedFirstFrame arrives BEFORE PlayerMessage barrier -> must settle immediately at 0ms!
             coordinator.enableScrubbingMode(exoPlayerWithLooper, DEFAULT_SCRUBBING_MODE_PARAMETERS, 0L)
+            previewLive = true
+            coordinator.onScrubStateChanged(scrubbing = false, positionMs = 4_200L, isFine = false)
+            val unSupersededOutcome = coordinator.onDragReleaseExactSeek(
+                exoPlayer = exoPlayerWithLooper,
+                targetMs = 4_200L,
+                shouldResumePlayback = false
+            )
+            assertEquals(ExactSeekOutcome.ISSUED, unSupersededOutcome)
+            val fastPathBarrier = barrierTargets.removeAt(0)
+
+            // Frame arrives BEFORE fastPathBarrier.handleMessage(...)!
+            coordinator.onRenderedFirstFrame(exoPlayerWithLooper)
+            assertEquals(
+                "Un-superseded seek must settle in 0ms without blocking on unconfirmed PlayerMessage barrier",
+                4_200L,
+                coordinator.settledExactPositionMs
+            )
+            assertEquals(C.TIME_UNSET, coordinator.inFlightSeekPositionMs)
+            assertFalse("Preview must retire immediately at 0ms", previewLive)
+            assertFalse("ScrubbingMode must exit immediately at 0ms", coordinator.isScrubbingModeActive)
+            assertEquals(0L, testScheduler.currentTime)
+            // Late barrier callback is a harmless no-op
+            fastPathBarrier.handleMessage(0, null)
+            assertEquals(4_200L, coordinator.settledExactPositionMs)
+
+            // (b) Superseded seek: Coarse seek #1 issued to 10_480ms (unrendered), then exact seek #2 to 15_420ms
+            coordinator.enableScrubbingMode(exoPlayerWithLooper, DEFAULT_SCRUBBING_MODE_PARAMETERS, 4_200L)
             previewLive = true
             coordinator.issueCoarseSeek(exoPlayerWithLooper, 10_480L)
             val coarseBarrier = barrierTargets.removeAt(0)
             coarseBarrier.handleMessage(0, null)
 
-            // 2) Before Seek #1's posted onRenderedFirstFrame runs on main thread, user releases at 15_420ms!
-            //    Seek #2 masks currentPosition = 15_420ms and queues barrier #2 behind MSG_SEEK_TO(15_420ms).
+            // Before Seek #1's posted onRenderedFirstFrame runs on main thread, user releases at 15_420ms!
+            // Seek #2 masks currentPosition = 15_420ms and queues barrier #2 behind MSG_SEEK_TO(15_420ms).
             coordinator.onScrubStateChanged(scrubbing = false, positionMs = 15_420L, isFine = false)
             val releaseOutcome = coordinator.onDragReleaseExactSeek(
                 exoPlayer = exoPlayerWithLooper,
@@ -908,7 +939,7 @@ class PlayerSeekCoordinatorTest {
             assertEquals(ExactSeekOutcome.ISSUED, releaseOutcome)
             val exactBarrier = barrierTargets.removeAt(0)
 
-            // 3) Stale onRenderedFirstFrame from Seek #1 arrives BEFORE exactBarrier!
+            // Stale onRenderedFirstFrame from Seek #1 arrives BEFORE exactBarrier -> strictly intercepted!
             coordinator.onRenderedFirstFrame(exoPlayerWithLooper)
             assertTrue("hasRenderedFirstFrame stays true", coordinator.hasRenderedFirstFrame)
             assertEquals("Must NOT mark 15_420ms settled from Seek #1's stale frame", C.TIME_UNSET, coordinator.settledExactPositionMs)
@@ -916,7 +947,7 @@ class PlayerSeekCoordinatorTest {
             assertTrue("Preview overlay must remain visible while 15_420ms is still decoding", previewLive)
             assertTrue("ScrubbingMode must remain active while 15_420ms is still decoding", coordinator.isScrubbingModeActive)
 
-            // 4) Playback thread processes MSG_SEEK_TO(15_420ms), delivers exactBarrier, then renders 15_420ms!
+            // Playback thread processes MSG_SEEK_TO(15_420ms), delivers exactBarrier, then renders 15_420ms!
             exactBarrier.handleMessage(0, null)
             coordinator.onRenderedFirstFrame(exoPlayerWithLooper)
             assertEquals(15_420L, coordinator.settledExactPositionMs)
@@ -1460,9 +1491,23 @@ class PlayerSeekCoordinatorTest {
             "java/util/SequencedSet",
             "java/util/SequencedMap"
         )
+        val jdk21SequencedOwners = setOf(
+            "java/util/List",
+            "java/util/Collection",
+            "java/util/Set",
+            "java/util/SortedSet",
+            "java/util/NavigableSet",
+            "java/util/LinkedHashSet",
+            "java/util/LinkedHashMap"
+        )
         val targetPrefixes = listOf(
             PlayerSeekCoordinator::class.java.name,
-            PlayerSeekCoordinatorTest::class.java.name
+            PlayerSeekCoordinatorTest::class.java.name,
+            "com.shangjin.frameecho.app.ui.player.PlayerScreenKt",
+            PlayerViewModel::class.java.name,
+            "com.shangjin.frameecho.app.ui.player.components.PlaybackControlsKt",
+            "com.shangjin.frameecho.app.ui.player.components.PlaybackControlsTest",
+            "com.shangjin.frameecho.app.ui.player.components.VideoSurfaceKt"
         )
         val classResources = targetPrefixes.flatMap { collectClassAndInnerResources(it) }.distinct()
         assertTrue("Expected compiled coordinator and test classes on classpath", classResources.isNotEmpty())
@@ -1476,7 +1521,7 @@ class PlayerSeekCoordinatorTest {
                 if (owner in forbiddenJdk21Classes) {
                     violations.add("$resourcePath -> $owner.$memberName$descriptor")
                 } else if (
-                    (owner == "java/util/List" || owner == "java/util/Collection") &&
+                    owner in jdk21SequencedOwners &&
                     memberName in forbiddenJdk21SequencedMethods
                 ) {
                     violations.add("$resourcePath -> $owner.$memberName$descriptor")

@@ -577,11 +577,7 @@ internal class PlayerSeekCoordinator(
         if (pendingTargetMs == C.TIME_UNSET) {
             return true
         }
-        // 1. 真实 ExoPlayer 双端 Looper FIFO 屏障：确保播放线程已处理完最新一次 MSG_SEEK_TO 后发出的渲染帧才被确认
-        if (armedBarrierGeneration == inFlightSeekGeneration) {
-            return confirmedBarrierGeneration >= inFlightSeekGeneration
-        }
-        // 2. 若已接入 DISCONTINUITY_REASON_SEEK 确认流，仍有未确认的新 seek 或最新 discontinuity 停留在旧位置时拒绝提前落定
+        // 1. 若已接入 DISCONTINUITY_REASON_SEEK 确认流，仍有未确认的新 seek 或最新 discontinuity 停留在旧位置时拒绝提前落定
         if (observedSeekDiscontinuity) {
             if (pendingSeekDiscontinuityCount > 0) {
                 return false
@@ -593,11 +589,17 @@ internal class PlayerSeekCoordinator(
                 return false
             }
         }
-        // 3. 若最新 seek 之前没有未渲染的旧 seek 被覆盖，则本次渲染必属于当前在途 seek
+        // 2. 快速通道：若最新 seek 之前不存在尚未渲染就被覆盖的旧 seek，管道中不可能有旧 seek 迟到帧；
+        //    直接确认当前渲染有效，避免 ScrubbingMode 动态调度下 playbackLooper 在 MSG_SEEK_TO 与
+        //    MSG_SEND_MESSAGE 之间当场完成渲染时被尚未往返的 PlayerMessage 屏障误拒而退化等待 1500ms 超时
         if (supersededUnrenderedSeekCount <= 0) {
             return true
         }
-        // 4. 存在被覆盖的旧 seek 时，结合 playbackState 与当前播放器位置核验
+        // 3. 存在被覆盖的未渲染旧 seek 时，通过真实 ExoPlayer 双端 Looper FIFO 屏障严格拦截旧 seek 迟到帧
+        if (armedBarrierGeneration == inFlightSeekGeneration) {
+            return confirmedBarrierGeneration >= inFlightSeekGeneration
+        }
+        // 4. 无 Looper 屏障环境（如无头单测）下，存在被覆盖的旧 seek 时结合 playbackState 与当前播放器位置核验
         if (exoPlayer.playbackState == Player.STATE_BUFFERING) {
             return false
         }
