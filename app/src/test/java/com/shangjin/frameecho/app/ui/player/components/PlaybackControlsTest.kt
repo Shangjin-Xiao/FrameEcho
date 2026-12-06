@@ -874,9 +874,14 @@ class PlaybackControlsTest {
             "PlayerScreen root must not unbox playbackPositionState.value via Long.longValue",
             screenMethod.contains("Long.longValue")
         )
+        assertFalse(
+            "PlayerScreen root must not read PlayerSeekCoordinator.showBufferingIndicator directly",
+            screenMethod.contains("getShowBufferingIndicator")
+        )
 
         // Audit every inner composable scope in PlayerScreenKt (TopBar, BottomBar, Scaffold Column,
-        // ThumbnailTimeline outer Surface, etc.): none may unbox playbackPositionState.value directly.
+        // ThumbnailTimeline outer Surface, etc.): none may unbox playbackPositionState.value directly
+        // or read showBufferingIndicator inside a composable scope.
         val innerScreenClasses = listInnerClassNames(playerScreenClass)
         assertTrue("Expected inner classes for PlayerScreenKt", innerScreenClasses.isNotEmpty())
         val innerScreenDisassemblies = splitByClass(javapClasses(innerScreenClasses))
@@ -888,9 +893,303 @@ class PlaybackControlsTest {
                         "$classHeader composable scope must not read playbackPositionState.value directly",
                         section.contains("Long.longValue")
                     )
+                    assertFalse(
+                        "$classHeader composable scope must not read showBufferingIndicator directly",
+                        section.contains("getShowBufferingIndicator")
+                    )
                 }
             }
         }
+
+        // Verify VideoSurface delegates showBufferingIndicator reads exclusively to BufferingIndicatorOverlay
+        val videoSurfaceClass = "com.shangjin.frameecho.app.ui.player.components.VideoSurfaceKt"
+        val videoSurfaceDisassembly = javapClasses(listOf(videoSurfaceClass))
+        val videoSurfaceMethod = extractMethodSection(
+            videoSurfaceDisassembly,
+            "public static final void VideoSurface("
+        )
+        assertFalse(
+            "VideoSurface root body must not invoke showBufferingIndicator or scrubPreview Function0",
+            videoSurfaceMethod.contains("Function0.invoke")
+        )
+        assertTrue(
+            "VideoSurface must delegate buffering UI to BufferingIndicatorOverlay leaf",
+            videoSurfaceMethod.contains("BufferingIndicatorOverlay")
+        )
+        val bufferingOverlayMethod = extractMethodSection(
+            videoSurfaceDisassembly,
+            "public static final void BufferingIndicatorOverlay-"
+        )
+        assertTrue(
+            "BufferingIndicatorOverlay leaf must evaluate showBufferingIndicator Function0",
+            bufferingOverlayMethod.contains("Function0.invoke")
+        )
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun testRunScrubSeekPipeline_throttlesGopPrewarmWhilePreviewLiveAndRefinesOnSettle() {
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        runTest(dispatcher) {
+            val targets = kotlinx.coroutines.flow.MutableSharedFlow<Long>(extraBufferCapacity = 32)
+            val coarseSeeks = mutableListOf<Pair<Long, Long>>()
+            val exactSeeks = mutableListOf<Pair<Long, Long>>()
+
+            val pipelineJob = launch {
+                runScrubSeekPipeline(
+                    targetPositions = targets,
+                    isFineScrubbing = false,
+                    initialAnchorPositionMs = 0L,
+                    isScrubPreviewLive = { true },
+                    onCoarseSeek = { coarseSeeks.add(testScheduler.currentTime to it) },
+                    onExactSeek = { exactSeeks.add(testScheduler.currentTime to it) },
+                    elapsedRealtimeMs = { testScheduler.currentTime }
+                )
+            }
+            testScheduler.runCurrent()
+
+            // Continuous fast drag: 20 pointer updates every 10ms across 0 -> 20_000ms (200ms total)
+            for (step in 1..20) {
+                targets.emit(step * 1_000L)
+                testScheduler.runCurrent()
+                if (step < 20) {
+                    testScheduler.advanceTimeBy(10L)
+                }
+            }
+
+            // Instead of 20 main-player seeks, only throttled GOP pre-warms (>= 120ms apart) fired:
+            // t=0ms -> 1000ms, t=120ms -> 13000ms
+            assertEquals(listOf(0L to 1_000L, 120L to 13_000L), coarseSeeks)
+            assertTrue("Exact seek must wait for finger settle", exactSeeks.isEmpty())
+
+            // Finger stops at t=190ms (target = 20_000ms):
+            // After 30ms deceleration delay (t=220ms), main player snaps GOP keyframe to 20_000ms
+            testScheduler.advanceTimeBy(PREVIEW_GOP_DECEL_PREWARM_DELAY_MS)
+            testScheduler.runCurrent()
+            assertEquals(
+                listOf(0L to 1_000L, 120L to 13_000L, 220L to 20_000L),
+                coarseSeeks
+            )
+            assertTrue(exactSeeks.isEmpty())
+
+            // After remaining 60ms (total 90ms settle at t=280ms), exact frame refine fires once
+            testScheduler.advanceTimeBy(SETTLE_REFINE_DELAY_MS - PREVIEW_GOP_DECEL_PREWARM_DELAY_MS)
+            testScheduler.runCurrent()
+            assertEquals(listOf(280L to 20_000L), exactSeeks)
+
+            // Intra-GOP micro-adjustment (< 500ms delta while preview is live): zero coarse seeks,
+            // refines straight to exact frame after 90ms
+            targets.emit(20_300L)
+            testScheduler.advanceTimeBy(SETTLE_REFINE_DELAY_MS)
+            testScheduler.runCurrent()
+            assertEquals("Intra-GOP move must not trigger extra coarse seeks", 3, coarseSeeks.size)
+            assertEquals(listOf(280L to 20_000L, 370L to 20_300L), exactSeeks)
+
+            pipelineJob.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun testRunScrubSeekPipeline_withoutPreviewAndInFineScrubMode() {
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        runTest(dispatcher) {
+            // 1) Without live preview: responsive 40ms-delta coarse seeks + 90ms exact settle
+            val coarseTargets = kotlinx.coroutines.flow.MutableSharedFlow<Long>(extraBufferCapacity = 16)
+            val coarseSeeks = mutableListOf<Long>()
+            val exactSeeks = mutableListOf<Long>()
+            val coarseJob = launch {
+                runScrubSeekPipeline(
+                    targetPositions = coarseTargets,
+                    isFineScrubbing = false,
+                    initialAnchorPositionMs = 1_000L,
+                    isScrubPreviewLive = { false },
+                    onCoarseSeek = { coarseSeeks.add(it) },
+                    onExactSeek = { exactSeeks.add(it) },
+                    elapsedRealtimeMs = { testScheduler.currentTime }
+                )
+            }
+            testScheduler.runCurrent()
+
+            coarseTargets.emit(1_020L) // < 40ms from 1_000L -> skipped coarse seek
+            testScheduler.runCurrent()
+            assertTrue(coarseSeeks.isEmpty())
+
+            coarseTargets.emit(1_100L) // >= 40ms -> immediate coarse seek
+            testScheduler.runCurrent()
+            assertEquals(listOf(1_100L), coarseSeeks)
+            assertTrue(exactSeeks.isEmpty())
+
+            testScheduler.advanceTimeBy(SETTLE_REFINE_DELAY_MS)
+            testScheduler.runCurrent()
+            assertEquals(listOf(1_100L), exactSeeks)
+            coarseJob.cancel()
+
+            // 2) Fine-scrub mode: every frame target issues immediate exact seek with zero delay
+            val fineTargets = kotlinx.coroutines.flow.MutableSharedFlow<Long>(extraBufferCapacity = 16)
+            val fineCoarseSeeks = mutableListOf<Long>()
+            val fineExactSeeks = mutableListOf<Long>()
+            val fineJob = launch {
+                runScrubSeekPipeline(
+                    targetPositions = fineTargets,
+                    isFineScrubbing = true,
+                    initialAnchorPositionMs = 5_000L,
+                    isScrubPreviewLive = { false },
+                    onCoarseSeek = { fineCoarseSeeks.add(it) },
+                    onExactSeek = { fineExactSeeks.add(it) },
+                    elapsedRealtimeMs = { testScheduler.currentTime }
+                )
+            }
+            testScheduler.runCurrent()
+
+            fineTargets.emit(5_033L)
+            fineTargets.emit(5_066L)
+            testScheduler.runCurrent()
+            assertTrue(fineCoarseSeeks.isEmpty())
+            assertEquals(listOf(5_033L, 5_066L), fineExactSeeks)
+            fineJob.cancel()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun testDetectScrubSliderPointerGestures_abortsActiveDragDeterministicallyOnCancellation() = runTest {
+        val fakeScope = FakePointerInputScope()
+        val warmUpFlag = AtomicBoolean(false)
+        var isDragging = false
+        var isFine = false
+        var cancelActiveDragCount = 0
+
+        val gestureJob = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            fakeScope.detectScrubSliderPointerGestures(
+                pressWarmUpNotified = warmUpFlag,
+                fineScrubThresholdPx = 24f,
+                isExporting = { false },
+                isSliderDragging = { isDragging },
+                isFineScrubbing = { isFine },
+                onSliderPressStarted = {},
+                onEnterFineScrub = { isFine = true },
+                onExitFineScrub = { isFine = false },
+                onResetFineScrubOnGestureEnd = { isFine = false },
+                onCancelActiveDrag = {
+                    cancelActiveDragCount++
+                    isDragging = false
+                    isFine = false
+                }
+            )
+        }
+
+        // Pointer down + confirmed slider drag, then gesture cancelled mid-drag:
+        // awaitEachGesture aborts the active drag, resets gate, and remains ready for the next gesture.
+        fakeScope.sendChange(uptimeMillis = 10L, x = 100f, y = 24f, pressed = true, prevPressed = false)
+        isDragging = true
+        fakeScope.sendChange(uptimeMillis = 20L, x = 160f, y = 24f, pressed = true, prevPressed = true)
+        fakeScope.cancelCurrentGesture(CancellationException("System gesture preemption"))
+
+        assertEquals(1, cancelActiveDragCount)
+        assertFalse(isDragging)
+        assertFalse(warmUpFlag.get())
+        assertTrue("awaitEachGesture must stay alive for subsequent gestures", gestureJob.isActive)
+        gestureJob.cancel()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun testAbortActiveSliderDragCleanup_resumesPlaybackOnGestureCancelOnlyAndNeverOnDispose() = runTest {
+        val events = mutableListOf<String>()
+        val exoPlayer = io.mockk.mockk<androidx.media3.exoplayer.ExoPlayer>(relaxed = true) {
+            io.mockk.every { play() } answers { events.add("play") }
+            io.mockk.every { setSeekParameters(any()) } answers { events.add("setSeekParameters") }
+            io.mockk.every { setScrubbingModeEnabled(any()) } answers {
+                events.add("setScrubbingModeEnabled(${firstArg<Boolean>()})")
+            }
+        }
+
+        // 1) System gesture cancellation mid-drag while video was playing before drag -> restores & calls play()
+        val fakeScope = FakePointerInputScope()
+        val warmUpFlag = AtomicBoolean(false)
+        var isDragging = false
+        var isFine = false
+
+        val gestureJob = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            fakeScope.detectScrubSliderPointerGestures(
+                pressWarmUpNotified = warmUpFlag,
+                fineScrubThresholdPx = 24f,
+                isExporting = { false },
+                isSliderDragging = { isDragging },
+                isFineScrubbing = { isFine },
+                onSliderPressStarted = {},
+                onEnterFineScrub = { isFine = true },
+                onExitFineScrub = { isFine = false },
+                onResetFineScrubOnGestureEnd = { isFine = false },
+                onCancelActiveDrag = {
+                    val wasDragging = isDragging
+                    isDragging = false
+                    isFine = false
+                    abortActiveSliderDragCleanup(
+                        exoPlayer = exoPlayer,
+                        wasDragging = wasDragging,
+                        wasPlayingBeforeSliderDrag = true,
+                        resumePlaybackIfWasPlaying = true,
+                        isExporting = false,
+                        currentPositionProvider = { 6_400L },
+                        onScrubStateChanged = { scrubbing, pos, _ ->
+                            events.add("scrubState($scrubbing,$pos)")
+                        },
+                        onDragEnded = { events.add("dragEnded") },
+                        onScrubModeAborted = { events.add("scrubAborted") }
+                    )
+                }
+            )
+        }
+
+        fakeScope.sendChange(uptimeMillis = 10L, x = 80f, y = 24f, pressed = true, prevPressed = false)
+        isDragging = true
+        fakeScope.sendChange(uptimeMillis = 20L, x = 150f, y = 24f, pressed = true, prevPressed = true)
+        fakeScope.cancelCurrentGesture(CancellationException("System back gesture"))
+
+        assertEquals(
+            "Gesture cancellation must restore scrubbing state BEFORE resuming exoPlayer.play()",
+            listOf("scrubState(false,6400)", "dragEnded", "scrubAborted", "play"),
+            events
+        )
+        gestureJob.cancel()
+
+        // 2) Gesture cancellation while an export is running -> must NOT resume playback
+        events.clear()
+        abortActiveSliderDragCleanup(
+            exoPlayer = exoPlayer,
+            wasDragging = true,
+            wasPlayingBeforeSliderDrag = true,
+            resumePlaybackIfWasPlaying = true,
+            isExporting = true,
+            currentPositionProvider = { 6_400L },
+            onScrubStateChanged = { _, _, _ -> },
+            onDragEnded = {},
+            onScrubModeAborted = { events.add("scrubAborted") }
+        )
+        assertEquals(listOf("scrubAborted"), events)
+
+        // 3) DisposableEffect.onDispose (component teardown / video session switch) -> NEVER calls play()
+        events.clear()
+        abortActiveSliderDragCleanup(
+            exoPlayer = exoPlayer,
+            wasDragging = true,
+            wasPlayingBeforeSliderDrag = true,
+            resumePlaybackIfWasPlaying = false,
+            isExporting = false,
+            currentPositionProvider = { 6_400L },
+            onScrubStateChanged = { scrubbing, pos, _ ->
+                events.add("scrubState($scrubbing,$pos)")
+            },
+            onDragEnded = { events.add("dragEnded") },
+            onScrubModeAborted = { events.add("scrubAborted") }
+        )
+        assertEquals(
+            "DisposableEffect.onDispose must clean up scrubbing state without calling play()",
+            listOf("scrubState(false,6400)", "dragEnded", "scrubAborted"),
+            events
+        )
     }
 
     private fun uiStateThumbnailCount(durationMs: Long): Int =

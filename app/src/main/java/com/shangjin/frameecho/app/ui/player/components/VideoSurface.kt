@@ -102,11 +102,56 @@ private fun ScrubPreviewOverlay(
 }
 
 /**
+ * 缓冲加载指示器叶节点：仅在此叶作用域内按需读取 [showBufferingIndicator]，
+ * 避免状态翻转时重绘整个 [VideoSurface] 或 `PlayerView` 手势容器。
+ */
+@Composable
+internal fun BufferingIndicatorOverlay(
+    showBufferingIndicator: () -> Boolean,
+    isExporting: Boolean,
+    isSliderDragging: Boolean,
+    scrimColor: Color,
+    inverseSurfaceColor: Color
+) {
+    if (isExporting || isSliderDragging || !showBufferingIndicator()) return
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(scrimColor)
+            .pointerInput(Unit) { detectTapGestures { } },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val bufferingLabel = stringResource(R.string.video_loading)
+            CircularProgressIndicator(
+                modifier = Modifier
+                    .size(40.dp)
+                    .semantics { contentDescription = bufferingLabel },
+                color = MaterialTheme.colorScheme.primary,
+                strokeWidth = 3.dp
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = inverseSurfaceColor
+            ) {
+                Text(
+                    text = stringResource(R.string.video_loading),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
  * Video surface with gesture handling (tap-to-play/pause, pinch-to-zoom, pan).
  *
  * Also renders overlays for:
  * - Export progress
- * - Video loading (sustained buffering)
+ * - Video loading (initial buffering before first frame)
  * - Tap play/pause feedback
  * - Capture flash effect
  * - Zoom level indicator + reset button
@@ -115,7 +160,7 @@ private fun ScrubPreviewOverlay(
 fun VideoSurface(
     exoPlayer: ExoPlayer,
     isExporting: Boolean,
-    showBufferingIndicator: Boolean,
+    showBufferingIndicator: () -> Boolean = { false },
     isSliderDragging: Boolean,
     showCaptureFlash: Boolean,
     onTogglePlayPause: () -> Unit,
@@ -305,39 +350,14 @@ fun VideoSurface(
             }
         }
 
-        // Video loading indicator (only for sustained buffering, not brief seeks)
-        if (showBufferingIndicator && !isExporting && !isSliderDragging) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(scrimColor18)
-                    .pointerInput(Unit) { detectTapGestures { } },
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    val bufferingLabel = stringResource(R.string.video_loading)
-                    CircularProgressIndicator(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .semantics { contentDescription = bufferingLabel },
-                        color = MaterialTheme.colorScheme.primary,
-                        strokeWidth = 3.dp
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = inverseSurfaceColor70
-                    ) {
-                        Text(
-                            text = stringResource(R.string.video_loading),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.inverseOnSurface,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-            }
-        }
+        // Video loading indicator (isolated in leaf composable, gated to initial load only)
+        BufferingIndicatorOverlay(
+            showBufferingIndicator = showBufferingIndicator,
+            isExporting = isExporting,
+            isSliderDragging = isSliderDragging,
+            scrimColor = scrimColor18,
+            inverseSurfaceColor = inverseSurfaceColor70
+        )
 
         // Tap-to-play/pause visual feedback overlay
         AnimatedVisibility(
