@@ -159,9 +159,9 @@ Extract precise frames from any video with HDR awareness, motion photo export, a
 
 <table>
   <tr>
-    <td align="center"><img src="assets/screenshot_empty.jpg" width="240" alt="No Video Selected" /></td>
-    <td align="center"><img src="assets/screenshot_player.jpg" width="240" alt="Video Player Screen" /></td>
-    <td align="center"><img src="assets/screenshot_export.jpg" width="240" alt="Export Settings" /></td>
+    <td align="center"><img src="assets/screenshot_empty_en.jpg" width="240" alt="No Video Selected" /></td>
+    <td align="center"><img src="assets/screenshot_player_en.jpg" width="240" alt="Video Player Screen" /></td>
+    <td align="center"><img src="assets/screenshot_export_en.jpg" width="240" alt="Export Settings" /></td>
   </tr>
   <tr>
     <td align="center"><strong>Start clean</strong><br/>Open a video and jump straight into frame-accurate capture.</td>
