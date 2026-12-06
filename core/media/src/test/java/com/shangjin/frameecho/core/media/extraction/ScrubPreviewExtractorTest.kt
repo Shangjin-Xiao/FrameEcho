@@ -408,6 +408,111 @@ class ScrubPreviewExtractorTest {
     }
 
     @Test
+    fun `cancelInFlight preempts both active warmUp and active frameAt without closing warm session`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val uri = mockk<Uri>()
+            val warmGate = CompletableDeferred<Bitmap?>()
+            val slowFrameGate = CompletableDeferred<Bitmap?>()
+            val fastBitmap = mockk<Bitmap>(relaxed = true)
+            val createdSessions = mutableListOf<FakePreviewSession>()
+            var warmCancelled = false
+            var slowFrameCancelled = false
+
+            val extractor = ScrubPreviewExtractor(
+                sessionFactory = PreviewSessionFactory { targetUri, shortSidePx, selector ->
+                    FakePreviewSession(targetUri, shortSidePx, selector) { posMs ->
+                        when (posMs) {
+                            0L -> try {
+                                warmGate.await()
+                            } catch (e: CancellationException) {
+                                warmCancelled = true
+                                throw e
+                            }
+                            9_000L -> try {
+                                slowFrameGate.await()
+                            } catch (e: CancellationException) {
+                                slowFrameCancelled = true
+                                throw e
+                            }
+                            else -> fastBitmap
+                        }
+                    }.also { createdSessions.add(it) }
+                }
+            )
+
+            extractor.prepare(uri)
+
+            // 1) Preempt in-flight warmUp
+            val warmJob = launch { extractor.warmUp() }
+            runCurrent()
+            assertTrue(warmJob.isActive)
+            extractor.cancelInFlight()
+            runCurrent()
+            assertTrue(warmCancelled)
+            assertTrue(warmJob.isCompleted)
+            assertFalse(warmJob.isCancelled)
+            assertFalse(extractor.isSessionUnavailable)
+            assertEquals(0, createdSessions.single().closeCount)
+
+            // 2) Preempt in-flight frameAt on drag release
+            var preemptedResult: Bitmap? = fastBitmap
+            val frameJob = launch {
+                preemptedResult = extractor.frameAt(9_000L)
+            }
+            runCurrent()
+            assertTrue(frameJob.isActive)
+
+            extractor.cancelInFlight()
+            runCurrent()
+            assertTrue(slowFrameCancelled)
+            assertTrue(frameJob.isCompleted)
+            assertFalse(frameJob.isCancelled)
+            assertNull(preemptedResult)
+            assertFalse(extractor.isSessionUnavailable)
+            assertEquals(1, createdSessions.size)
+            assertEquals(0, createdSessions.single().closeCount)
+
+            // 3) Subsequent drag reuses the exact same warm hardware session immediately
+            assertSame(fastBitmap, extractor.frameAt(12_500L))
+            assertEquals(1, createdSessions.size)
+            assertEquals(listOf(0L, 9_000L, 12_500L), createdSessions.single().requestedPositions)
+        }
+    }
+
+    @Test
+    fun `outer coroutine cancellation during frameAt rethrows CancellationException without software fallback`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            val uri = mockk<Uri>()
+            val gate = CompletableDeferred<Bitmap?>()
+            val createdSelectors = mutableListOf<MediaCodecSelector>()
+
+            val extractor = ScrubPreviewExtractor(
+                sessionFactory = PreviewSessionFactory { targetUri, shortSidePx, selector ->
+                    createdSelectors.add(selector)
+                    FakePreviewSession(targetUri, shortSidePx, selector) {
+                        gate.await()
+                    }
+                }
+            )
+
+            extractor.prepare(uri)
+            val callerJob = launch {
+                extractor.frameAt(4_000L)
+            }
+            runCurrent()
+            assertTrue(callerJob.isActive)
+
+            callerJob.cancel()
+            runCurrent()
+            assertTrue(callerJob.isCancelled)
+            assertEquals(listOf(MediaCodecSelector.DEFAULT), createdSelectors)
+            assertFalse(extractor.isSessionUnavailable)
+        }
+    }
+
+    @Test
     fun `createMedia3PreviewExtractor passes exact MediaCodecSelector argument and CLOSEST_SYNC to Builder`() {
         mockkStatic(MediaItem::class, Presentation::class, Log::class)
         mockkConstructor(Media3FrameExtractor.Builder::class)

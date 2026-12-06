@@ -51,6 +51,9 @@ internal fun interface PreviewSessionFactory {
 private class WarmUpSupersededException :
     CancellationException("Scrub preview warm-up superseded by target request")
 
+private class PreviewExtractionPreemptedException :
+    CancellationException("Scrub preview frame extraction preempted")
+
 /**
  * Frame source for the seek-bar preview overlay.
  *
@@ -101,6 +104,7 @@ class ScrubPreviewExtractor internal constructor(
     private var activeCodecSelector: MediaCodecSelector = MediaCodecSelector.DEFAULT
     private var isWarmedUp: Boolean = false
     private var activeWarmUpJob: Job? = null
+    private var activeExtractionJob: Job? = null
 
     /**
      * Whether this extractor currently has no active decoding session (for example before
@@ -192,6 +196,20 @@ class ScrubPreviewExtractor internal constructor(
         activeWarmUpJob = null
     }
 
+    private fun cancelActiveExtraction() {
+        activeExtractionJob?.cancel(PreviewExtractionPreemptedException())
+        activeExtractionJob = null
+    }
+
+    /**
+     * Cancel any in-flight [warmUp] or [frameAt] decode immediately while preserving the
+     * prepared decoder session so subsequent drags can reuse it without cold initialization.
+     */
+    fun cancelInFlight() {
+        cancelWarmUp()
+        cancelActiveExtraction()
+    }
+
     /**
      * Extract the preview frame nearest [positionMs].
      *
@@ -199,17 +217,37 @@ class ScrubPreviewExtractor internal constructor(
      * requests — one extraction in flight at a time, newest target wins — instead of
      * queueing work the decoder can't keep up with.
      *
-     * @return the frame, or null if this extractor has no session or extraction failed.
+     * @return the frame, or null if this extractor has no session, was preempted, or failed.
      */
     suspend fun frameAt(positionMs: Long): Bitmap? {
         cancelWarmUp()
+        cancelActiveExtraction()
         if (session == null) return null
-        return extractWithFallback(positionMs)
+        var extracted: Bitmap? = null
+        try {
+            coroutineScope {
+                val job = launch(start = CoroutineStart.UNDISPATCHED) {
+                    extracted = extractWithFallback(positionMs)
+                }
+                activeExtractionJob = job
+                try {
+                    job.join()
+                } finally {
+                    if (activeExtractionJob === job) {
+                        activeExtractionJob = null
+                    }
+                }
+            }
+        } catch (_: PreviewExtractionPreemptedException) {
+            currentCoroutineContext().ensureActive()
+            return null
+        }
+        return extracted
     }
 
     /** Close the decoding session, freeing its decoder and GL context. */
     fun release() {
-        cancelWarmUp()
+        cancelInFlight()
         val openSession = session
         session = null
         preparedUri = null

@@ -24,6 +24,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
@@ -59,6 +60,7 @@ import com.shangjin.frameecho.app.ui.components.TooltipWrapper
 import com.shangjin.frameecho.core.common.FileUtils
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -74,10 +76,31 @@ private const val FINE_SCRUB_FRAMES_PER_DRAG = 20
 private const val FINE_SCRUB_FALLBACK_SPAN_MS = 500L
 
 /** Coarse seeks closer together than this are skipped — they land on the same keyframe anyway. */
-private const val COARSE_SEEK_MIN_DELTA_MS = 40L
+internal const val COARSE_SEEK_MIN_DELTA_MS = 40L
+
+/** Minimum delta before pre-positioning the main player's GOP keyframe while preview is live. */
+internal const val PREVIEW_GOP_PREWARM_MIN_DELTA_MS = 500L
+
+/** Minimum interval between GOP keyframe pre-warm seeks during continuous fast dragging. */
+internal const val PREVIEW_GOP_PREWARM_INTERVAL_MS = 120L
+
+/** Brief deceleration pause after which the main player snaps to the current GOP keyframe. */
+internal const val PREVIEW_GOP_DECEL_PREWARM_DELAY_MS = 30L
 
 /** How long the finger has to hold still before the preview is refined to the exact frame. */
-private const val SETTLE_REFINE_DELAY_MS = 90L
+internal const val SETTLE_REFINE_DELAY_MS = 90L
+
+/** Shared scrubbing mode configuration reused across drags without per-gesture allocation. */
+internal val DEFAULT_SCRUBBING_MODE_PARAMETERS: ScrubbingModeParameters by lazy(LazyThreadSafetyMode.NONE) {
+    ScrubbingModeParameters.Builder()
+        .setDisabledTrackTypes(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_METADATA))
+        .setShouldIncreaseCodecOperatingRate(true)
+        .setShouldEnableDynamicScheduling(true)
+        .setAllowSkippingMediaCodecFlush(true)
+        .setAllowSkippingKeyFrameReset(true)
+        .setUseDecodeOnlyFlag(true)
+        .build()
+}
 
 /**
  * Playback controls: seek slider with fine scrubbing, play/pause, skip forward/back,
@@ -116,14 +139,26 @@ fun PlaybackControls(
     onScrubStateChanged: (isScrubbing: Boolean, previewPositionMs: Long, isFine: Boolean) -> Unit,
     /**
      * Whether a preview frame is currently covering the video surface. While it is, coarse
-     * drag movements don't seek the player at all — the preview is what the user sees, and
-     * seeking underneath it would just make the decoder fight the extractor for no gain.
+     * drag movements pre-position the main player only at throttled GOP intervals so the
+     * hardware decoder stays warm near the target without competing per pointer event.
      */
     isScrubPreviewLive: () -> Boolean = { false },
     /** Called when a frame-exact seek is issued, so the caller can retire the preview. */
     onExactSeekIssued: () -> Unit = {},
     /** Called on initial slider pointer-down before touch-slop confirmation to warm up preview decoding. */
     onSliderPressStarted: () -> Unit = {},
+    /** Monotonic video session identifier used to reset active drag state across video switches. */
+    videoSessionId: Long = 0L,
+    /** Provides the main player's latest anchor position when a drag starts. */
+    scrubAnchorPositionMs: () -> Long = currentPositionMs,
+    /** Optional coordinator hook enabling scrubbing mode and recording initial anchor state. */
+    onEnableScrubbingMode: ((ScrubbingModeParameters, Long) -> Unit)? = null,
+    /** Optional coordinator hook issuing a keyframe (`CLOSEST_SYNC`) seek. */
+    onCoarseSeekTo: ((Long) -> Unit)? = null,
+    /** Optional coordinator hook issuing/deduplicating an exact seek (`fromDragRelease` marks finger-up). */
+    onExactSeekTo: ((positionMs: Long, fromDragRelease: Boolean, shouldResumePlayback: Boolean) -> Unit)? = null,
+    /** Optional coordinator hook restoring player state when a drag is aborted mid-gesture or disposed. */
+    onScrubModeAborted: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val hapticFeedback = LocalHapticFeedback.current
@@ -190,6 +225,11 @@ fun PlaybackControls(
     val currentIsScrubPreviewLive by rememberUpdatedState(isScrubPreviewLive)
     val currentOnExactSeekIssued by rememberUpdatedState(onExactSeekIssued)
     val currentOnSliderPressStarted by rememberUpdatedState(onSliderPressStarted)
+    val currentScrubAnchorProvider by rememberUpdatedState(scrubAnchorPositionMs)
+    val currentOnEnableScrubbingMode by rememberUpdatedState(onEnableScrubbingMode)
+    val currentOnCoarseSeekTo by rememberUpdatedState(onCoarseSeekTo)
+    val currentOnExactSeekTo by rememberUpdatedState(onExactSeekTo)
+    val currentOnScrubModeAborted by rememberUpdatedState(onScrubModeAborted)
 
     // Lazily formatted millisecond preview string shared by ScrubIndicatorPositionText and
     // CurrentPositionText during scrubbing; never evaluated during passive playback.
@@ -205,45 +245,73 @@ fun PlaybackControls(
         }
     }
 
-    // Seek pipeline. Issuing an exact seek per pointer event is what makes a drag feel
-    // laggy: each one decodes from the preceding keyframe up to the target, so the picture
-    // falls further behind the thumb the longer you drag. Three tiers instead:
-    //
-    //  - coarse drag with a live preview → don't seek the player at all; the extractor's
-    //    preview is what's on screen (how YouTube, Play Movies and NewPipe do it)
-    //  - coarse drag without a preview (extraction unsupported or not warmed up yet) →
-    //    CLOSEST_SYNC, one keyframe decode, near-instant
-    //  - finger settles, or fine scrub → EXACT, the frame the user is actually choosing
-    //
-    // collectLatest cancels the pending refine the moment the target moves again, so a
-    // moving finger never pays for an exact seek.
-    LaunchedEffect(isSliderDragging, isFineScrubbing) {
+    val abortActiveSliderDragIfNeeded = remember(exoPlayer) {
+        {
+            if (isSliderDragging || isFineScrubbing) {
+                val wasDragging = isSliderDragging
+                wasPlayingBeforeSliderDrag = false
+                isSliderDragging = false
+                isFineScrubbing = false
+                pressWarmUpNotified.set(false)
+                fineScrubOffsetMs.longValue = 0L
+                sliderTargetPositionMs.longValue = NO_SCRUB_TARGET_MS
+                if (wasDragging) {
+                    val fallbackPosition = currentPositionProvider()
+                    currentOnScrubStateChanged(false, fallbackPosition, false)
+                    currentOnDragEnded()
+                }
+                val abortHandler = currentOnScrubModeAborted
+                if (abortHandler != null) {
+                    abortHandler()
+                } else {
+                    exoPlayer.setSeekParameters(SeekParameters.EXACT)
+                    exoPlayer.setScrubbingModeEnabled(false)
+                }
+            }
+        }
+    }
+
+    DisposableEffect(exoPlayer, videoSessionId) {
+        onDispose {
+            abortActiveSliderDragIfNeeded()
+        }
+    }
+
+    // Seek pipeline:
+    //  - coarse drag with a live preview → throttled CLOSEST_SYNC GOP pre-positioning so the
+    //    main decoder stays warm in the finger's GOP without fighting the preview extractor
+    //  - coarse drag without a preview → responsive CLOSEST_SYNC keyframe seeks
+    //  - finger settles (90ms) or fine scrub → EXACT frame seek (deduplicated on release)
+    LaunchedEffect(isSliderDragging, isFineScrubbing, videoSessionId) {
         if (!isSliderDragging) return@LaunchedEffect
-        var lastCoarseSeekMs = Long.MIN_VALUE
-        snapshotFlow { sliderTargetPositionMs.longValue }
+        val targetFlow = snapshotFlow { sliderTargetPositionMs.longValue }
             .filter { it != NO_SCRUB_TARGET_MS }
             .distinctUntilChanged()
-            .collectLatest { target ->
-                if (isFineScrubbing) {
-                    // Fine scrub is the precision tool: deltas are frame-sized, so the
-                    // decoder is already next to the target and exact costs almost nothing.
-                    exoPlayer.setSeekParameters(SeekParameters.EXACT)
-                    exoPlayer.seekTo(target)
-                    currentOnExactSeekIssued()
-                    return@collectLatest
-                }
-                if (!currentIsScrubPreviewLive() &&
-                    abs(target - lastCoarseSeekMs) >= COARSE_SEEK_MIN_DELTA_MS
-                ) {
-                    lastCoarseSeekMs = target
+        runScrubSeekPipeline(
+            targetPositions = targetFlow,
+            isFineScrubbing = isFineScrubbing,
+            initialAnchorPositionMs = currentScrubAnchorProvider(),
+            isScrubPreviewLive = { currentIsScrubPreviewLive() },
+            onCoarseSeek = { target ->
+                val coarseHandler = currentOnCoarseSeekTo
+                if (coarseHandler != null) {
+                    coarseHandler(target)
+                } else {
                     exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                     exoPlayer.seekTo(target)
                 }
-                delay(SETTLE_REFINE_DELAY_MS)
-                exoPlayer.setSeekParameters(SeekParameters.EXACT)
-                exoPlayer.seekTo(target)
-                currentOnExactSeekIssued()
+            },
+            onExactSeek = { target ->
+                val exactHandler = currentOnExactSeekTo
+                if (exactHandler != null) {
+                    exactHandler(target, false, false)
+                } else {
+                    exoPlayer.setSeekParameters(SeekParameters.EXACT)
+                    exoPlayer.seekTo(target)
+                    currentOnExactSeekIssued()
+                }
             }
+        )
     }
 
     val onSliderValueChange = remember(exoPlayer, hapticFeedback) {
@@ -257,24 +325,14 @@ fun PlaybackControls(
                 if (wasPlayingBeforeSliderDrag) {
                     exoPlayer.pause()
                 }
-                // Scrubbing mode: Media3 1.8+ optimization. Every flag is spelled
-                // out rather than relying on the library defaults, so a future
-                // Media3 release can't quietly turn one of them off. Fractional
-                // seek tolerance is deliberately left unset — setting it would
-                // override the SeekParameters the seek pipeline above chooses.
-                val scrubbingParams = ScrubbingModeParameters.Builder()
-                    .setDisabledTrackTypes(
-                        setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_METADATA)
-                    )
-                    .setShouldIncreaseCodecOperatingRate(true)
-                    .setShouldEnableDynamicScheduling(true)
-                    .setAllowSkippingMediaCodecFlush(true)
-                    .setAllowSkippingKeyFrameReset(true)
-                    .setUseDecodeOnlyFlag(true)
-                    .build()
-                exoPlayer.setScrubbingModeParameters(scrubbingParams)
-                exoPlayer.setScrubbingModeEnabled(true)
                 val startPositionMs = currentPositionProvider()
+                val enableScrubHandler = currentOnEnableScrubbingMode
+                if (enableScrubHandler != null) {
+                    enableScrubHandler(DEFAULT_SCRUBBING_MODE_PARAMETERS, startPositionMs)
+                } else {
+                    exoPlayer.setScrubbingModeParameters(DEFAULT_SCRUBBING_MODE_PARAMETERS)
+                    exoPlayer.setScrubbingModeEnabled(true)
+                }
                 sliderDragStartFraction = clampedFraction
                 sliderDragStartPositionMs = startPositionMs
                 fineScrubOffsetMs.longValue = 0L
@@ -313,29 +371,41 @@ fun PlaybackControls(
 
     val onSliderValueChangeFinished = remember(exoPlayer) {
         {
-            val targetMs = sliderTargetPositionMs.longValue
-            val finalPosition = if (targetMs != NO_SCRUB_TARGET_MS) {
-                targetMs
-            } else {
-                currentPositionProvider()
+            if (isSliderDragging) {
+                val targetMs = sliderTargetPositionMs.longValue
+                val finalPosition = if (targetMs != NO_SCRUB_TARGET_MS) {
+                    targetMs
+                } else {
+                    currentPositionProvider()
+                }
+                val shouldResumePlayback = wasPlayingBeforeSliderDrag && !currentIsExporting
+                wasPlayingBeforeSliderDrag = false
+                isSliderDragging = false
+                isFineScrubbing = false
+                pressWarmUpNotified.set(false)
+                fineScrubOffsetMs.longValue = 0L
+                sliderTargetPositionMs.longValue = NO_SCRUB_TARGET_MS
+
+                currentOnUpdatePosition(finalPosition)
+                currentOnScrubStateChanged(false, finalPosition, false)
+                // Preempt preview decoding immediately before issuing the main player's settle seek.
+                currentOnDragEnded()
+
+                // Issue/deduplicate the exact seek BEFORE disabling scrubbing mode so intra-GOP
+                // settles skip MediaCodec.flush() and keyframe reset.
+                val exactHandler = currentOnExactSeekTo
+                if (exactHandler != null) {
+                    exactHandler(finalPosition, true, shouldResumePlayback)
+                } else {
+                    exoPlayer.setSeekParameters(SeekParameters.EXACT)
+                    exoPlayer.seekTo(finalPosition)
+                    currentOnExactSeekIssued()
+                    exoPlayer.setScrubbingModeEnabled(false)
+                }
+                if (shouldResumePlayback) {
+                    exoPlayer.play()
+                }
             }
-            // Restore exact seeking and disable scrubbing mode
-            exoPlayer.setSeekParameters(SeekParameters.EXACT)
-            exoPlayer.setScrubbingModeEnabled(false)
-            currentOnUpdatePosition(finalPosition)
-            exoPlayer.seekTo(finalPosition)
-            currentOnExactSeekIssued()
-            isSliderDragging = false
-            isFineScrubbing = false
-            pressWarmUpNotified.set(false)
-            fineScrubOffsetMs.longValue = 0L
-            sliderTargetPositionMs.longValue = NO_SCRUB_TARGET_MS
-            currentOnScrubStateChanged(false, finalPosition, false)
-            currentOnDragEnded()
-            if (wasPlayingBeforeSliderDrag && !currentIsExporting) {
-                exoPlayer.play()
-            }
-            wasPlayingBeforeSliderDrag = false
         }
     }
 
@@ -381,6 +451,7 @@ fun PlaybackControls(
                                 lastFrameBoundaryMs = if (activeFrameDurationMs > 0L) {
                                     (anchorMs / activeFrameDurationMs) * activeFrameDurationMs
                                 } else anchorMs
+                                currentOnScrubStateChanged(true, anchorMs, true)
                             },
                             onExitFineScrub = {
                                 isFineScrubbing = false
@@ -396,9 +467,13 @@ fun PlaybackControls(
                                 localSliderFraction.floatValue = if (activeDurationMs > 0L) {
                                     currentTarget.toFloat() / activeDurationMs.toFloat()
                                 } else 0f
+                                currentOnScrubStateChanged(true, currentTarget, false)
                             },
                             onResetFineScrubOnGestureEnd = {
                                 isFineScrubbing = false
+                            },
+                            onCancelActiveDrag = {
+                                abortActiveSliderDragIfNeeded()
                             }
                         )
                     }
@@ -454,9 +529,14 @@ fun PlaybackControls(
                             IconButton(
                                 onClick = {
                                     if (exoPlayer.isPlaying) exoPlayer.pause()
-                                    exoPlayer.setSeekParameters(SeekParameters.EXACT)
                                     val newPos = maxOf(0L, exoPlayer.currentPosition - frameDurationMs)
-                                    exoPlayer.seekTo(newPos)
+                                    val exactHandler = currentOnExactSeekTo
+                                    if (exactHandler != null) {
+                                        exactHandler(newPos, false, false)
+                                    } else {
+                                        exoPlayer.setSeekParameters(SeekParameters.EXACT)
+                                        exoPlayer.seekTo(newPos)
+                                    }
                                     onUpdatePosition(newPos)
                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 },
@@ -535,9 +615,14 @@ fun PlaybackControls(
                             IconButton(
                                 onClick = {
                                     if (exoPlayer.isPlaying) exoPlayer.pause()
-                                    exoPlayer.setSeekParameters(SeekParameters.EXACT)
                                     val newPos = minOf(durationMs, exoPlayer.currentPosition + frameDurationMs)
-                                    exoPlayer.seekTo(newPos)
+                                    val exactHandler = currentOnExactSeekTo
+                                    if (exactHandler != null) {
+                                        exactHandler(newPos, false, false)
+                                    } else {
+                                        exoPlayer.setSeekParameters(SeekParameters.EXACT)
+                                        exoPlayer.seekTo(newPos)
+                                    }
                                     onUpdatePosition(newPos)
                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 },
@@ -803,10 +888,79 @@ internal fun calculateScrubPosition(
 }
 
 /**
+ * Two-tier scrub seek pipeline driving [ExoPlayer] off the pointer-event thread:
+ * - Fine-scrub mode seeks with `SeekParameters.EXACT` immediately on each frame boundary.
+ * - Coarse-scrub without a live preview overlay seeks keyframes (`CLOSEST_SYNC`) whenever
+ *   movement exceeds [COARSE_SEEK_MIN_DELTA_MS], then refines to `EXACT` after [SETTLE_REFINE_DELAY_MS].
+ * - Coarse-scrub with a live preview overlay pre-positions the main player's GOP keyframe
+ *   via throttled `CLOSEST_SYNC` seeks (every [PREVIEW_GOP_PREWARM_INTERVAL_MS] or after a
+ *   brief [PREVIEW_GOP_DECEL_PREWARM_DELAY_MS] deceleration pause when movement exceeds
+ *   [PREVIEW_GOP_PREWARM_MIN_DELTA_MS]), then refines to `EXACT` at [SETTLE_REFINE_DELAY_MS] total pause.
+ */
+internal suspend fun runScrubSeekPipeline(
+    targetPositions: Flow<Long>,
+    isFineScrubbing: Boolean,
+    initialAnchorPositionMs: Long,
+    isScrubPreviewLive: () -> Boolean,
+    elapsedRealtimeMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    onCoarseSeek: (Long) -> Unit,
+    onExactSeek: (Long) -> Unit
+) {
+    var lastCoarseSeekMs = initialAnchorPositionMs
+    var lastPrewarmTimeMs = Long.MIN_VALUE
+    targetPositions.collectLatest { target ->
+        if (isFineScrubbing) {
+            lastCoarseSeekMs = target
+            onExactSeek(target)
+            return@collectLatest
+        }
+        if (!isScrubPreviewLive()) {
+            if (hasMovedAtLeast(target, lastCoarseSeekMs, COARSE_SEEK_MIN_DELTA_MS)) {
+                lastCoarseSeekMs = target
+                lastPrewarmTimeMs = elapsedRealtimeMs()
+                onCoarseSeek(target)
+            }
+            delay(SETTLE_REFINE_DELAY_MS)
+            lastCoarseSeekMs = target
+            onExactSeek(target)
+            return@collectLatest
+        }
+
+        val nowMs = elapsedRealtimeMs()
+        val intervalElapsed = lastPrewarmTimeMs == Long.MIN_VALUE ||
+            (nowMs - lastPrewarmTimeMs) >= PREVIEW_GOP_PREWARM_INTERVAL_MS
+        if (intervalElapsed &&
+            hasMovedAtLeast(target, lastCoarseSeekMs, PREVIEW_GOP_PREWARM_MIN_DELTA_MS)
+        ) {
+            lastCoarseSeekMs = target
+            lastPrewarmTimeMs = nowMs
+            onCoarseSeek(target)
+        }
+
+        delay(PREVIEW_GOP_DECEL_PREWARM_DELAY_MS)
+        if (hasMovedAtLeast(target, lastCoarseSeekMs, PREVIEW_GOP_PREWARM_MIN_DELTA_MS)) {
+            lastCoarseSeekMs = target
+            lastPrewarmTimeMs = elapsedRealtimeMs()
+            onCoarseSeek(target)
+        }
+
+        delay(SETTLE_REFINE_DELAY_MS - PREVIEW_GOP_DECEL_PREWARM_DELAY_MS)
+        lastCoarseSeekMs = target
+        onExactSeek(target)
+    }
+}
+
+internal fun hasMovedAtLeast(targetMs: Long, anchorMs: Long, minDeltaMs: Long): Boolean {
+    if (anchorMs < 0L) return true
+    val delta = if (targetMs >= anchorMs) targetMs - anchorMs else anchorMs - targetMs
+    return delta >= minDeltaMs
+}
+
+/**
  * Pointer-input gesture loop for the seek slider container: triggers pre-slop decoder warm-up on
  * initial pointer-down (separate from confirmed [PlaybackControls] `onDragStarted`), tracks
  * vertical swipe transitions into/out of fine-scrub mode, and unconditionally resets the per-gesture
- * warm-up gate when the touch gesture finishes or is cancelled.
+ * warm-up gate (and aborts any cancelled active drag) when the touch gesture finishes or is cancelled.
  */
 internal suspend fun PointerInputScope.detectScrubSliderPointerGestures(
     pressWarmUpNotified: AtomicBoolean,
@@ -817,7 +971,8 @@ internal suspend fun PointerInputScope.detectScrubSliderPointerGestures(
     onSliderPressStarted: () -> Unit,
     onEnterFineScrub: () -> Unit,
     onExitFineScrub: () -> Unit,
-    onResetFineScrubOnGestureEnd: () -> Unit
+    onResetFineScrubOnGestureEnd: () -> Unit,
+    onCancelActiveDrag: () -> Unit = {}
 ) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
@@ -844,6 +999,11 @@ internal suspend fun PointerInputScope.detectScrubSliderPointerGestures(
                     break
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (isSliderDragging() || isFineScrubbing()) {
+                onCancelActiveDrag()
+            }
+            throw e
         } finally {
             pressWarmUpNotified.set(false)
             if (!isSliderDragging() && isFineScrubbing()) {

@@ -729,6 +729,26 @@ class PlayerViewModel : ViewModel() {
         }
     }
 
+    /**
+     * 松手落帧阶段抢占预览解码：立即丢弃队列中尚未解码的目标并取消在途预热/帧提取，
+     * 将硬件编解码器与磁盘 I/O 带宽完全让给主播放器，同时保留当前已上屏的最后一帧预览位图，
+     * 直至主播放器精确帧渲染完成后由 [clearScrubPreview] 无缝撤除。
+     */
+    fun preemptScrubPreview() {
+        scrubPreviewGeneration++
+        scrubWarmUpJob?.cancel()
+        scrubWarmUpJob = null
+        while (scrubRequests?.tryReceive()?.isSuccess == true) {
+            // 清空待处理的排队预览请求
+        }
+        scrubPreviewExtractor?.cancelInFlight()
+        if (_scrubPreview.value == null &&
+            (scrubPreviewJob?.isActive == true || scrubPreviewExtractor != null)
+        ) {
+            scheduleScrubPreviewIdleRelease()
+        }
+    }
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private fun startScrubPreviewWorker(initialPositionMs: Long? = null) {
         if (scrubPreviewJob?.isActive == true) {
