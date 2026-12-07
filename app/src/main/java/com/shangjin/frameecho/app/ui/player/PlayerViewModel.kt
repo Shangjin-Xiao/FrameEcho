@@ -10,6 +10,7 @@ import androidx.media3.common.PlaybackException
 import com.shangjin.frameecho.app.intent.InboundVideoError
 import com.shangjin.frameecho.core.media.extraction.FrameExtractor
 import com.shangjin.frameecho.core.media.extraction.ScrubPreviewExtractor
+import com.shangjin.frameecho.core.media.extraction.ThumbnailCursor
 import com.shangjin.frameecho.core.media.export.FrameExporter
 import com.shangjin.frameecho.core.media.utils.LogUtils
 import com.shangjin.frameecho.core.model.CapturedFrame
@@ -28,12 +29,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
+import java.util.Collections
+import java.util.IdentityHashMap
 import kotlin.math.roundToInt
 
 /**
@@ -132,6 +135,7 @@ class PlayerViewModel : ViewModel() {
     private val _thumbnailCache = mutableStateMapOf<Int, Bitmap>()
     private val thumbnailSessionMutex = Mutex()
     private var batchThumbnailJob: Job? = null
+    private var activeThumbnailCursor: DynamicThumbnailCursor? = null
     private var activeThumbnailUri: Uri? = null
     private var activeThumbnailDurationMs: Long = 0L
     private var activeThumbnailCount: Int = 0
@@ -146,6 +150,8 @@ class PlayerViewModel : ViewModel() {
     private var scrubPreviewJob: Job? = null
     private var scrubWarmUpJob: Job? = null
     private var scrubPreviewIdleJob: Job? = null
+    private val _isCoarseScrubActive = MutableStateFlow(false)
+    private var coarseScrubLeaseJob: Job? = null
     /** Conflated: while one frame is being extracted, only the newest target survives. */
     private var scrubRequests: Channel<Long>? = null
     /**
@@ -211,6 +217,13 @@ class PlayerViewModel : ViewModel() {
          * its hardware codec and GL context back to the system.
          */
         const val HDR_CAPTURE_IDLE_RELEASE_MS = 10_000L
+
+        /**
+         * Short lease keeping coarse-scrub preview prioritized over background thumbnail pulls
+         * while pointer drag events arrive. Automatically expires if the finger pauses or lifts
+         * in place without triggering `onRenderedFirstFrame`, preventing permanent stalls.
+         */
+        const val COARSE_SCRUB_LEASE_MS = 250L
     }
 
     fun initialize(context: Context) {
@@ -442,6 +455,7 @@ class PlayerViewModel : ViewModel() {
         } else {
             batchThumbnailJob?.cancel()
             batchThumbnailJob = null
+            activeThumbnailCursor = null
         }
         _uiState.update {
             it.copy(
@@ -511,13 +525,15 @@ class PlayerViewModel : ViewModel() {
     }
 
     /**
-     * Load all missing thumbnails spanning the full video duration.
-     * Thumbnails are evenly distributed across the entire video, so they
-     * load once and remain stable throughout playback.
+     * Load all missing thumbnails spanning the full video duration inside a single decoding
+     * session per `(videoUri, durationMs, thumbnailCount)` lifecycle.
      *
-     * Missing slots are ordered outward from the current viewport/playback anchor
-     * and streamed in small chunks inside a single `MediaMetadataRetriever` session,
-     * so visible slots appear first while preserving single-session decoder reuse.
+     * Viewport changes on the same timeline update [DynamicThumbnailCursor] in place without
+     * cancelling the running extraction job:
+     * 1. Active viewport slots are decoded first in ascending index order (contiguously merging
+     *    adjacent uncached slots mounted on wide viewports).
+     * 2. Offscreen slots are decoded monotonically forward to the end of the timeline and then
+     *    monotonically backward to slot `0`, preserving keyframe locality.
      */
     private fun loadThumbnailsForFullVideo(anchorIndex: Int? = null) {
         val state = _uiState.value
@@ -528,95 +544,145 @@ class PlayerViewModel : ViewModel() {
         if (thumbnailCount <= 0) return
         val extractor = frameExtractor ?: return
 
+        val preferredAnchor = if (_isCoarseScrubActive.value && anchorIndex != null) {
+            activeThumbnailAnchorIndex
+        } else {
+            anchorIndex
+        }
         val resolvedAnchor = resolveAnchorIndex(
             thumbnailCount = thumbnailCount,
             durationMs = durationMs,
             currentPositionMs = _playbackPositionMs.value,
-            preferredIndex = anchorIndex
+            preferredIndex = preferredAnchor
         )
 
         val previousJob = batchThumbnailJob
+        val existingCursor = activeThumbnailCursor
         if (previousJob?.isActive == true) {
             val sameTimeline = uri == activeThumbnailUri &&
                 durationMs == activeThumbnailDurationMs &&
                 thumbnailCount == activeThumbnailCount
-            val withinActiveViewportChunk =
-                abs(resolvedAnchor - activeThumbnailAnchorIndex) < FrameExtractor.DEFAULT_THUMBNAIL_CHUNK_SIZE
-            if (sameTimeline && withinActiveViewportChunk) {
+            if (sameTimeline && existingCursor != null) {
+                if (anchorIndex != null) {
+                    if (!_isCoarseScrubActive.value) {
+                        activeThumbnailAnchorIndex = resolvedAnchor
+                    }
+                    existingCursor.onSlotRequested(
+                        anchorIndex.coerceIn(0, thumbnailCount - 1)
+                    )
+                } else {
+                    activeThumbnailAnchorIndex = resolvedAnchor
+                    existingCursor.onScrubOrPlaybackAnchorUpdated(resolvedAnchor)
+                }
                 return
             }
             previousJob.cancel()
         }
 
+        val cursor = DynamicThumbnailCursor(
+            thumbnailCount = thumbnailCount,
+            durationMs = durationMs,
+            initialAnchorIndex = resolvedAnchor,
+            chunkSize = FrameExtractor.DEFAULT_THUMBNAIL_CHUNK_SIZE,
+            isCoarseScrubActive = _isCoarseScrubActive,
+            isAlreadyCached = { idx -> _thumbnailCache.containsKey(idx) }
+        )
+        if (cursor.isExhausted()) return
+
         activeThumbnailUri = uri
         activeThumbnailDurationMs = durationMs
         activeThumbnailCount = thumbnailCount
         activeThumbnailAnchorIndex = resolvedAnchor
+        activeThumbnailCursor = cursor
 
-        batchThumbnailJob = viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val callerContext = currentCoroutineContext()
-            // Wait for any canceled stream (including an in-flight native decode and
-            // retriever.release() on Dispatchers.IO) before opening a replacement decoder session.
-            previousJob?.join()
-            thumbnailSessionMutex.withLock {
-                ensureActive()
-                val denominator = (thumbnailCount - 1).coerceAtLeast(1)
+            try {
+                // Wait for any canceled stream from a prior video/duration to release its decoder.
+                previousJob?.join()
+                thumbnailSessionMutex.withLock {
+                    ensureActive()
+                    cursor.syncCachedSlots { idx -> _thumbnailCache.containsKey(idx) }
+                    if (cursor.isExhausted()) return@withLock
 
-                val missingIndices = (0 until thumbnailCount).filter {
-                    !_thumbnailCache.containsKey(it)
-                }
-                if (missingIndices.isEmpty()) return@withLock
+                    val slotTimestampsUs = cursor.slotTimestampsUs
+                    val publishedBitmaps: MutableSet<Bitmap> =
+                        Collections.newSetFromMap(IdentityHashMap<Bitmap, Boolean>())
 
-                val orderedIndices = missingIndices.sortedBy { index ->
-                    abs(index - resolvedAnchor)
-                }
-
-                val timestampToIndices = LinkedHashMap<Long, MutableList<Int>>(orderedIndices.size)
-                for (index in orderedIndices) {
-                    val positionMs = (durationMs * index) / denominator
-                    val timestampUs = positionMs * 1000L
-                    timestampToIndices.getOrPut(timestampUs) { mutableListOf() }.add(index)
-                }
-
-                try {
-                    extractor.extractThumbnails(
-                        videoUri = uri,
-                        timestampsUs = timestampToIndices.keys.toList(),
-                        targetWidth = THUMBNAIL_WIDTH_PX,
-                        chunkSize = FrameExtractor.DEFAULT_THUMBNAIL_CHUNK_SIZE
-                    ) { chunk ->
-                        var published = false
-                        try {
-                            withContext(callerContext) {
-                                ensureActive()
-                                val batchMap = HashMap<Int, Bitmap>(chunk.size)
-                                for ((timestampUs, bitmap) in chunk) {
-                                    val indices = timestampToIndices[timestampUs]
-                                    if (indices != null) {
-                                        for (idx in indices) {
-                                            batchMap[idx] = bitmap
+                    try {
+                        extractor.extractThumbnails(
+                            videoUri = uri,
+                            targetWidth = THUMBNAIL_WIDTH_PX,
+                            chunkSize = FrameExtractor.DEFAULT_THUMBNAIL_CHUNK_SIZE,
+                            cursor = cursor
+                        ) { chunk ->
+                            var published = false
+                            try {
+                                withContext(callerContext) {
+                                    ensureActive()
+                                    val batchMap = HashMap<Int, Bitmap>(chunk.size)
+                                    for ((timestampUs, bitmap) in chunk) {
+                                        putMatchingSlotsForTimestamp(
+                                            slotTimestampsUs = slotTimestampsUs,
+                                            timestampUs = timestampUs,
+                                            bitmap = bitmap,
+                                            outBatch = batchMap
+                                        )
+                                    }
+                                    if (batchMap.isNotEmpty()) {
+                                        _thumbnailCache.putAll(batchMap)
+                                    }
+                                    for ((_, bitmap) in chunk) {
+                                        publishedBitmaps.add(bitmap)
+                                    }
+                                    published = true
+                                }
+                            } finally {
+                                if (!published) {
+                                    for ((_, bitmap) in chunk) {
+                                        if (publishedBitmaps.add(bitmap)) {
+                                            extractor.releaseBitmap(bitmap)
                                         }
                                     }
                                 }
-                                if (batchMap.isNotEmpty()) {
-                                    _thumbnailCache.putAll(batchMap)
-                                }
-                                published = true
-                            }
-                        } finally {
-                            if (!published) {
-                                chunk.forEach { (_, bitmap) -> extractor.releaseBitmap(bitmap) }
                             }
                         }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    appContext?.let { ctx ->
-                        LogUtils.w(ctx, "PlayerViewModel", "Failed to load thumbnails", e)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        appContext?.let { ctx ->
+                            LogUtils.w(ctx, "PlayerViewModel", "Failed to load thumbnails", e)
+                        }
                     }
                 }
+            } finally {
+                if (activeThumbnailCursor === cursor) {
+                    activeThumbnailCursor = null
+                }
             }
+        }
+        batchThumbnailJob = job
+        job.start()
+    }
+
+    private fun putMatchingSlotsForTimestamp(
+        slotTimestampsUs: LongArray,
+        timestampUs: Long,
+        bitmap: Bitmap,
+        outBatch: MutableMap<Int, Bitmap>
+    ) {
+        val found = slotTimestampsUs.binarySearch(timestampUs)
+        if (found < 0) return
+        outBatch[found] = bitmap
+        var left = found - 1
+        while (left >= 0 && slotTimestampsUs[left] == timestampUs) {
+            outBatch[left] = bitmap
+            left -= 1
+        }
+        var right = found + 1
+        while (right < slotTimestampsUs.size && slotTimestampsUs[right] == timestampUs) {
+            outBatch[right] = bitmap
+            right += 1
         }
     }
 
@@ -646,6 +712,7 @@ class PlayerViewModel : ViewModel() {
     private fun clearThumbnailCache(recycleBitmaps: Boolean = false) {
         batchThumbnailJob?.cancel()
         batchThumbnailJob = null
+        activeThumbnailCursor = null
         activeThumbnailUri = null
         activeThumbnailDurationMs = 0L
         activeThumbnailCount = 0
@@ -686,6 +753,7 @@ class PlayerViewModel : ViewModel() {
     fun beginScrubPreview() {
         scrubPreviewIdleJob?.cancel()
         scrubPreviewIdleJob = null
+        renewCoarseScrubLease()
         // Drop whatever the last drag left behind. A leftover frame would both show the
         // wrong moment and, because the UI treats a live preview as "no need to seek the
         // player", keep the surface frozen until the first fresh frame arrives.
@@ -705,7 +773,40 @@ class PlayerViewModel : ViewModel() {
     fun requestScrubPreview(positionMs: Long) {
         scrubPreviewIdleJob?.cancel()
         scrubPreviewIdleJob = null
+        renewCoarseScrubLease()
+        val state = _uiState.value
+        if (state.durationMs > 0L && state.thumbnailCount > 0) {
+            val targetAnchor = resolveAnchorIndex(
+                thumbnailCount = state.thumbnailCount,
+                durationMs = state.durationMs,
+                currentPositionMs = positionMs,
+                preferredIndex = null
+            )
+            activeThumbnailAnchorIndex = targetAnchor
+            activeThumbnailCursor?.onScrubOrPlaybackAnchorUpdated(targetAnchor)
+        }
         startScrubPreviewWorker(initialPositionMs = positionMs)
+    }
+
+    /**
+     * Immediately ends the coarse-scrub priority lease (for example when the slider exits
+     * coarse scrubbing or transitions to fine scrubbing), allowing an active thumbnail
+     * extraction session to resume from the current viewport without waiting for lease expiry.
+     */
+    fun endCoarseScrub() {
+        coarseScrubLeaseJob?.cancel()
+        coarseScrubLeaseJob = null
+        _isCoarseScrubActive.value = false
+    }
+
+    private fun renewCoarseScrubLease() {
+        if (_uiState.value.videoUri == null) return
+        _isCoarseScrubActive.value = true
+        coarseScrubLeaseJob?.cancel()
+        coarseScrubLeaseJob = viewModelScope.launch {
+            delay(COARSE_SCRUB_LEASE_MS)
+            _isCoarseScrubActive.value = false
+        }
     }
 
     /**
@@ -714,6 +815,7 @@ class PlayerViewModel : ViewModel() {
      * user drags again.
      */
     fun clearScrubPreview() {
+        endCoarseScrub()
         scrubPreviewGeneration++
         _scrubPreview.value = null
         if (scrubPreviewJob?.isActive == true || scrubPreviewExtractor != null) {
@@ -868,6 +970,7 @@ class PlayerViewModel : ViewModel() {
      * short side on the GPU, and at most a couple are reachable at a time.
      */
     private fun releaseScrubPreview() {
+        endCoarseScrub()
         scrubPreviewIdleJob?.cancel()
         scrubPreviewIdleJob = null
         scrubWarmUpJob?.cancel()
@@ -1169,5 +1272,212 @@ class PlayerViewModel : ViewModel() {
             exportDirectory = state.exportConfig.exportDirectory.name,
             customExportTreeUri = state.customExportTreeUri?.toString()
         )
+    }
+}
+
+/**
+ * Thread-safe pull cursor steering a single [FrameExtractor] thumbnail stream dynamically.
+ *
+ * All lock-protected operations run strictly over primitive arrays (`LongArray`, `BooleanArray`)
+ * with zero suspending calls, blocking I/O, or wrapper allocations inside `synchronized(lock)`.
+ */
+private class DynamicThumbnailCursor(
+    val thumbnailCount: Int,
+    durationMs: Long,
+    initialAnchorIndex: Int,
+    private val chunkSize: Int,
+    private val isCoarseScrubActive: StateFlow<Boolean>,
+    isAlreadyCached: (Int) -> Boolean
+) : ThumbnailCursor {
+    companion object {
+        private const val RETRY_AFTER_COARSE_SCRUB: Long = Long.MIN_VALUE + 2L
+        // Covers wide landscape tablets (32 * 62.dp = 1984.dp) while bounding continuous scroll.
+        private const val MAX_MERGED_VIEWPORT_SLOTS: Int = 32
+    }
+
+    private val lock = Any()
+    val slotTimestampsUs = LongArray(thumbnailCount)
+    private val claimed = BooleanArray(thumbnailCount)
+    private var remainingUnclaimedCount: Int = 0
+    private var windowStart: Int = 0
+    private var windowEnd: Int = 0
+    private var contiguousExpansionAllowed: Boolean = true
+    private var viewportAnchorJumped: Boolean = false
+
+    init {
+        val denominator = (thumbnailCount - 1).coerceAtLeast(1)
+        var unclaimed = 0
+        for (i in 0 until thumbnailCount) {
+            slotTimestampsUs[i] = ((durationMs * i) / denominator) * 1000L
+            val cached = isAlreadyCached(i)
+            claimed[i] = cached
+            if (!cached) {
+                unclaimed += 1
+            }
+        }
+        remainingUnclaimedCount = unclaimed
+        setBaseWindowLocked(initialAnchorIndex)
+    }
+
+    fun isExhausted(): Boolean = synchronized(lock) {
+        remainingUnclaimedCount == 0
+    }
+
+    fun syncCachedSlots(isCached: (Int) -> Boolean) {
+        synchronized(lock) {
+            for (i in 0 until thumbnailCount) {
+                if (!claimed[i] && isCached(i)) {
+                    claimed[i] = true
+                    remainingUnclaimedCount -= 1
+                }
+            }
+        }
+    }
+
+    fun onSlotRequested(index: Int) {
+        if (index !in 0 until thumbnailCount) return
+        val coarseActive = isCoarseScrubActive.value
+        synchronized(lock) {
+            if (remainingUnclaimedCount == 0) return
+            if (index in windowStart..windowEnd) {
+                return
+            }
+            if (contiguousExpansionAllowed &&
+                index > windowEnd &&
+                (index - windowStart + 1) <= MAX_MERGED_VIEWPORT_SLOTS &&
+                areAllClaimedLocked(windowEnd + 1, index - 1)
+            ) {
+                windowEnd = index
+                return
+            }
+            if (coarseActive) {
+                // Keep the scrub target anchor as the active window start instead of letting
+                // passive LazyRow edge/scroll slot requests preempt the scrub target.
+                return
+            }
+            if (claimed[index]) return
+            setBaseWindowLocked(index)
+            contiguousExpansionAllowed = true
+            viewportAnchorJumped = true
+        }
+    }
+
+    fun onScrubOrPlaybackAnchorUpdated(anchorIndex: Int) {
+        if (anchorIndex !in 0 until thumbnailCount) return
+        val coarseActive = isCoarseScrubActive.value
+        synchronized(lock) {
+            if (remainingUnclaimedCount == 0) return
+            val desiredStart = clampedWindowStartLocked(anchorIndex)
+            if (coarseActive) {
+                if (desiredStart == windowStart) return
+            } else if (anchorIndex in windowStart..windowEnd) {
+                return
+            }
+            setBaseWindowLocked(anchorIndex)
+            contiguousExpansionAllowed = true
+            viewportAnchorJumped = true
+        }
+    }
+
+    override suspend fun nextTimestampUs(hasPendingChunk: Boolean): Long {
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val step = synchronized(lock) {
+                if (remainingUnclaimedCount == 0) {
+                    return@synchronized ThumbnailCursor.END_OF_STREAM
+                }
+                if (isCoarseScrubActive.value) {
+                    if (hasPendingChunk) {
+                        return@synchronized ThumbnailCursor.FLUSH_PARTIAL_CHUNK
+                    }
+                    RETRY_AFTER_COARSE_SCRUB
+                } else {
+                    pollNextLocked(hasPendingChunk)
+                }
+            }
+            if (step == RETRY_AFTER_COARSE_SCRUB) {
+                isCoarseScrubActive.first { !it }
+                continue
+            }
+            return step
+        }
+    }
+
+    private fun clampedWindowStartLocked(anchorIndex: Int): Int {
+        val span = minOf(chunkSize, thumbnailCount)
+        return anchorIndex.coerceIn(0, (thumbnailCount - span).coerceAtLeast(0))
+    }
+
+    private fun setBaseWindowLocked(anchorIndex: Int) {
+        val span = minOf(chunkSize, thumbnailCount)
+        val clampedStart = clampedWindowStartLocked(anchorIndex)
+        windowStart = clampedStart
+        windowEnd = (clampedStart + span - 1).coerceAtMost(thumbnailCount - 1)
+    }
+
+    private fun areAllClaimedLocked(fromInclusive: Int, toInclusive: Int): Boolean {
+        for (i in fromInclusive..toInclusive) {
+            if (!claimed[i]) return false
+        }
+        return true
+    }
+
+    private fun pollNextLocked(hasPendingChunk: Boolean): Long {
+        if (remainingUnclaimedCount == 0) {
+            return ThumbnailCursor.END_OF_STREAM
+        }
+        val nextIndex = peekNextUnclaimedIndexLocked()
+        if (nextIndex < 0) {
+            remainingUnclaimedCount = 0
+            return ThumbnailCursor.END_OF_STREAM
+        }
+        if (viewportAnchorJumped) {
+            viewportAnchorJumped = false
+            if (hasPendingChunk) {
+                return ThumbnailCursor.FLUSH_PARTIAL_CHUNK
+            }
+        }
+        val timestampUs = slotTimestampsUs[nextIndex]
+        claimTimestampGroupLocked(nextIndex, timestampUs)
+        return timestampUs
+    }
+
+    private fun peekNextUnclaimedIndexLocked(): Int {
+        // Priority 1: Active viewport window in ascending slot order
+        for (i in windowStart..windowEnd) {
+            if (!claimed[i]) return i
+        }
+        // Priority 2a: Monotonic forward scan from active window right edge to timeline end
+        for (i in (windowEnd + 1) until thumbnailCount) {
+            if (!claimed[i]) return i
+        }
+        // Priority 2b: Monotonic backward scan from active window left edge to timeline start
+        for (i in (windowStart - 1) downTo 0) {
+            if (!claimed[i]) return i
+        }
+        return -1
+    }
+
+    private fun claimTimestampGroupLocked(centerIndex: Int, timestampUs: Long) {
+        if (!claimed[centerIndex]) {
+            claimed[centerIndex] = true
+            remainingUnclaimedCount -= 1
+        }
+        var left = centerIndex - 1
+        while (left >= 0 && slotTimestampsUs[left] == timestampUs) {
+            if (!claimed[left]) {
+                claimed[left] = true
+                remainingUnclaimedCount -= 1
+            }
+            left -= 1
+        }
+        var right = centerIndex + 1
+        while (right < thumbnailCount && slotTimestampsUs[right] == timestampUs) {
+            if (!claimed[right]) {
+                claimed[right] = true
+                remainingUnclaimedCount -= 1
+            }
+            right += 1
+        }
     }
 }
