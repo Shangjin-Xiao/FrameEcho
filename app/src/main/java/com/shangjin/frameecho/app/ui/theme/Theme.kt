@@ -1,17 +1,21 @@
 package com.shangjin.frameecho.app.ui.theme
 
 import android.app.Activity
+import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -76,6 +80,8 @@ private val DarkColorScheme = darkColorScheme(
     outline = Color(0xFF8E9099),
     outlineVariant = Color(0xFF44474E),
 )
+
+private val AppShapes = Shapes()
 
 // M3 Typography scale
 private val AppTypography = Typography(
@@ -165,26 +171,53 @@ private val AppTypography = Typography(
     ),
 )
 
+internal fun resolveFrameEchoColorScheme(
+    context: Context,
+    darkTheme: Boolean,
+    dynamicColor: Boolean = true
+): ColorScheme {
+    return when {
+        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
+        darkTheme -> DarkColorScheme
+        else -> LightColorScheme
+    }
+}
+
+internal fun syncWindowSystemBars(
+    activity: Activity,
+    view: android.view.View,
+    darkTheme: Boolean,
+    surfaceArgb: Int
+) {
+    val window = activity.window
+    // On API 35+ statusBarColor is ignored; use transparent + edge-to-edge instead
+    @Suppress("DEPRECATION")
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM &&
+        window.statusBarColor != surfaceArgb
+    ) {
+        window.statusBarColor = surfaceArgb
+    }
+    WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
+}
+
 @Composable
 fun FrameEchoTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context)
-            else dynamicLightColorScheme(context)
-        }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
+    val context = LocalContext.current
+    val colorScheme = remember(context, darkTheme, dynamicColor) {
+        resolveFrameEchoColorScheme(context = context, darkTheme = darkTheme, dynamicColor = dynamicColor)
     }
 
-    // Synchronise status bar appearance with M3 surface color
+    // Synchronise status bar appearance with M3 surface color when bar inputs change
     val view = LocalView.current
     if (!view.isInEditMode) {
-        SideEffect {
+        val surfaceArgb = colorScheme.surface.toArgb()
+        LaunchedEffect(view, darkTheme, surfaceArgb) {
             val activity = view.context.let { ctx ->
                 when (ctx) {
                     is Activity -> ctx
@@ -193,19 +226,19 @@ fun FrameEchoTheme(
                 }
             }
             if (activity != null) {
-                val window = activity.window
-                // On API 35+ statusBarColor is ignored; use transparent + edge-to-edge instead
-                @Suppress("DEPRECATION")
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                    window.statusBarColor = colorScheme.surface.toArgb()
-                }
-                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
+                syncWindowSystemBars(
+                    activity = activity,
+                    view = view,
+                    darkTheme = darkTheme,
+                    surfaceArgb = surfaceArgb
+                )
             }
         }
     }
 
     MaterialTheme(
         colorScheme = colorScheme,
+        shapes = AppShapes,
         typography = AppTypography,
         content = content
     )

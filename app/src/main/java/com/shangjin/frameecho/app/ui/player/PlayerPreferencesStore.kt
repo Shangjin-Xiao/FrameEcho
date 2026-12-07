@@ -8,8 +8,8 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.shangjin.frameecho.app.StartupProcessCache
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 
 internal data class PersistedPlayerSettings(
     val rememberQuickSettings: Boolean = true,
@@ -42,26 +42,22 @@ internal class PlayerPreferencesStore(private val dataStore: DataStore<Preferenc
     /** Convenience constructor for production use. */
     constructor(context: Context) : this(context.playerPrefsDataStore)
 
+    fun peekCached(): PersistedPlayerSettings? =
+        StartupProcessCache.getPlayerSettings(dataStore)
+
     suspend fun load(): PersistedPlayerSettings {
-        return dataStore.data.map { prefs ->
-            PersistedPlayerSettings(
-                rememberQuickSettings = prefs[KEY_REMEMBER_QUICK_SETTINGS] ?: DEFAULT_REMEMBER_QUICK_SETTINGS,
-                isMuted = prefs[KEY_IS_MUTED] ?: false,
-                motionPhoto = prefs[KEY_MOTION_PHOTO] ?: false,
-                preserveMetadata = prefs[KEY_PRESERVE_METADATA] ?: true,
-                format = prefs[KEY_FORMAT],
-                quality = prefs[KEY_QUALITY] ?: 100,
-                customFileName = prefs[KEY_CUSTOM_FILE_NAME],
-                exportDirectory = prefs[KEY_EXPORT_DIRECTORY],
-                customExportTreeUri = prefs[KEY_CUSTOM_TREE_URI]
-            )
-        }.first()
+        StartupProcessCache.getPlayerSettings(dataStore)?.let { return it }
+        val prefs = dataStore.data.first()
+        return parsePreferences(prefs).also {
+            StartupProcessCache.putPlayerSettings(dataStore, it)
+        }
     }
 
     suspend fun setRememberQuickSettings(enabled: Boolean) {
-        dataStore.edit { prefs ->
+        val updated = dataStore.edit { prefs ->
             prefs[KEY_REMEMBER_QUICK_SETTINGS] = enabled
         }
+        StartupProcessCache.putPlayerSettings(dataStore, parsePreferences(updated))
     }
 
     suspend fun saveQuickSettings(
@@ -74,7 +70,7 @@ internal class PlayerPreferencesStore(private val dataStore: DataStore<Preferenc
         exportDirectory: String? = null,
         customExportTreeUri: String? = null
     ) {
-        dataStore.edit { prefs ->
+        val updated = dataStore.edit { prefs ->
             prefs[KEY_IS_MUTED] = isMuted
             prefs[KEY_MOTION_PHOTO] = motionPhoto
             prefs[KEY_PRESERVE_METADATA] = preserveMetadata
@@ -84,7 +80,21 @@ internal class PlayerPreferencesStore(private val dataStore: DataStore<Preferenc
             if (exportDirectory != null) prefs[KEY_EXPORT_DIRECTORY] = exportDirectory
             if (customExportTreeUri != null) prefs[KEY_CUSTOM_TREE_URI] = customExportTreeUri else prefs.remove(KEY_CUSTOM_TREE_URI)
         }
+        StartupProcessCache.putPlayerSettings(dataStore, parsePreferences(updated))
     }
+
+    private fun parsePreferences(prefs: Preferences): PersistedPlayerSettings =
+        PersistedPlayerSettings(
+            rememberQuickSettings = prefs[KEY_REMEMBER_QUICK_SETTINGS] ?: DEFAULT_REMEMBER_QUICK_SETTINGS,
+            isMuted = prefs[KEY_IS_MUTED] ?: false,
+            motionPhoto = prefs[KEY_MOTION_PHOTO] ?: false,
+            preserveMetadata = prefs[KEY_PRESERVE_METADATA] ?: true,
+            format = prefs[KEY_FORMAT],
+            quality = prefs[KEY_QUALITY] ?: 100,
+            customFileName = prefs[KEY_CUSTOM_FILE_NAME],
+            exportDirectory = prefs[KEY_EXPORT_DIRECTORY],
+            customExportTreeUri = prefs[KEY_CUSTOM_TREE_URI]
+        )
 
     private companion object {
         val KEY_REMEMBER_QUICK_SETTINGS = booleanPreferencesKey("remember_quick_settings")

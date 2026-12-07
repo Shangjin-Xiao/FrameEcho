@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import androidx.core.content.IntentCompat
+import com.shangjin.frameecho.app.StartupProcessCache
 import com.shangjin.frameecho.core.media.utils.LogUtils
 import java.io.File
 import java.security.MessageDigest
@@ -88,6 +89,21 @@ class InboundVideoIntentProcessor(
         const val STATE_KEY_INITIAL_INTENT_KEY =
             "com.shangjin.frameecho.state.INITIAL_INTENT_KEY"
         private const val DELETED_FD_SUFFIX = " (deleted)"
+        private val HEX_DIGITS = "0123456789abcdef".toCharArray()
+        private val SHA256_DIGEST = object : ThreadLocal<MessageDigest>() {
+            override fun initialValue(): MessageDigest = MessageDigest.getInstance("SHA-256")
+        }
+
+        private fun encodeLowerHex(bytes: ByteArray): String {
+            val out = CharArray(bytes.size * 2)
+            var outIdx = 0
+            for (b in bytes) {
+                val v = b.toInt() and 0xFF
+                out[outIdx++] = HEX_DIGITS[v ushr 4]
+                out[outIdx++] = HEX_DIGITS[v and 0x0F]
+            }
+            return String(out)
+        }
 
         internal fun defaultResolveFdPath(pfd: ParcelFileDescriptor): String? {
             val fd = runCatching { pfd.fd }.getOrNull() ?: return null
@@ -205,9 +221,10 @@ class InboundVideoIntentProcessor(
             ""
         }
         val encoded = "${action.length}:$action|${uriText.length}:$uriText|${typeText.length}:$typeText"
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(encoded.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { byte -> "%02x".format(Locale.ROOT, byte) }
+        val md = SHA256_DIGEST.get() ?: MessageDigest.getInstance("SHA-256")
+        md.reset()
+        val digest = md.digest(encoded.toByteArray(Charsets.UTF_8))
+        return encodeLowerHex(digest)
     }
 
     /**
@@ -407,37 +424,49 @@ class InboundVideoIntentProcessor(
     }
 
     @SuppressLint("SdCardPath")
-    private fun collectProtectedAppDirs(context: Context): Set<String> {
+    internal fun collectProtectedAppDirs(context: Context): Set<String> {
+        val appDataDir = runCatching { context.applicationInfo?.dataDir }.getOrNull().orEmpty()
+        val contextDataDir = runCatching { context.dataDir?.path }.getOrNull().orEmpty()
+        val pkgName = runCatching { context.packageName }.getOrNull().orEmpty()
+        val cacheKey = if (appDataDir.isNotEmpty() || contextDataDir.isNotEmpty() || pkgName.isNotEmpty()) {
+            "$appDataDir|$contextDataDir|$pkgName"
+        } else {
+            ""
+        }
+        StartupProcessCache.getProtectedAppDirs(cacheKey)?.let { return it }
+
         // Primary paths come from Context APIs (handling multi-user / work profiles),
         // supplemented with legacy /data/data and /data/user/0 aliases as defense-in-depth.
-        val rawDirs = buildList {
-            runCatching { context.applicationInfo?.dataDir }.getOrNull()?.let { add(it) }
-            runCatching { context.applicationInfo?.deviceProtectedDataDir }.getOrNull()?.let { add(it) }
-            runCatching { context.dataDir?.path }.getOrNull()?.let { add(it) }
-            runCatching { context.filesDir?.parentFile?.path }.getOrNull()?.let { add(it) }
-            runCatching { context.cacheDir?.parentFile?.path }.getOrNull()?.let { add(it) }
-            runCatching { context.packageName }.getOrNull()
-                ?.takeIf { it.isNotBlank() }
-                ?.let { pkg ->
-                    add("/data/data/$pkg")
-                    add("/data/user/0/$pkg")
-                }
+        val uniqueLexicalDirs = LinkedHashSet<String>(8)
+        fun addCandidate(path: String?) {
+            if (path.isNullOrBlank()) return
+            val lexical = normalizeLexicalPath(path).trimEnd('/').ifEmpty { "/" }
+            if (lexical != "/") {
+                uniqueLexicalDirs.add(lexical)
+            }
+        }
+        addCandidate(appDataDir)
+        addCandidate(runCatching { context.applicationInfo?.deviceProtectedDataDir }.getOrNull())
+        addCandidate(contextDataDir)
+        addCandidate(runCatching { context.filesDir?.parentFile?.path }.getOrNull())
+        addCandidate(runCatching { context.cacheDir?.parentFile?.path }.getOrNull())
+        if (pkgName.isNotBlank()) {
+            addCandidate("/data/data/$pkgName")
+            addCandidate("/data/user/0/$pkgName")
         }
 
-        return buildSet {
-            for (rawDir in rawDirs) {
-                if (rawDir.isBlank()) continue
-                val lexical = normalizeLexicalPath(rawDir).trimEnd('/').ifEmpty { "/" }
-                if (lexical != "/") {
-                    add(lexical)
-                }
-                runCatching { File(rawDir).canonicalPath }
+        val resolved = buildSet {
+            for (lexical in uniqueLexicalDirs) {
+                add(lexical)
+                runCatching { File(lexical).canonicalPath }
                     .getOrNull()
                     ?.trimEnd('/')
                     ?.takeIf { it.isNotEmpty() && it != "/" }
                     ?.let { add(it) }
             }
         }
+        StartupProcessCache.putProtectedAppDirs(cacheKey, resolved)
+        return resolved
     }
 
     private class OpenedDescriptor(
