@@ -676,11 +676,94 @@ class PlayerSeekCoordinatorTest {
             h.startScrub(3_200L)
             h.coord.onScrubStateChanged(true, 48_000L, false)
             h.coord.issueCoarseSeek(h.player, 48_000L)
+            // Reflect coarse seek moving player to nearest keyframe (47_500ms)
+            h.pos = 47_500L
             h.coord.onScrubAborted(h.player)
 
             assertEquals(C.TIME_UNSET, h.coord.inFlightSeekPositionMs)
             assertEquals(C.TIME_UNSET, h.coord.lastAnchorPositionMs)
+            assertEquals(47_500L, h.coord.resolveCapturePositionMs(h.player, false))
+        }
+
+    @Test
+    fun `regression 9 - gesture cancellation abort restores drag start position when coarse seek moved player`() =
+        runTest(StandardTestDispatcher()) {
+            val h = Harness(this, initialPosMs = 3_200L, initialPreviewLive = true)
+            h.settle(3_200L)
+
+            h.startScrub(3_200L, live = true)
+            h.coord.issueCoarseSeek(h.player, 48_000L)
+            h.pos = 47_500L
+            h.sought.clear()
+
+            h.coord.onScrubAborted(h.player, restoreStartPosition = true)
+            assertEquals(listOf(3_200L), h.sought)
+            assertTrue(h.coord.inFlightSeekIsExact)
+            assertEquals(3_200L, h.coord.inFlightSeekPositionMs)
             assertEquals(3_200L, h.coord.resolveCapturePositionMs(h.player, false))
+        }
+
+    @Test
+    fun `regression 10 - onIsPlayingChanged preserves preview until pending exact seek renders`() =
+        runTest(StandardTestDispatcher()) {
+            val h = Harness(this, initialPosMs = 1_000L, initialPreviewLive = true)
+            h.settle(1_000L)
+            h.startScrub(1_000L, live = true)
+
+            assertEquals(ExactSeekOutcome.ISSUED, h.release(9_500L, resume = true))
+            assertTrue(h.previewLive)
+            assertTrue(h.coord.isAwaitingSettledFrame)
+
+            h.playing = true
+            h.coord.onIsPlayingChanged(h.player, true)
+            assertTrue("Preview must stay visible until target frame renders", h.previewLive)
+            assertTrue(h.coord.isAwaitingSettledFrame)
+            assertEquals(9_500L, h.coord.inFlightSeekPositionMs)
+
+            h.renderAt(9_500L)
+            assertFalse(h.previewLive)
+            assertFalse(h.coord.isAwaitingSettledFrame)
+            assertEquals(C.TIME_UNSET, h.coord.settledExactPositionMs)
+        }
+
+    @Test
+    fun `regression 11 - stale frame on session switch is rejected before marking rendered and barrier settles deferred paused render`() =
+        runTest(StandardTestDispatcher()) {
+            val h = Harness(this, initialPosMs = 1_000L, initialPreviewLive = true, withLooperBarrier = true, syncDiscontinuityOnSeek = true, updatePosOnSeek = true)
+            h.coord.onNewVideoSession(h.player, 1_000L)
+            h.player.seekTo(1_000L)
+            h.coord.attachInitialSeekRenderBarrier(h.player)
+            h.barriers.removeAt(0).handleMessage(0, null)
+            h.coord.onRenderedFirstFrame(h.player)
+            assertTrue(h.coord.hasRenderedFirstFrame)
+
+            // Switch to new session while old session could deliver a late frame
+            h.coord.onNewVideoSession(h.player, 0L)
+            h.coord.onPlaybackStateChanged(Player.STATE_BUFFERING)
+            h.player.seekTo(0L)
+            h.coord.attachInitialSeekRenderBarrier(h.player)
+            val session2Barrier = h.barriers.removeAt(0)
+
+            // Late frame before barrier returns must NOT mark hasRenderedFirstFrame = true
+            h.coord.onRenderedFirstFrame(h.player)
+            assertFalse(h.coord.hasRenderedFirstFrame)
+
+            // When barrier confirms, deferred render is settled automatically
+            session2Barrier.handleMessage(0, null)
+            assertTrue(h.coord.hasRenderedFirstFrame)
+            assertEquals(0L, h.coord.settledExactPositionMs)
+
+            // Superseded seek whose discontinuity was elided/coalesced is unblocked by barrier confirmation
+            h.startScrub(0L, live = true)
+            h.coord.issueCoarseSeek(h.player, 8_000L)
+            h.barriers.removeAt(0).handleMessage(0, null)
+            h.coord.onDragReleaseExactSeek(h.player, 8_000L, false)
+            val coalesceBarrier = h.barriers.removeAt(0)
+            // Simulate Media3 eliding a duplicate seek discontinuity while barrier confirms
+            coalesceBarrier.handleMessage(0, null)
+            h.renderAt(8_000L)
+            assertFalse(h.previewLive)
+            assertEquals(8_000L, h.coord.settledExactPositionMs)
         }
 
     @Test

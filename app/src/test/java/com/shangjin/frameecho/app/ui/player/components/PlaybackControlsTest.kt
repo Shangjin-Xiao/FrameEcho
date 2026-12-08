@@ -50,6 +50,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import androidx.media3.common.util.Util
+import org.junit.AfterClass
+import org.junit.BeforeClass
 import org.junit.Test
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -65,6 +68,21 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 class PlaybackControlsTest {
+
+    companion object {
+        @JvmStatic
+        @BeforeClass
+        fun initMedia3HostJvmStubs() {
+            mockkStatic(Util::class)
+            every { Util.isRunningOnEmulator() } returns false
+        }
+
+        @JvmStatic
+        @AfterClass
+        fun tearDownMedia3HostJvmStubs() {
+            unmockkStatic(Util::class)
+        }
+    }
 
     @Test
     fun testCalculateScrubPosition_normalScrubbing() {
@@ -963,13 +981,10 @@ class PlaybackControlsTest {
             assertTrue("Exact seek must wait for finger settle", exactSeeks.isEmpty())
 
             // Finger stops at t=190ms (target = 20_000ms):
-            // After 30ms deceleration delay (t=220ms), main player snaps GOP keyframe to 20_000ms
+            // Only 100ms elapsed since t=120ms (< 120ms interval), so decel prewarm stays throttled
             testScheduler.advanceTimeBy(PREVIEW_GOP_DECEL_PREWARM_DELAY_MS)
             testScheduler.runCurrent()
-            assertEquals(
-                listOf(0L to 1_000L, 120L to 13_000L, 220L to 20_000L),
-                coarseSeeks
-            )
+            assertEquals(listOf(0L to 1_000L, 120L to 13_000L), coarseSeeks)
             assertTrue(exactSeeks.isEmpty())
 
             // After remaining 60ms (total 90ms settle at t=280ms), exact frame refine fires once
@@ -977,13 +992,44 @@ class PlaybackControlsTest {
             testScheduler.runCurrent()
             assertEquals(listOf(280L to 20_000L), exactSeeks)
 
+            // Slow continuous drag (every 40ms across > 500ms jumps) also obeys >= 120ms throttle
+            // while firing 30ms decel prewarm once >= 120ms has elapsed since previous prewarm (t=120ms)
+            targets.emit(21_000L)
+            testScheduler.runCurrent()
+            assertEquals(3, coarseSeeks.size)
+            assertEquals(280L to 21_000L, coarseSeeks.last())
+
+            testScheduler.advanceTimeBy(40L)
+            targets.emit(22_000L)
+            testScheduler.runCurrent()
+            testScheduler.advanceTimeBy(35L) // t=355ms (75ms since 280ms < 120ms): decel check skipped
+            testScheduler.runCurrent()
+            assertEquals(3, coarseSeeks.size)
+
+            // Wait until >= 120ms since 280ms (t=400ms), then emit a new jump and pause 30ms -> decel prewarm fires
+            testScheduler.advanceTimeBy(45L) // t=400ms
+            targets.emit(23_000L)
+            testScheduler.runCurrent()
+            assertEquals(4, coarseSeeks.size)
+            assertEquals(400L to 23_000L, coarseSeeks.last())
+
+            // Emit jump 100ms later (t=500ms); 30ms decel pause lands at t=530ms (>= 120ms since 400ms) -> decel prewarm fires
+            testScheduler.advanceTimeBy(100L) // t=500ms
+            targets.emit(24_000L)
+            testScheduler.runCurrent()
+            assertEquals(4, coarseSeeks.size)
+            testScheduler.advanceTimeBy(PREVIEW_GOP_DECEL_PREWARM_DELAY_MS) // t=530ms
+            testScheduler.runCurrent()
+            assertEquals(5, coarseSeeks.size)
+            assertEquals(530L to 24_000L, coarseSeeks.last())
+
             // Intra-GOP micro-adjustment (< 500ms delta while preview is live): zero coarse seeks,
             // refines straight to exact frame after 90ms
-            targets.emit(20_300L)
+            targets.emit(24_300L)
             testScheduler.advanceTimeBy(SETTLE_REFINE_DELAY_MS)
             testScheduler.runCurrent()
-            assertEquals("Intra-GOP move must not trigger extra coarse seeks", 3, coarseSeeks.size)
-            assertEquals(listOf(280L to 20_000L, 370L to 20_300L), exactSeeks)
+            assertEquals("Intra-GOP move must not trigger extra coarse seeks", 5, coarseSeeks.size)
+            assertEquals(listOf(280L to 20_000L, 490L to 23_000L, 620L to 24_300L), exactSeeks)
 
             pipelineJob.cancel()
         }
@@ -1190,6 +1236,30 @@ class PlaybackControlsTest {
             listOf("scrubState(false,6400)", "dragEnded", "scrubAborted"),
             events
         )
+
+        // 4) Cancelling outer pointerInput scope (modifier/session teardown) must NOT invoke onCancelActiveDrag
+        val teardownScope = FakePointerInputScope()
+        var teardownCancelDragCount = 0
+        var teardownDragging = false
+        val teardownJob = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            teardownScope.detectScrubSliderPointerGestures(
+                pressWarmUpNotified = AtomicBoolean(false),
+                fineScrubThresholdPx = 24f,
+                isExporting = { false },
+                isSliderDragging = { teardownDragging },
+                isFineScrubbing = { false },
+                onSliderPressStarted = {},
+                onEnterFineScrub = {},
+                onExitFineScrub = {},
+                onResetFineScrubOnGestureEnd = {},
+                onCancelActiveDrag = { teardownCancelDragCount++ }
+            )
+        }
+        teardownScope.sendChange(uptimeMillis = 10L, x = 80f, y = 24f, pressed = true, prevPressed = false)
+        teardownDragging = true
+        teardownJob.cancel()
+        teardownJob.join()
+        assertEquals(0, teardownCancelDragCount)
     }
 
     private fun uiStateThumbnailCount(durationMs: Long): Int =

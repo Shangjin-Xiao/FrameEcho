@@ -228,6 +228,9 @@ fun PlayerScreen(
     var pendingCaptureAfterPermission by remember { mutableStateOf(false) }
     val hapticFeedback = LocalHapticFeedback.current
 
+    // Monotonic error token to abort active slider drags when ExoPlayer errors mid-scrub
+    var playbackErrorGeneration by remember { mutableIntStateOf(0) }
+
     // Capture flash effect
     var showCaptureFlash by remember { mutableStateOf(false) }
 
@@ -349,6 +352,7 @@ fun PlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isScrubbing = false
+                playbackErrorGeneration++
                 seekCoordinator.onPlayerError(exoPlayer)
                 LogUtils.w(
                     context,
@@ -588,6 +592,7 @@ fun PlayerScreen(
                         isScrubPreviewLive = { scrubPreviewState.value != null },
                         onExactSeekIssued = { },
                         videoSessionId = uiState.videoSessionId,
+                        playbackErrorSignal = playbackErrorGeneration,
                         scrubAnchorPositionMs = {
                             val anchor = seekCoordinator.lastAnchorPositionMs
                             if (anchor != C.TIME_UNSET) {
@@ -619,8 +624,11 @@ fun PlayerScreen(
                                 )
                             }
                         },
-                        onScrubModeAborted = {
-                            seekCoordinator.onScrubAborted(exoPlayer)
+                        onScrubModeAborted = { restoreStartPosition ->
+                            seekCoordinator.onScrubAborted(
+                                exoPlayer = exoPlayer,
+                                restoreStartPosition = restoreStartPosition
+                            )
                             viewModel.clearScrubPreview()
                         }
                     )
@@ -637,9 +645,6 @@ fun PlayerScreen(
                                     val denominator =
                                         (state.thumbnailCount - 1).coerceAtLeast(1)
                                     val newPosition = (state.durationMs * index) / denominator
-                                    if (exoPlayer.isPlaying) {
-                                        exoPlayer.pause()
-                                    }
                                     seekCoordinator.issueExactSeek(
                                         exoPlayer = exoPlayer,
                                         targetMs = newPosition,

@@ -447,7 +447,7 @@ private fun PreviewDecoderSession.closeQuietly() {
  * Await a [ListenableFuture] frame, unwrapping [ExecutionException] so [ScrubPreviewExtractor]
  * can distinguish hardware codec failures (eligible for software fallback) from cancellation.
  */
-private suspend fun ListenableFuture<Media3FrameExtractor.Frame>.awaitFrameBitmap(): Bitmap? =
+internal suspend fun ListenableFuture<Media3FrameExtractor.Frame>.awaitFrameBitmap(): Bitmap? =
     suspendCancellableCoroutine { continuation ->
         addListener(
             {

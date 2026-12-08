@@ -513,6 +513,51 @@ class ScrubPreviewExtractorTest {
     }
 
     @Test
+    fun `cancelInFlight cancels underlying ListenableFuture returned by Media3 FrameExtractor`() {
+        val dispatcher = StandardTestDispatcher()
+        runTest(dispatcher) {
+            mockkStatic(MediaItem::class, Presentation::class, Log::class)
+            try {
+                every { Log.w(any(), any<String>()) } returns 0
+                every { MediaItem.fromUri(any<Uri>()) } returns mockk(relaxed = true)
+                every { Presentation.createForShortSide(any()) } returns mockk(relaxed = true)
+
+                val future = com.google.common.util.concurrent.SettableFuture.create<androidx.media3.inspector.FrameExtractor.Frame>()
+                val media3Extractor = mockk<androidx.media3.inspector.FrameExtractor>(relaxed = true)
+                every { media3Extractor.getFrame(any()) } returns future
+
+                val sessionFactory = PreviewSessionFactory { _, _, _ ->
+                    object : PreviewDecoderSession {
+                        override suspend fun extractFrame(positionMs: Long): Bitmap? =
+                            media3Extractor.getFrame(positionMs).awaitFrameBitmap()
+
+                        override fun close() {
+                            media3Extractor.close()
+                        }
+                    }
+                }
+                val extractor = ScrubPreviewExtractor(sessionFactory = sessionFactory)
+                extractor.prepare(mockk<Uri>())
+
+                var result: Bitmap? = mockk<Bitmap>(relaxed = true)
+                val job = launch {
+                    result = extractor.frameAt(5_000L)
+                }
+                runCurrent()
+                assertFalse(future.isCancelled)
+
+                extractor.cancelInFlight()
+                runCurrent()
+                assertTrue("cancelInFlight must cancel underlying ListenableFuture", future.isCancelled)
+                assertNull(result)
+                assertTrue(job.isCompleted)
+            } finally {
+                unmockkStatic(MediaItem::class, Presentation::class, Log::class)
+            }
+        }
+    }
+
+    @Test
     fun `createMedia3PreviewExtractor passes exact MediaCodecSelector argument and CLOSEST_SYNC to Builder`() {
         mockkStatic(MediaItem::class, Presentation::class, Log::class)
         mockkConstructor(Media3FrameExtractor.Builder::class)

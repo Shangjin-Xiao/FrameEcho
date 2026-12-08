@@ -59,7 +59,9 @@ import com.shangjin.frameecho.R
 import com.shangjin.frameecho.app.ui.components.TooltipWrapper
 import com.shangjin.frameecho.core.common.FileUtils
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -149,6 +151,8 @@ fun PlaybackControls(
     onSliderPressStarted: () -> Unit = {},
     /** Monotonic video session identifier used to reset active drag state across video switches. */
     videoSessionId: Long = 0L,
+    /** Monotonic signal incremented on ExoPlayer playback errors to abort active slider drags. */
+    playbackErrorSignal: Int = 0,
     /** Provides the main player's latest anchor position when a drag starts. */
     scrubAnchorPositionMs: () -> Long = currentPositionMs,
     /** Optional coordinator hook enabling scrubbing mode and recording initial anchor state. */
@@ -158,7 +162,7 @@ fun PlaybackControls(
     /** Optional coordinator hook issuing/deduplicating an exact seek (`fromDragRelease` marks finger-up). */
     onExactSeekTo: ((positionMs: Long, fromDragRelease: Boolean, shouldResumePlayback: Boolean) -> Unit)? = null,
     /** Optional coordinator hook restoring player state when a drag is aborted mid-gesture or disposed. */
-    onScrubModeAborted: (() -> Unit)? = null,
+    onScrubModeAborted: ((restoreStartPosition: Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val hapticFeedback = LocalHapticFeedback.current
@@ -245,6 +249,8 @@ fun PlaybackControls(
         }
     }
 
+    val isSessionDisposed = remember(exoPlayer, videoSessionId) { AtomicBoolean(false) }
+
     val abortActiveSliderDragIfNeeded = remember(exoPlayer) {
         { resumePlaybackIfWasPlaying: Boolean ->
             if (isSliderDragging || isFineScrubbing) {
@@ -271,8 +277,15 @@ fun PlaybackControls(
         }
     }
 
+    LaunchedEffect(playbackErrorSignal) {
+        if (playbackErrorSignal > 0) {
+            abortActiveSliderDragIfNeeded(false)
+        }
+    }
+
     DisposableEffect(exoPlayer, videoSessionId) {
         onDispose {
+            isSessionDisposed.set(true)
             abortActiveSliderDragIfNeeded(false)
         }
     }
@@ -426,7 +439,7 @@ fun PlaybackControls(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pointerInput(Unit) {
+                    .pointerInput(exoPlayer, videoSessionId) {
                         detectScrubSliderPointerGestures(
                             pressWarmUpNotified = pressWarmUpNotified,
                             fineScrubThresholdPx = fineScrubThresholdPx,
@@ -477,7 +490,9 @@ fun PlaybackControls(
                                 isFineScrubbing = false
                             },
                             onCancelActiveDrag = {
-                                abortActiveSliderDragIfNeeded(true)
+                                if (!isSessionDisposed.get() && playbackErrorSignal == 0) {
+                                    abortActiveSliderDragIfNeeded(true)
+                                }
                             }
                         )
                     }
@@ -942,9 +957,14 @@ internal suspend fun runScrubSeekPipeline(
         }
 
         delay(PREVIEW_GOP_DECEL_PREWARM_DELAY_MS)
-        if (hasMovedAtLeast(target, lastCoarseSeekMs, PREVIEW_GOP_PREWARM_MIN_DELTA_MS)) {
+        val decelNowMs = elapsedRealtimeMs()
+        val decelIntervalElapsed = lastPrewarmTimeMs == Long.MIN_VALUE ||
+            (decelNowMs - lastPrewarmTimeMs) >= PREVIEW_GOP_PREWARM_INTERVAL_MS
+        if (decelIntervalElapsed &&
+            hasMovedAtLeast(target, lastCoarseSeekMs, PREVIEW_GOP_PREWARM_MIN_DELTA_MS)
+        ) {
             lastCoarseSeekMs = target
-            lastPrewarmTimeMs = elapsedRealtimeMs()
+            lastPrewarmTimeMs = decelNowMs
             onCoarseSeek(target)
         }
 
@@ -978,6 +998,7 @@ internal suspend fun PointerInputScope.detectScrubSliderPointerGestures(
     onResetFineScrubOnGestureEnd: () -> Unit,
     onCancelActiveDrag: () -> Unit = {}
 ) {
+    val pointerScopeContext = currentCoroutineContext()
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         if (tryAcquireScrubPressWarmUp(
@@ -1004,7 +1025,7 @@ internal suspend fun PointerInputScope.detectScrubSliderPointerGestures(
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
-            if (isSliderDragging() || isFineScrubbing()) {
+            if (pointerScopeContext.isActive && (isSliderDragging() || isFineScrubbing())) {
                 onCancelActiveDrag()
             }
             throw e
@@ -1047,7 +1068,7 @@ internal fun abortActiveSliderDragCleanup(
     currentPositionProvider: () -> Long,
     onScrubStateChanged: (isScrubbing: Boolean, previewPositionMs: Long, isFine: Boolean) -> Unit,
     onDragEnded: () -> Unit,
-    onScrubModeAborted: (() -> Unit)?
+    onScrubModeAborted: ((restoreStartPosition: Boolean) -> Unit)?
 ) {
     if (wasDragging) {
         val fallbackPosition = currentPositionProvider()
@@ -1055,7 +1076,7 @@ internal fun abortActiveSliderDragCleanup(
         onDragEnded()
     }
     if (onScrubModeAborted != null) {
-        onScrubModeAborted()
+        onScrubModeAborted(resumePlaybackIfWasPlaying)
     } else {
         exoPlayer.setSeekParameters(SeekParameters.EXACT)
         exoPlayer.setScrubbingModeEnabled(false)
