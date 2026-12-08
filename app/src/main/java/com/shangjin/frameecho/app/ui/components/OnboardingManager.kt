@@ -28,16 +28,16 @@ class OnboardingManager(private val dataStore: DataStore<Preferences>) {
     /** Convenience constructor for production use. */
     constructor(context: Context) : this(context.onboardingDataStore)
 
-    private suspend fun readSnapshot(): StartupProcessCache.OnboardingSnapshot {
-        StartupProcessCache.getOnboardingSnapshot(dataStore)?.let { return it }
-        val prefs = dataStore.data.first()
-        val snapshot = StartupProcessCache.OnboardingSnapshot(
+    private fun parseSnapshot(prefs: Preferences): StartupProcessCache.OnboardingSnapshot =
+        StartupProcessCache.OnboardingSnapshot(
             seenSteps = prefs[KEY_SEEN_STEPS] ?: emptySet(),
             legacyCompleted = prefs[LEGACY_KEY_COMPLETED] ?: false
         )
-        StartupProcessCache.putOnboardingSnapshot(dataStore, snapshot)
-        return snapshot
-    }
+
+    private suspend fun readSnapshot(): StartupProcessCache.OnboardingSnapshot =
+        StartupProcessCache.getOrLoadOnboardingSnapshot(dataStore) {
+            parseSnapshot(dataStore.data.first())
+        }
 
     /**
      * Returns the list of step keys that the user has NOT yet seen.
@@ -59,17 +59,13 @@ class OnboardingManager(private val dataStore: DataStore<Preferences>) {
      * Mark a set of step keys as seen.
      */
     suspend fun markStepsSeen(keys: Set<String>) {
-        val updatedPrefs = dataStore.edit { prefs ->
-            val current = prefs[KEY_SEEN_STEPS] ?: emptySet()
-            prefs[KEY_SEEN_STEPS] = current + keys
+        StartupProcessCache.updateOnboardingSnapshot(dataStore) {
+            val updatedPrefs = dataStore.edit { prefs ->
+                val current = prefs[KEY_SEEN_STEPS] ?: emptySet()
+                prefs[KEY_SEEN_STEPS] = current + keys
+            }
+            parseSnapshot(updatedPrefs)
         }
-        StartupProcessCache.putOnboardingSnapshot(
-            dataStore,
-            StartupProcessCache.OnboardingSnapshot(
-                seenSteps = updatedPrefs[KEY_SEEN_STEPS] ?: emptySet(),
-                legacyCompleted = updatedPrefs[LEGACY_KEY_COMPLETED] ?: false
-            )
-        )
     }
 
     /**
@@ -83,35 +79,27 @@ class OnboardingManager(private val dataStore: DataStore<Preferences>) {
      * Legacy compat: mark old boolean as completed too.
      */
     suspend fun markOnboardingCompleted() {
-        val updatedPrefs = dataStore.edit { prefs ->
-            @Suppress("DEPRECATION")
-            prefs[LEGACY_KEY_COMPLETED] = true
+        StartupProcessCache.updateOnboardingSnapshot(dataStore) {
+            val updatedPrefs = dataStore.edit { prefs ->
+                @Suppress("DEPRECATION")
+                prefs[LEGACY_KEY_COMPLETED] = true
+            }
+            parseSnapshot(updatedPrefs)
         }
-        StartupProcessCache.putOnboardingSnapshot(
-            dataStore,
-            StartupProcessCache.OnboardingSnapshot(
-                seenSteps = updatedPrefs[KEY_SEEN_STEPS] ?: emptySet(),
-                legacyCompleted = updatedPrefs[LEGACY_KEY_COMPLETED] ?: false
-            )
-        )
     }
 
     /**
      * Reset all onboarding state (for "Show guide again" in About screen).
      */
     suspend fun resetOnboarding() {
-        dataStore.edit { prefs ->
-            prefs[KEY_SEEN_STEPS] = emptySet()
-            @Suppress("DEPRECATION")
-            prefs[LEGACY_KEY_COMPLETED] = false
+        StartupProcessCache.updateOnboardingSnapshot(dataStore) {
+            val updatedPrefs = dataStore.edit { prefs ->
+                prefs[KEY_SEEN_STEPS] = emptySet()
+                @Suppress("DEPRECATION")
+                prefs[LEGACY_KEY_COMPLETED] = false
+            }
+            parseSnapshot(updatedPrefs)
         }
-        StartupProcessCache.putOnboardingSnapshot(
-            dataStore,
-            StartupProcessCache.OnboardingSnapshot(
-                seenSteps = emptySet(),
-                legacyCompleted = false
-            )
-        )
     }
 
     private companion object {

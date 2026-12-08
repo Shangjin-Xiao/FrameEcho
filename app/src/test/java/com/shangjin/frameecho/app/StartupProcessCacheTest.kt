@@ -12,16 +12,27 @@ import com.shangjin.frameecho.app.ui.components.OnboardingManager
 import com.shangjin.frameecho.app.ui.player.PlayerPreferencesStore
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.verify
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -30,12 +41,6 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.File
-import java.security.MessageDigest
-import java.util.Locale
-import java.util.concurrent.Callable
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class StartupProcessCacheTest {
@@ -56,12 +61,18 @@ class StartupProcessCacheTest {
     }
 
     private class CountingDataStore(
-        private val delegate: DataStore<Preferences>
+        private val delegate: DataStore<Preferences>,
+        private val onFirstDataRead: (suspend () -> Unit)? = null
     ) : DataStore<Preferences> {
         val dataCollections = AtomicInteger(0)
 
         override val data: Flow<Preferences>
-            get() = delegate.data.onStart { dataCollections.incrementAndGet() }
+            get() = delegate.data.onStart {
+                val count = dataCollections.incrementAndGet()
+                if (count == 1) {
+                    onFirstDataRead?.invoke()
+                }
+            }
 
         override suspend fun updateData(
             transform: suspend (t: Preferences) -> Preferences
@@ -110,14 +121,60 @@ class StartupProcessCacheTest {
             assertEquals(listOf("gestures"), manager.getUnseenStepKeys(allSteps, legacySteps))
             assertEquals(1, countingStore.dataCollections.get())
 
+            // Verify edited onboarding state was genuinely persisted to DataStore before resetting
+            StartupProcessCache.resetForTest()
+            assertEquals(listOf("gestures"), OnboardingManager(countingStore).getUnseenStepKeys(allSteps, legacySteps))
+            assertEquals(2, countingStore.dataCollections.get())
+
             manager.resetOnboarding()
             assertEquals(allSteps, manager.getUnseenStepKeys(allSteps, legacySteps))
-            assertEquals(1, countingStore.dataCollections.get())
+            assertEquals(2, countingStore.dataCollections.get())
 
-            // Fresh process (cache reset) reads persisted state from DataStore
+            // Fresh process (cache reset) reads persisted reset state from DataStore
             StartupProcessCache.resetForTest()
             assertEquals(allSteps, OnboardingManager(countingStore).getUnseenStepKeys(allSteps, legacySteps))
-            assertEquals(2, countingStore.dataCollections.get())
+            assertEquals(3, countingStore.dataCollections.get())
+        }
+
+    @Test
+    fun `OnboardingManager serializes concurrent reads and mutations with persisted DataStore`() =
+        testScope.runTest {
+            val coldReadStarted = CompletableDeferred<Unit>()
+            val allowColdReadToContinue = CompletableDeferred<Unit>()
+            val countingStore = CountingDataStore(
+                delegate = PreferenceDataStoreFactory.create(
+                    scope = testScope,
+                    produceFile = { tmpFolder.newFile("onboarding_concurrency.preferences_pb") }
+                ),
+                onFirstDataRead = {
+                    coldReadStarted.complete(Unit)
+                    allowColdReadToContinue.await()
+                }
+            )
+            val manager = OnboardingManager(countingStore)
+            val allSteps = listOf("capture", "mute", "slider", "gestures")
+            val legacySteps = setOf("capture", "mute")
+
+            val readJob = launch(Dispatchers.Default) {
+                manager.getUnseenStepKeys(allSteps, legacySteps)
+            }
+            coldReadStarted.await()
+
+            val writeJob = launch(Dispatchers.Default) {
+                manager.markStepsSeen(setOf("slider"))
+                manager.markOnboardingCompleted()
+            }
+            delay(20)
+            allowColdReadToContinue.complete(Unit)
+
+            readJob.join()
+            writeJob.join()
+
+            val cachedUnseen = manager.getUnseenStepKeys(allSteps, legacySteps)
+            StartupProcessCache.resetForTest()
+            val persistedUnseen = OnboardingManager(countingStore).getUnseenStepKeys(allSteps, legacySteps)
+            assertEquals(persistedUnseen, cachedUnseen)
+            assertEquals(listOf("gestures"), cachedUnseen)
         }
 
     @Test
@@ -177,6 +234,54 @@ class StartupProcessCacheTest {
     }
 
     @Test
+    fun `PlayerPreferencesStore serializes concurrent mutations and cold reads`() = testScope.runTest {
+        val coldReadStarted = CompletableDeferred<Unit>()
+        val allowColdReadToContinue = CompletableDeferred<Unit>()
+        val countingStore = CountingDataStore(
+            delegate = PreferenceDataStoreFactory.create(
+                scope = testScope,
+                produceFile = { tmpFolder.newFile("player_prefs_concurrency.preferences_pb") }
+            ),
+            onFirstDataRead = {
+                coldReadStarted.complete(Unit)
+                allowColdReadToContinue.await()
+            }
+        )
+        val store = PlayerPreferencesStore(countingStore)
+
+        val readJob = launch(Dispatchers.Default) {
+            store.load()
+        }
+        coldReadStarted.await()
+
+        val writeJob1 = launch(Dispatchers.Default) {
+            store.setRememberQuickSettings(false)
+        }
+        val writeJob2 = launch(Dispatchers.Default) {
+            store.saveQuickSettings(
+                isMuted = true,
+                motionPhoto = true,
+                preserveMetadata = false,
+                format = "PNG",
+                quality = 95,
+                customFileName = "concurrent_shot",
+                exportDirectory = "Movies"
+            )
+        }
+        delay(20)
+        allowColdReadToContinue.complete(Unit)
+
+        readJob.join()
+        writeJob1.join()
+        writeJob2.join()
+
+        val cached = store.load()
+        StartupProcessCache.resetForTest()
+        val persisted = store.load()
+        assertEquals(persisted, cached)
+    }
+
+    @Test
     fun `InboundVideoIntentProcessor buildIntentKey matches SHA-256 hex across concurrent threads`() {
         val processor = InboundVideoIntentProcessor()
         val uri = mockk<Uri>()
@@ -221,14 +326,14 @@ class StartupProcessCacheTest {
     }
 
     @Test
-    fun `InboundVideoIntentProcessor collectProtectedAppDirs deduplicates and caches protected dirs`() {
+    fun `InboundVideoIntentProcessor collectProtectedAppDirs deduplicates lexically, includes all dirs in key, and skips caching on failure`() {
         val processor = InboundVideoIntentProcessor()
         val dataDir = tmpFolder.newFolder("protected_data")
         val filesDir = File(dataDir, "files").apply { mkdirs() }
         val cacheDir = File(dataDir, "cache").apply { mkdirs() }
         val appInfo = ApplicationInfo().apply {
             this.dataDir = dataDir.absolutePath
-            deviceProtectedDataDir = dataDir.absolutePath
+            deviceProtectedDataDir = dataDir.absolutePath + "/."
         }
         val context = mockk<Context>(relaxed = true) {
             every { applicationInfo } returns appInfo
@@ -238,15 +343,61 @@ class StartupProcessCacheTest {
             every { packageName } returns "com.shangjin.frameecho.test"
         }
 
-        val first = processor.collectProtectedAppDirs(context)
-        val second = processor.collectProtectedAppDirs(context)
+        val resolvedPaths = mutableListOf<String>()
+        val first = processor.collectProtectedAppDirs(context) { file ->
+            resolvedPaths.add(file.path)
+            file.canonicalPath
+        }
+        // Five context candidate paths share one unique lexical directory, plus 2 package aliases = 3 total
+        assertEquals(3, resolvedPaths.size)
+        assertEquals(1, resolvedPaths.count { it == dataDir.absolutePath })
 
+        // Cache hit invokes canonical resolver 0 additional times
+        val second = processor.collectProtectedAppDirs(context) { file ->
+            resolvedPaths.add(file.path)
+            file.canonicalPath
+        }
+        assertEquals(3, resolvedPaths.size)
         assertEquals(first, second)
         assertTrue(dataDir.canonicalPath in first)
         assertTrue("/data/data/com.shangjin.frameecho.test" in first)
-        assertTrue("/data/user/0/com.shangjin.frameecho.test" in first)
-        // Second call hit StartupProcessCache without touching Context.filesDir or Context.cacheDir again
-        verify(exactly = 1) { context.filesDir }
-        verify(exactly = 1) { context.cacheDir }
+
+        // Context with identical appDataDir/dataDir/packageName but different deviceProtectedDataDir gets distinct cache entry
+        val altProtectedDir = tmpFolder.newFolder("alt_device_protected")
+        val altAppInfo = ApplicationInfo().apply {
+            this.dataDir = dataDir.absolutePath
+            deviceProtectedDataDir = altProtectedDir.absolutePath
+        }
+        val altContext = mockk<Context>(relaxed = true) {
+            every { applicationInfo } returns altAppInfo
+            every { this@mockk.dataDir } returns dataDir
+            every { this@mockk.filesDir } returns filesDir
+            every { this@mockk.cacheDir } returns cacheDir
+            every { packageName } returns "com.shangjin.frameecho.test"
+        }
+        val altDirs = processor.collectProtectedAppDirs(altContext)
+        assertNotEquals(first, altDirs)
+        assertTrue(altProtectedDir.canonicalPath in altDirs)
+
+        // Transient canonicalPath failure must not cache an incomplete set
+        StartupProcessCache.resetForTest()
+        var shouldFail = true
+        var failCalls = 0
+        val partial = processor.collectProtectedAppDirs(context) { file ->
+            failCalls++
+            if (shouldFail && file.path == dataDir.absolutePath) {
+                throw IOException("transient canonical failure")
+            }
+            file.canonicalPath
+        }
+        assertTrue(partial.isNotEmpty())
+        shouldFail = false
+        val retriedCallsBefore = failCalls
+        val recovered = processor.collectProtectedAppDirs(context) { file ->
+            failCalls++
+            file.canonicalPath
+        }
+        assertTrue("Expected retry after transient canonicalPath failure", failCalls > retriedCallsBefore)
+        assertEquals(first, recovered)
     }
 }

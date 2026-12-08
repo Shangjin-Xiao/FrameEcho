@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.FrameEcho" parent="Base.Theme.FrameEcho.V27">
+        <item name="android:windowBackground">@android:color/system_surface_light</item>
+        <item name="android:statusBarColor">@android:color/system_surface_light</item>
+    </style>
+</resources>

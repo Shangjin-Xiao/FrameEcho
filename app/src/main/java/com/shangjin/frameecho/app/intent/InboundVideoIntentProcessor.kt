@@ -424,12 +424,32 @@ class InboundVideoIntentProcessor(
     }
 
     @SuppressLint("SdCardPath")
-    internal fun collectProtectedAppDirs(context: Context): Set<String> {
+    internal fun collectProtectedAppDirs(
+        context: Context,
+        resolveCanonicalPath: (File) -> String? = { it.canonicalPath }
+    ): Set<String> {
         val appDataDir = runCatching { context.applicationInfo?.dataDir }.getOrNull().orEmpty()
+        val deviceProtectedDir = runCatching { context.applicationInfo?.deviceProtectedDataDir }.getOrNull().orEmpty()
         val contextDataDir = runCatching { context.dataDir?.path }.getOrNull().orEmpty()
+        val filesParentDir = runCatching { context.filesDir?.parentFile?.path }.getOrNull().orEmpty()
+        val cacheParentDir = runCatching { context.cacheDir?.parentFile?.path }.getOrNull().orEmpty()
         val pkgName = runCatching { context.packageName }.getOrNull().orEmpty()
-        val cacheKey = if (appDataDir.isNotEmpty() || contextDataDir.isNotEmpty() || pkgName.isNotEmpty()) {
-            "$appDataDir|$contextDataDir|$pkgName"
+        val cacheKey = if (
+            appDataDir.isNotEmpty() ||
+            deviceProtectedDir.isNotEmpty() ||
+            contextDataDir.isNotEmpty() ||
+            filesParentDir.isNotEmpty() ||
+            cacheParentDir.isNotEmpty() ||
+            pkgName.isNotEmpty()
+        ) {
+            listOf(
+                appDataDir,
+                deviceProtectedDir,
+                contextDataDir,
+                filesParentDir,
+                cacheParentDir,
+                pkgName
+            ).joinToString("\u0000")
         } else {
             ""
         }
@@ -446,26 +466,34 @@ class InboundVideoIntentProcessor(
             }
         }
         addCandidate(appDataDir)
-        addCandidate(runCatching { context.applicationInfo?.deviceProtectedDataDir }.getOrNull())
+        addCandidate(deviceProtectedDir)
         addCandidate(contextDataDir)
-        addCandidate(runCatching { context.filesDir?.parentFile?.path }.getOrNull())
-        addCandidate(runCatching { context.cacheDir?.parentFile?.path }.getOrNull())
+        addCandidate(filesParentDir)
+        addCandidate(cacheParentDir)
         if (pkgName.isNotBlank()) {
             addCandidate("/data/data/$pkgName")
             addCandidate("/data/user/0/$pkgName")
         }
 
+        var allCanonicalResolved = true
         val resolved = buildSet {
             for (lexical in uniqueLexicalDirs) {
                 add(lexical)
-                runCatching { File(lexical).canonicalPath }
-                    .getOrNull()
-                    ?.trimEnd('/')
-                    ?.takeIf { it.isNotEmpty() && it != "/" }
-                    ?.let { add(it) }
+                val canonicalResult = runCatching { resolveCanonicalPath(File(lexical)) }
+                val canonicalPath = canonicalResult.getOrNull()
+                if (canonicalResult.isFailure || canonicalPath == null) {
+                    allCanonicalResolved = false
+                } else {
+                    canonicalPath
+                        .trimEnd('/')
+                        .takeIf { it.isNotEmpty() && it != "/" }
+                        ?.let { add(it) }
+                }
             }
         }
-        StartupProcessCache.putProtectedAppDirs(cacheKey, resolved)
+        if (allCanonicalResolved) {
+            StartupProcessCache.putProtectedAppDirs(cacheKey, resolved)
+        }
         return resolved
     }
 

@@ -45,19 +45,18 @@ internal class PlayerPreferencesStore(private val dataStore: DataStore<Preferenc
     fun peekCached(): PersistedPlayerSettings? =
         StartupProcessCache.getPlayerSettings(dataStore)
 
-    suspend fun load(): PersistedPlayerSettings {
-        StartupProcessCache.getPlayerSettings(dataStore)?.let { return it }
-        val prefs = dataStore.data.first()
-        return parsePreferences(prefs).also {
-            StartupProcessCache.putPlayerSettings(dataStore, it)
+    suspend fun load(): PersistedPlayerSettings =
+        StartupProcessCache.getOrLoadPlayerSettings(dataStore) {
+            parsePreferences(dataStore.data.first())
         }
-    }
 
     suspend fun setRememberQuickSettings(enabled: Boolean) {
-        val updated = dataStore.edit { prefs ->
-            prefs[KEY_REMEMBER_QUICK_SETTINGS] = enabled
+        StartupProcessCache.updatePlayerSettings(dataStore) {
+            val updated = dataStore.edit { prefs ->
+                prefs[KEY_REMEMBER_QUICK_SETTINGS] = enabled
+            }
+            parsePreferences(updated)
         }
-        StartupProcessCache.putPlayerSettings(dataStore, parsePreferences(updated))
     }
 
     suspend fun saveQuickSettings(
@@ -70,17 +69,19 @@ internal class PlayerPreferencesStore(private val dataStore: DataStore<Preferenc
         exportDirectory: String? = null,
         customExportTreeUri: String? = null
     ) {
-        val updated = dataStore.edit { prefs ->
-            prefs[KEY_IS_MUTED] = isMuted
-            prefs[KEY_MOTION_PHOTO] = motionPhoto
-            prefs[KEY_PRESERVE_METADATA] = preserveMetadata
-            if (format != null) prefs[KEY_FORMAT] = format
-            prefs[KEY_QUALITY] = quality
-            if (customFileName != null) prefs[KEY_CUSTOM_FILE_NAME] = customFileName else prefs.remove(KEY_CUSTOM_FILE_NAME)
-            if (exportDirectory != null) prefs[KEY_EXPORT_DIRECTORY] = exportDirectory
-            if (customExportTreeUri != null) prefs[KEY_CUSTOM_TREE_URI] = customExportTreeUri else prefs.remove(KEY_CUSTOM_TREE_URI)
+        StartupProcessCache.updatePlayerSettings(dataStore) {
+            val updated = dataStore.edit { prefs ->
+                prefs[KEY_IS_MUTED] = isMuted
+                prefs[KEY_MOTION_PHOTO] = motionPhoto
+                prefs[KEY_PRESERVE_METADATA] = preserveMetadata
+                if (format != null) prefs[KEY_FORMAT] = format
+                prefs[KEY_QUALITY] = quality
+                if (customFileName != null) prefs[KEY_CUSTOM_FILE_NAME] = customFileName else prefs.remove(KEY_CUSTOM_FILE_NAME)
+                if (exportDirectory != null) prefs[KEY_EXPORT_DIRECTORY] = exportDirectory
+                if (customExportTreeUri != null) prefs[KEY_CUSTOM_TREE_URI] = customExportTreeUri else prefs.remove(KEY_CUSTOM_TREE_URI)
+            }
+            parsePreferences(updated)
         }
-        StartupProcessCache.putPlayerSettings(dataStore, parsePreferences(updated))
     }
 
     private fun parsePreferences(prefs: Preferences): PersistedPlayerSettings =

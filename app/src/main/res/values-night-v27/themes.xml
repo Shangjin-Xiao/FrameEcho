@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Base.Theme.FrameEcho.V27" parent="Base.Theme.FrameEcho">
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
+    <style name="Theme.FrameEcho" parent="Base.Theme.FrameEcho.V27" />
+</resources>
