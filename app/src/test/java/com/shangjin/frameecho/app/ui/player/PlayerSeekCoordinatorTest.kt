@@ -76,6 +76,7 @@ class PlayerSeekCoordinatorTest {
         var playing = false
         var previewLive = initialPreviewLive
         var clearCalls = 0
+        var emitDiscontinuityOnSeek = syncDiscontinuityOnSeek
         val sought = mutableListOf<Long>()
         val events = mutableListOf<String>()
         val barriers = mutableListOf<PlayerMessage.Target>()
@@ -105,7 +106,7 @@ class PlayerSeekCoordinatorTest {
                 if (updatePosOnSeek) pos = t
                 sought.add(t)
                 events.add("seekTo($t)")
-                if (syncDiscontinuityOnSeek) coord.onPositionDiscontinuity(Player.DISCONTINUITY_REASON_SEEK, t)
+                if (emitDiscontinuityOnSeek) coord.onPositionDiscontinuity(Player.DISCONTINUITY_REASON_SEEK, t)
             }
         }
 
@@ -757,9 +758,10 @@ class PlayerSeekCoordinatorTest {
             h.startScrub(0L, live = true)
             h.coord.issueCoarseSeek(h.player, 8_000L)
             h.barriers.removeAt(0).handleMessage(0, null)
+            // Simulate Media3 eliding the duplicate exact seek's DISCONTINUITY_REASON_SEEK
+            h.emitDiscontinuityOnSeek = false
             h.coord.onDragReleaseExactSeek(h.player, 8_000L, false)
             val coalesceBarrier = h.barriers.removeAt(0)
-            // Simulate Media3 eliding a duplicate seek discontinuity while barrier confirms
             coalesceBarrier.handleMessage(0, null)
             h.renderAt(8_000L)
             assertFalse(h.previewLive)
