@@ -78,7 +78,12 @@ internal object StartupProcessCache {
     ): PersistedPlayerSettings {
         val entry = getOrCreateEntry(playerSettingsByStore, store)
         return entry.mutex.withLock {
-            mutator().also { entry.value = it }
+            try {
+                mutator().also { entry.value = it }
+            } catch (t: Throwable) {
+                entry.value = null
+                throw t
+            }
         }
     }
 
@@ -103,7 +108,12 @@ internal object StartupProcessCache {
     ): OnboardingSnapshot {
         val entry = getOrCreateEntry(onboardingByStore, store)
         return entry.mutex.withLock {
-            mutator().also { entry.value = it }
+            try {
+                mutator().also { entry.value = it }
+            } catch (t: Throwable) {
+                entry.value = null
+                throw t
+            }
         }
     }
 

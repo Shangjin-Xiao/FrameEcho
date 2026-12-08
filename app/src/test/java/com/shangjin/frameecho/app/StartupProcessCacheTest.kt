@@ -276,9 +276,37 @@ class StartupProcessCacheTest {
         writeJob2.join()
 
         val cached = store.load()
+        assertEquals(false, cached.rememberQuickSettings)
+        assertEquals(true, cached.isMuted)
+        assertEquals(true, cached.motionPhoto)
+        assertEquals(false, cached.preserveMetadata)
+        assertEquals("PNG", cached.format)
+        assertEquals(95, cached.quality)
+        assertEquals("concurrent_shot", cached.customFileName)
+        assertEquals("Movies", cached.exportDirectory)
+
         StartupProcessCache.resetForTest()
         val persisted = store.load()
         assertEquals(persisted, cached)
+    }
+
+    @Test
+    fun `StartupProcessCache invalidates entry if mutator throws or is cancelled`() = testScope.runTest {
+        val store = PreferenceDataStoreFactory.create(
+            scope = testScope,
+            produceFile = { tmpFolder.newFile("player_prefs_cancel.preferences_pb") }
+        )
+        val prefsStore = PlayerPreferencesStore(store)
+        assertEquals(true, prefsStore.load().rememberQuickSettings)
+        assertNotNull(prefsStore.peekCached())
+
+        val failed = runCatching {
+            StartupProcessCache.updatePlayerSettings(store) {
+                throw IllegalStateException("simulated failure after write")
+            }
+        }
+        assertTrue(failed.isFailure)
+        assertNull(prefsStore.peekCached())
     }
 
     @Test
