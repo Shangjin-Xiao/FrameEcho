@@ -896,14 +896,89 @@ class PlaybackControlsTest {
             "PlayerScreen root must not read PlayerSeekCoordinator.showBufferingIndicator directly",
             screenMethod.contains("getShowBufferingIndicator")
         )
+        assertFalse(
+            "PlayerScreen root must not construct ExoPlayer.Builder during empty-state composition",
+            screenMethod.contains("ExoPlayer\$Builder")
+        )
+        assertFalse(
+            "PlayerScreen root must not construct DefaultRenderersFactory during empty-state composition",
+            screenMethod.contains("DefaultRenderersFactory")
+        )
+        assertFalse(
+            "PlayerScreen root must not construct DefaultMediaSourceFactory during empty-state composition",
+            screenMethod.contains("DefaultMediaSourceFactory")
+        )
+        assertFalse(
+            "PlayerScreen root must not construct PlayerSeekCoordinator during empty-state composition",
+            screenMethod.contains("PlayerSeekCoordinator")
+        )
+
+        val activeSessionMethod = extractMethodSection(
+            playerScreenMain,
+            "private static final void ActiveVideoSessionContent("
+        )
+        assertTrue(
+            "ActiveVideoSessionContent must construct ExoPlayer via ExoPlayer.Builder",
+            activeSessionMethod.contains("ExoPlayer\$Builder")
+        )
+        assertTrue(
+            "ActiveVideoSessionContent must configure DefaultRenderersFactory",
+            activeSessionMethod.contains("DefaultRenderersFactory")
+        )
+        assertTrue(
+            "ActiveVideoSessionContent must configure DefaultMediaSourceFactory",
+            activeSessionMethod.contains("DefaultMediaSourceFactory")
+        )
+        assertTrue(
+            "ActiveVideoSessionContent must construct PlayerSeekCoordinator",
+            activeSessionMethod.contains("PlayerSeekCoordinator.\"<init>\"")
+        )
+        assertTrue(
+            "ActiveVideoSessionContent must register DisposableEffect for player cleanup",
+            activeSessionMethod.contains("EffectsKt.DisposableEffect")
+        )
+        assertFalse(
+            "ActiveVideoSessionContent root must not unbox playbackPositionState.value via Long.longValue",
+            activeSessionMethod.contains("Long.longValue")
+        )
+        assertFalse(
+            "ActiveVideoSessionContent root must not read PlayerSeekCoordinator.showBufferingIndicator directly",
+            activeSessionMethod.contains("getShowBufferingIndicator")
+        )
 
         // Audit every inner composable scope in PlayerScreenKt (TopBar, BottomBar, Scaffold Column,
         // ThumbnailTimeline outer Surface, etc.): none may unbox playbackPositionState.value directly
-        // or read showBufferingIndicator inside a composable scope.
+        // or read showBufferingIndicator inside a composable scope. Also verify that PlayerScreen's
+        // own inner scopes do not eagerly instantiate ExoPlayer/PlayerSeekCoordinator and that
+        // ActiveVideoSessionContent's DisposableEffect releases ExoPlayer on dispose.
         val innerScreenClasses = listInnerClassNames(playerScreenClass)
         assertTrue("Expected inner classes for PlayerScreenKt", innerScreenClasses.isNotEmpty())
         val innerScreenDisassemblies = splitByClass(javapClasses(innerScreenClasses))
+        var verifiedExoPlayerReleaseInDispose = false
         for ((classHeader, disassembly) in innerScreenDisassemblies) {
+            if (classHeader.contains("PlayerScreenKt\$PlayerScreen\$")) {
+                assertFalse(
+                    "$classHeader must not eagerly instantiate ExoPlayer.Builder",
+                    disassembly.contains("ExoPlayer\$Builder")
+                )
+                assertFalse(
+                    "$classHeader must not eagerly instantiate DefaultRenderersFactory",
+                    disassembly.contains("DefaultRenderersFactory")
+                )
+                assertFalse(
+                    "$classHeader must not eagerly instantiate DefaultMediaSourceFactory",
+                    disassembly.contains("DefaultMediaSourceFactory")
+                )
+                assertFalse(
+                    "$classHeader must not eagerly instantiate PlayerSeekCoordinator",
+                    disassembly.contains("PlayerSeekCoordinator.\"<init>\"")
+                )
+            }
+            if (classHeader.contains("PlayerScreenKt\$ActiveVideoSessionContent\$") &&
+                disassembly.contains("ExoPlayer.release")
+            ) {
+                verifiedExoPlayerReleaseInDispose = true
+            }
             for (line in disassembly.lines()) {
                 if (line.contains("invoke(") && line.contains("androidx.compose.runtime.Composer")) {
                     val section = extractMethodSection(disassembly, line.trim())
@@ -918,6 +993,10 @@ class PlaybackControlsTest {
                 }
             }
         }
+        assertTrue(
+            "Expected ActiveVideoSessionContent DisposableEffect inner class to invoke ExoPlayer.release()",
+            verifiedExoPlayerReleaseInDispose
+        )
 
         // Verify VideoSurface delegates showBufferingIndicator reads exclusively to BufferingIndicatorOverlay
         val videoSurfaceClass = "com.shangjin.frameecho.app.ui.player.components.VideoSurfaceKt"
