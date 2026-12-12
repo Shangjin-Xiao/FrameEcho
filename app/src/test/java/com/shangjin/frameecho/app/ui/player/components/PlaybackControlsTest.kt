@@ -896,14 +896,99 @@ class PlaybackControlsTest {
             "PlayerScreen root must not read PlayerSeekCoordinator.showBufferingIndicator directly",
             screenMethod.contains("getShowBufferingIndicator")
         )
+        assertFalse(
+            "PlayerScreen root must not construct ExoPlayer.Builder during empty-state composition",
+            screenMethod.contains("ExoPlayer\$Builder")
+        )
+        assertFalse(
+            "PlayerScreen root must not construct DefaultRenderersFactory during empty-state composition",
+            screenMethod.contains("DefaultRenderersFactory")
+        )
+        assertFalse(
+            "PlayerScreen root must not construct DefaultMediaSourceFactory during empty-state composition",
+            screenMethod.contains("DefaultMediaSourceFactory")
+        )
+        assertFalse(
+            "PlayerScreen root must not construct PlayerSeekCoordinator during empty-state composition",
+            screenMethod.contains("PlayerSeekCoordinator")
+        )
+
+        val activeSessionMethod = extractMethodSection(
+            playerScreenMain,
+            "private static final void ActiveVideoSessionContent("
+        )
+        assertTrue(
+            "ActiveVideoSessionContent must construct ExoPlayer via ExoPlayer.Builder",
+            activeSessionMethod.contains("ExoPlayer\$Builder")
+        )
+        assertTrue(
+            "ActiveVideoSessionContent must configure DefaultRenderersFactory",
+            activeSessionMethod.contains("DefaultRenderersFactory")
+        )
+        assertTrue(
+            "ActiveVideoSessionContent must configure DefaultMediaSourceFactory",
+            activeSessionMethod.contains("DefaultMediaSourceFactory")
+        )
+        assertTrue(
+            "ActiveVideoSessionContent must construct PlayerSeekCoordinator",
+            activeSessionMethod.contains("PlayerSeekCoordinator.\"<init>\"")
+        )
+        assertTrue(
+            "ActiveVideoSessionContent must register DisposableEffect for player cleanup",
+            activeSessionMethod.contains("EffectsKt.DisposableEffect")
+        )
+        assertFalse(
+            "ActiveVideoSessionContent root must not unbox playbackPositionState.value via Long.longValue",
+            activeSessionMethod.contains("Long.longValue")
+        )
+        assertFalse(
+            "ActiveVideoSessionContent root must not read PlayerSeekCoordinator.showBufferingIndicator directly",
+            activeSessionMethod.contains("getShowBufferingIndicator")
+        )
 
         // Audit every inner composable scope in PlayerScreenKt (TopBar, BottomBar, Scaffold Column,
         // ThumbnailTimeline outer Surface, etc.): none may unbox playbackPositionState.value directly
-        // or read showBufferingIndicator inside a composable scope.
+        // or read showBufferingIndicator inside a composable scope. Also verify that PlayerScreen's
+        // own inner scopes do not eagerly instantiate ExoPlayer/PlayerSeekCoordinator, that
+        // ActiveVideoSessionContent is invoked exclusively inside an `ifnull`-guarded
+        // `uiState.videoUri != null` branch (preventing unconditional fallback-URI mounting), and
+        // that ActiveVideoSessionContent's DisposableEffect releases ExoPlayer on dispose.
+        assertFalse(
+            "PlayerScreen root must not invoke ActiveVideoSessionContent directly",
+            screenMethod.contains("ActiveVideoSessionContent")
+        )
         val innerScreenClasses = listInnerClassNames(playerScreenClass)
         assertTrue("Expected inner classes for PlayerScreenKt", innerScreenClasses.isNotEmpty())
         val innerScreenDisassemblies = splitByClass(javapClasses(innerScreenClasses))
+        var verifiedExoPlayerReleaseInDispose = false
+        var activeSessionMountCallSites = 0
+        var verifiedGuardedActiveSessionMount = false
+        val bytecodeOffsetRegex = Regex("""^\s*(\d+):\s*(.+)$""")
+        val ifNullTargetRegex = Regex("""^ifnull\s+(\d+)\b""")
         for ((classHeader, disassembly) in innerScreenDisassemblies) {
+            if (classHeader.contains("PlayerScreenKt\$PlayerScreen\$")) {
+                assertFalse(
+                    "$classHeader must not eagerly instantiate ExoPlayer.Builder",
+                    disassembly.contains("ExoPlayer\$Builder")
+                )
+                assertFalse(
+                    "$classHeader must not eagerly instantiate DefaultRenderersFactory",
+                    disassembly.contains("DefaultRenderersFactory")
+                )
+                assertFalse(
+                    "$classHeader must not eagerly instantiate DefaultMediaSourceFactory",
+                    disassembly.contains("DefaultMediaSourceFactory")
+                )
+                assertFalse(
+                    "$classHeader must not eagerly instantiate PlayerSeekCoordinator",
+                    disassembly.contains("PlayerSeekCoordinator.\"<init>\"")
+                )
+            }
+            if (classHeader.contains("PlayerScreenKt\$ActiveVideoSessionContent\$") &&
+                disassembly.contains("ExoPlayer.release")
+            ) {
+                verifiedExoPlayerReleaseInDispose = true
+            }
             for (line in disassembly.lines()) {
                 if (line.contains("invoke(") && line.contains("androidx.compose.runtime.Composer")) {
                     val section = extractMethodSection(disassembly, line.trim())
@@ -915,9 +1000,96 @@ class PlaybackControlsTest {
                         "$classHeader composable scope must not read showBufferingIndicator directly",
                         section.contains("getShowBufferingIndicator")
                     )
+                    if (classHeader.contains("PlayerScreenKt\$PlayerScreen\$") &&
+                        section.contains("ActiveVideoSessionContent")
+                    ) {
+                        val instructions = section.lines().mapNotNull { sectionLine ->
+                            val match = bytecodeOffsetRegex.matchEntire(sectionLine) ?: return@mapNotNull null
+                            match.groupValues[1].toInt() to match.groupValues[2].trim()
+                        }
+                        val mountIndices = instructions.indices.filter { idx ->
+                            instructions[idx].second.contains("ActiveVideoSessionContent")
+                        }
+                        activeSessionMountCallSites += mountIndices.size
+                        for (mountIdx in mountIndices) {
+                            val mountOffset = instructions[mountIdx].first
+                            val getVideoUriIdx = (mountIdx - 1 downTo 0).firstOrNull { idx ->
+                                instructions[idx].second.contains("PlayerUiState.getVideoUri:()Landroid/net/Uri;")
+                            }
+                            assertTrue(
+                                "$classHeader must read PlayerUiState.getVideoUri() before mounting ActiveVideoSessionContent",
+                                getVideoUriIdx != null
+                            )
+                            val guardIdx = ((getVideoUriIdx!! + 1) until mountIdx).firstOrNull { idx ->
+                                ifNullTargetRegex.containsMatchIn(instructions[idx].second)
+                            }
+                            assertTrue(
+                                "$classHeader must guard ActiveVideoSessionContent with an `ifnull` check on uiState.videoUri",
+                                guardIdx != null
+                            )
+                            val betweenGetAndGuard = ((getVideoUriIdx + 1) until guardIdx!!).map { idx ->
+                                instructions[idx].second
+                            }
+                            assertTrue(
+                                "$classHeader must test uiState.videoUri directly without substituting a fallback Uri before `ifnull` (found: $betweenGetAndGuard)",
+                                betweenGetAndGuard.all { op ->
+                                    op.startsWith("astore") || op.startsWith("aload") || op.startsWith("dup")
+                                }
+                            )
+                            val skipTargetOffset = ifNullTargetRegex
+                                .find(instructions[guardIdx].second)!!
+                                .groupValues[1]
+                                .toInt()
+                            assertTrue(
+                                "$classHeader `ifnull` guard (target=$skipTargetOffset) must jump past ActiveVideoSessionContent (offset=$mountOffset) so empty state never mounts the player",
+                                skipTargetOffset > mountOffset
+                            )
+                            verifiedGuardedActiveSessionMount = true
+                        }
+                    }
                 }
             }
         }
+        assertEquals(
+            "Expected exactly one guarded ActiveVideoSessionContent call site inside PlayerScreen",
+            1,
+            activeSessionMountCallSites
+        )
+        assertTrue(
+            "Expected ActiveVideoSessionContent mount to be guarded by uiState.videoUri != null",
+            verifiedGuardedActiveSessionMount
+        )
+        assertTrue(
+            "Expected ActiveVideoSessionContent DisposableEffect inner class to invoke ExoPlayer.release()",
+            verifiedExoPlayerReleaseInDispose
+        )
+
+        // Verify ActiveVideoSessionContent's BackHandler stops and clears ExoPlayer before clearVideoUri()
+        // so audio cannot continue playing while waiting for recomposition to dispose the child.
+        val backHandlerHeader = playerScreenMain.lines().firstOrNull { line ->
+            line.contains("ActiveVideoSessionContent\$lambda") &&
+                line.contains("PlayerViewModel") &&
+                line.contains("ExoPlayer") &&
+                line.contains("PlayerSeekCoordinator") &&
+                !line.contains("HapticFeedback")
+        }
+        assertTrue(
+            "Expected to locate ActiveVideoSessionContent BackHandler lambda in PlayerScreenKt bytecode",
+            backHandlerHeader != null
+        )
+        val backHandlerSection = extractMethodSection(playerScreenMain, backHandlerHeader!!.trim())
+        val onVideoClearedPos = backHandlerSection.indexOf("PlayerSeekCoordinator.onVideoCleared")
+        val stopPos = backHandlerSection.indexOf("ExoPlayer.stop")
+        val clearItemsPos = backHandlerSection.indexOf("ExoPlayer.clearMediaItems")
+        val clearUriPos = backHandlerSection.indexOf("PlayerViewModel.clearVideoUri")
+        assertTrue("BackHandler must call seekCoordinator.onVideoCleared(exoPlayer)", onVideoClearedPos >= 0)
+        assertTrue("BackHandler must call exoPlayer.stop()", stopPos >= 0)
+        assertTrue("BackHandler must call exoPlayer.clearMediaItems()", clearItemsPos >= 0)
+        assertTrue("BackHandler must call viewModel.clearVideoUri()", clearUriPos >= 0)
+        assertTrue(
+            "BackHandler must stop and clear ExoPlayer before calling viewModel.clearVideoUri()",
+            onVideoClearedPos < clearUriPos && stopPos < clearUriPos && clearItemsPos < clearUriPos
+        )
 
         // Verify VideoSurface delegates showBufferingIndicator reads exclusively to BufferingIndicatorOverlay
         val videoSurfaceClass = "com.shangjin.frameecho.app.ui.player.components.VideoSurfaceKt"
