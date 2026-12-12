@@ -504,11 +504,15 @@ private fun ColumnScope.ActiveVideoSessionContent(
     }
 
     // Back handler: end external Intent session to return to caller app, or return to in-app home.
-    // Clearing videoUri unmounts this composable, which releases ExoPlayer via DisposableEffect.
+    // Stop and clear playback immediately so audio cannot linger while recomposition unmounts
+    // this composable, leaving final release() to DisposableEffect.onDispose.
     BackHandler(enabled = true) {
         if (uiState.isCapturing || uiState.isExporting) return@BackHandler
         val shouldExitExternalSession = uiState.isExternalSession
         isScrubbing = false
+        seekCoordinator.onVideoCleared(exoPlayer)
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
         viewModel.clearVideoUri()
         if (shouldExitExternalSession) {
             onExitExternalSession()
