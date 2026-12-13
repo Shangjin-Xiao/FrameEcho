@@ -1,0 +1,13 @@
+{
+  "name": "frameecho-scripts",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Asset generation scripts for FrameEcho",
+  "scripts": {
+    "banner": "node make_banner.js",
+    "test": "node --test make_banner.test.js"
+  },
+  "dependencies": {
+    "sharp": "^0.35.6"
+  }
+}
