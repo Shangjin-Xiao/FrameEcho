@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
@@ -53,7 +54,35 @@ import com.shangjin.frameecho.BuildConfig
 import com.shangjin.frameecho.R
 import com.shangjin.frameecho.app.ui.components.OnboardingManager
 import com.shangjin.frameecho.app.ui.components.TooltipWrapper
+import java.util.Locale
 import kotlinx.coroutines.launch
+
+private const val WEBSITE_BASE_URL = "https://frameecho.shangjinyun.cn"
+
+internal data class AboutWebsiteLinks(
+    val officialWebsiteUrl: String,
+    val officialWebsiteLabel: String,
+    val privacyPolicyUrl: String,
+    val privacyPolicyLabel: String
+)
+
+internal fun resolveAboutWebsiteLinks(locale: Locale): AboutWebsiteLinks {
+    return if (locale.language.equals("zh", ignoreCase = true)) {
+        AboutWebsiteLinks(
+            officialWebsiteUrl = "$WEBSITE_BASE_URL/",
+            officialWebsiteLabel = "frameecho.shangjinyun.cn",
+            privacyPolicyUrl = "$WEBSITE_BASE_URL/privacy",
+            privacyPolicyLabel = "frameecho.shangjinyun.cn/privacy"
+        )
+    } else {
+        AboutWebsiteLinks(
+            officialWebsiteUrl = "$WEBSITE_BASE_URL/en",
+            officialWebsiteLabel = "frameecho.shangjinyun.cn/en",
+            privacyPolicyUrl = "$WEBSITE_BASE_URL/privacy-en",
+            privacyPolicyLabel = "frameecho.shangjinyun.cn/privacy-en"
+        )
+    }
+}
 
 private val ModifierFillMaxWidth = Modifier.fillMaxWidth()
 private val ModifierHeight12 = Modifier.height(12.dp)
@@ -71,6 +100,12 @@ fun AboutScreen(
 ) {
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val activeLocale = remember(configuration) {
+        val locales = configuration.locales
+        if (!locales.isEmpty) locales[0] else Locale.getDefault()
+    }
+    val websiteLinks = remember(activeLocale) { resolveAboutWebsiteLinks(activeLocale) }
     val onboardingManager = remember { OnboardingManager(context) }
     val updatePreferences = remember {
         if (BuildConfig.ENABLE_IN_APP_UPDATE) UpdatePreferences(context) else null
@@ -287,7 +322,7 @@ fun AboutScreen(
                             headlineContent = { Text(stringResource(R.string.official_website)) },
                             supportingContent = {
                                 Text(
-                                    text = "frameecho.shangjinyun.cn",
+                                    text = websiteLinks.officialWebsiteLabel,
                                     color = MaterialTheme.colorScheme.primary,
                                     textDecoration = TextDecoration.Underline
                                 )
@@ -300,7 +335,30 @@ fun AboutScreen(
                                 )
                             },
                             modifier = Modifier.clickable(role = Role.Button) {
-                                uriHandler.openUri("https://frameecho.shangjinyun.cn")
+                                uriHandler.openUri(websiteLinks.officialWebsiteUrl)
+                            }
+                        )
+
+                        HorizontalDivider(modifier = ModifierPaddingHorizontal16)
+
+                        ListItem(
+                            headlineContent = { Text(stringResource(R.string.privacy_policy)) },
+                            supportingContent = {
+                                Text(
+                                    text = websiteLinks.privacyPolicyLabel,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    textDecoration = TextDecoration.Underline
+                                )
+                            },
+                            trailingContent = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            modifier = Modifier.clickable(role = Role.Button) {
+                                uriHandler.openUri(websiteLinks.privacyPolicyUrl)
                             }
                         )
 
