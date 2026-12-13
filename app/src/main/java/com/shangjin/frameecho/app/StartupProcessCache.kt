@@ -4,9 +4,9 @@ import androidx.annotation.VisibleForTesting
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import com.shangjin.frameecho.app.ui.player.PersistedPlayerSettings
-import java.util.WeakHashMap
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.WeakHashMap
 
 /**
  * Process-wide lightweight cache for startup lookups.
@@ -18,15 +18,14 @@ import kotlinx.coroutines.sync.withLock
  *   cannot publish stale snapshots out of transaction order.
  */
 internal object StartupProcessCache {
-
     data class OnboardingSnapshot(
         val seenSteps: Set<String>,
-        val legacyCompleted: Boolean
+        val legacyCompleted: Boolean,
     )
 
     private class StoreCacheEntry<T>(
         val mutex: Mutex = Mutex(),
-        @Volatile var value: T? = null
+        @Volatile var value: T? = null,
     )
 
     @Volatile
@@ -40,10 +39,11 @@ internal object StartupProcessCache {
 
     private fun <T> getOrCreateEntry(
         map: WeakHashMap<DataStore<Preferences>, StoreCacheEntry<T>>,
-        store: DataStore<Preferences>
-    ): StoreCacheEntry<T> = synchronized(map) {
-        map.getOrPut(store) { StoreCacheEntry() }
-    }
+        store: DataStore<Preferences>,
+    ): StoreCacheEntry<T> =
+        synchronized(map) {
+            map.getOrPut(store) { StoreCacheEntry() }
+        }
 
     fun getProtectedAppDirs(cacheKey: String): Set<String>? {
         if (cacheKey.isEmpty()) return null
@@ -51,18 +51,20 @@ internal object StartupProcessCache {
         return if (entry.first == cacheKey) entry.second else null
     }
 
-    fun putProtectedAppDirs(cacheKey: String, dirs: Set<String>) {
+    fun putProtectedAppDirs(
+        cacheKey: String,
+        dirs: Set<String>,
+    ) {
         if (cacheKey.isNotEmpty()) {
             protectedDirsEntry = cacheKey to dirs
         }
     }
 
-    fun getPlayerSettings(store: DataStore<Preferences>): PersistedPlayerSettings? =
-        synchronized(playerSettingsByStore) { playerSettingsByStore[store] }?.value
+    fun getPlayerSettings(store: DataStore<Preferences>): PersistedPlayerSettings? = synchronized(playerSettingsByStore) { playerSettingsByStore[store] }?.value
 
     suspend fun getOrLoadPlayerSettings(
         store: DataStore<Preferences>,
-        loader: suspend () -> PersistedPlayerSettings
+        loader: suspend () -> PersistedPlayerSettings,
     ): PersistedPlayerSettings {
         val entry = getOrCreateEntry(playerSettingsByStore, store)
         entry.value?.let { return it }
@@ -74,7 +76,7 @@ internal object StartupProcessCache {
 
     suspend fun updatePlayerSettings(
         store: DataStore<Preferences>,
-        mutator: suspend () -> PersistedPlayerSettings
+        mutator: suspend () -> PersistedPlayerSettings,
     ): PersistedPlayerSettings {
         val entry = getOrCreateEntry(playerSettingsByStore, store)
         return entry.mutex.withLock {
@@ -87,12 +89,11 @@ internal object StartupProcessCache {
         }
     }
 
-    fun getOnboardingSnapshot(store: DataStore<Preferences>): OnboardingSnapshot? =
-        synchronized(onboardingByStore) { onboardingByStore[store] }?.value
+    fun getOnboardingSnapshot(store: DataStore<Preferences>): OnboardingSnapshot? = synchronized(onboardingByStore) { onboardingByStore[store] }?.value
 
     suspend fun getOrLoadOnboardingSnapshot(
         store: DataStore<Preferences>,
-        loader: suspend () -> OnboardingSnapshot
+        loader: suspend () -> OnboardingSnapshot,
     ): OnboardingSnapshot {
         val entry = getOrCreateEntry(onboardingByStore, store)
         entry.value?.let { return it }
@@ -104,7 +105,7 @@ internal object StartupProcessCache {
 
     suspend fun updateOnboardingSnapshot(
         store: DataStore<Preferences>,
-        mutator: suspend () -> OnboardingSnapshot
+        mutator: suspend () -> OnboardingSnapshot,
     ): OnboardingSnapshot {
         val entry = getOrCreateEntry(onboardingByStore, store)
         return entry.mutex.withLock {

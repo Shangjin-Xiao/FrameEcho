@@ -47,7 +47,6 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayerSeekCoordinatorTest {
-
     companion object {
         @JvmStatic
         @BeforeClass
@@ -69,7 +68,7 @@ class PlayerSeekCoordinatorTest {
         initialPreviewLive: Boolean = false,
         withLooperBarrier: Boolean = false,
         syncDiscontinuityOnSeek: Boolean = false,
-        updatePosOnSeek: Boolean = false
+        updatePosOnSeek: Boolean = false,
     ) {
         var pos = initialPosMs
         var state = Player.STATE_READY
@@ -82,44 +81,47 @@ class PlayerSeekCoordinatorTest {
         val barriers = mutableListOf<PlayerMessage.Target>()
         lateinit var coord: PlayerSeekCoordinator
 
-        val player: ExoPlayer = mockk(relaxed = true) {
-            every { isPlaying } answers { playing }
-            every { playbackState } answers { state }
-            every { currentPosition } answers { pos }
-            if (withLooperBarrier) {
-                val mainLooper = mockk<Looper>(relaxed = true) {
-                    every { thread } returns Thread.currentThread()
+        val player: ExoPlayer =
+            mockk(relaxed = true) {
+                every { isPlaying } answers { playing }
+                every { playbackState } answers { state }
+                every { currentPosition } answers { pos }
+                if (withLooperBarrier) {
+                    val mainLooper =
+                        mockk<Looper>(relaxed = true) {
+                            every { thread } returns Thread.currentThread()
+                        }
+                    every { applicationLooper } returns mainLooper
+                    every { createMessage(any()) } answers {
+                        val t = firstArg<PlayerMessage.Target>()
+                        barriers.add(t)
+                        mockk<PlayerMessage>(relaxed = true) { every { target } returns t }
+                    }
                 }
-                every { applicationLooper } returns mainLooper
-                every { createMessage(any()) } answers {
-                    val t = firstArg<PlayerMessage.Target>()
-                    barriers.add(t)
-                    mockk<PlayerMessage>(relaxed = true) { every { target } returns t }
+                every { setScrubbingModeEnabled(any()) } answers { events.add("scrubMode(${firstArg<Boolean>()})") }
+                every { setSeekParameters(any()) } answers {
+                    events.add("seekParams(${if (firstArg<SeekParameters>() == SeekParameters.EXACT) "EXACT" else "CLOSEST_SYNC"})")
+                }
+                every { seekTo(any()) } answers {
+                    val t = firstArg<Long>()
+                    if (updatePosOnSeek) pos = t
+                    sought.add(t)
+                    events.add("seekTo($t)")
+                    if (emitDiscontinuityOnSeek) coord.onPositionDiscontinuity(Player.DISCONTINUITY_REASON_SEEK, t)
                 }
             }
-            every { setScrubbingModeEnabled(any()) } answers { events.add("scrubMode(${firstArg<Boolean>()})") }
-            every { setSeekParameters(any()) } answers {
-                events.add("seekParams(${if (firstArg<SeekParameters>() == SeekParameters.EXACT) "EXACT" else "CLOSEST_SYNC"})")
-            }
-            every { seekTo(any()) } answers {
-                val t = firstArg<Long>()
-                if (updatePosOnSeek) pos = t
-                sought.add(t)
-                events.add("seekTo($t)")
-                if (emitDiscontinuityOnSeek) coord.onPositionDiscontinuity(Player.DISCONTINUITY_REASON_SEEK, t)
-            }
-        }
 
         init {
-            coord = PlayerSeekCoordinator(
-                scope = scope,
-                isScrubPreviewLive = { previewLive },
-                onClearScrubPreview = {
-                    previewLive = false
-                    clearCalls++
-                    events.add("clearPreview")
-                }
-            )
+            coord =
+                PlayerSeekCoordinator(
+                    scope = scope,
+                    isScrubPreviewLive = { previewLive },
+                    onClearScrubPreview = {
+                        previewLive = false
+                        clearCalls++
+                        events.add("clearPreview")
+                    },
+                )
         }
 
         fun settle(posMs: Long = pos) {
@@ -130,12 +132,18 @@ class PlayerSeekCoordinatorTest {
             events.clear()
         }
 
-        fun startScrub(startMs: Long = pos, live: Boolean = previewLive) {
+        fun startScrub(
+            startMs: Long = pos,
+            live: Boolean = previewLive,
+        ) {
             coord.enableScrubbingMode(player, DEFAULT_SCRUBBING_MODE_PARAMETERS, startMs)
             previewLive = live
         }
 
-        fun release(targetMs: Long, resume: Boolean = false): ExactSeekOutcome {
+        fun release(
+            targetMs: Long,
+            resume: Boolean = false,
+        ): ExactSeekOutcome {
             coord.onScrubStateChanged(false, targetMs, false)
             return coord.onDragReleaseExactSeek(player, targetMs, resume)
         }
@@ -323,17 +331,18 @@ class PlayerSeekCoordinatorTest {
             h.settle(0L)
 
             val fineTargets = MutableSharedFlow<Long>(extraBufferCapacity = 8)
-            val fineJob = launch {
-                runScrubSeekPipeline(
-                    targetPositions = fineTargets,
-                    isFineScrubbing = true,
-                    initialAnchorPositionMs = 0L,
-                    isScrubPreviewLive = { false },
-                    onCoarseSeek = { h.coord.issueCoarseSeek(h.player, it) },
-                    onExactSeek = { h.coord.issueExactSeek(h.player, it, false) },
-                    elapsedRealtimeMs = { testScheduler.currentTime }
-                )
-            }
+            val fineJob =
+                launch {
+                    runScrubSeekPipeline(
+                        targetPositions = fineTargets,
+                        isFineScrubbing = true,
+                        initialAnchorPositionMs = 0L,
+                        isScrubPreviewLive = { false },
+                        onCoarseSeek = { h.coord.issueCoarseSeek(h.player, it) },
+                        onExactSeek = { h.coord.issueExactSeek(h.player, it, false) },
+                        elapsedRealtimeMs = { testScheduler.currentTime },
+                    )
+                }
             h.startScrub(0L)
             runCurrent()
             fineTargets.emit(33L)
@@ -350,20 +359,21 @@ class PlayerSeekCoordinatorTest {
             assertFalse(h.coord.isScrubbingModeActive)
 
             val coarseTargets = MutableSharedFlow<Long>(extraBufferCapacity = 16)
-            val coarseJob = launch {
-                runScrubSeekPipeline(
-                    targetPositions = coarseTargets,
-                    isFineScrubbing = false,
-                    initialAnchorPositionMs = 66L,
-                    isScrubPreviewLive = { h.previewLive },
-                    onCoarseSeek = { target ->
-                        h.coord.issueCoarseSeek(h.player, target)
-                        h.renderAt(40_000L)
-                    },
-                    onExactSeek = { h.coord.issueExactSeek(h.player, it, true) },
-                    elapsedRealtimeMs = { testScheduler.currentTime }
-                )
-            }
+            val coarseJob =
+                launch {
+                    runScrubSeekPipeline(
+                        targetPositions = coarseTargets,
+                        isFineScrubbing = false,
+                        initialAnchorPositionMs = 66L,
+                        isScrubPreviewLive = { h.previewLive },
+                        onCoarseSeek = { target ->
+                            h.coord.issueCoarseSeek(h.player, target)
+                            h.renderAt(40_000L)
+                        },
+                        onExactSeek = { h.coord.issueExactSeek(h.player, it, true) },
+                        elapsedRealtimeMs = { testScheduler.currentTime },
+                    )
+                }
             h.startScrub(66L, live = true)
             runCurrent()
             coarseTargets.emit(40_100L)
@@ -418,7 +428,7 @@ class PlayerSeekCoordinatorTest {
                 vm.setDependenciesForTesting(
                     extractor = mockk<FrameExtractor>(relaxed = true),
                     exporter = mockk<FrameExporter>(relaxed = true),
-                    scrubPreviewExtractorFactory = { extractor }
+                    scrubPreviewExtractorFactory = { extractor },
                 )
 
                 vm.setVideoUri(mockk<Uri>())
@@ -787,17 +797,18 @@ class PlayerSeekCoordinatorTest {
 
             val targets = MutableSharedFlow<Long>(extraBufferCapacity = 8)
             val coarseSeeks = mutableListOf<Long>()
-            val pipelineJob = launch {
-                runScrubSeekPipeline(
-                    targetPositions = targets,
-                    isFineScrubbing = false,
-                    initialAnchorPositionMs = h.coord.lastAnchorPositionMs,
-                    isScrubPreviewLive = { true },
-                    onCoarseSeek = { coarseSeeks.add(it) },
-                    onExactSeek = {},
-                    elapsedRealtimeMs = { testScheduler.currentTime }
-                )
-            }
+            val pipelineJob =
+                launch {
+                    runScrubSeekPipeline(
+                        targetPositions = targets,
+                        isFineScrubbing = false,
+                        initialAnchorPositionMs = h.coord.lastAnchorPositionMs,
+                        isScrubPreviewLive = { true },
+                        onCoarseSeek = { coarseSeeks.add(it) },
+                        onExactSeek = {},
+                        elapsedRealtimeMs = { testScheduler.currentTime },
+                    )
+                }
             runCurrent()
             targets.emit(25_200L)
             advanceTimeBy(PREVIEW_GOP_DECEL_PREWARM_DELAY_MS + 10L)

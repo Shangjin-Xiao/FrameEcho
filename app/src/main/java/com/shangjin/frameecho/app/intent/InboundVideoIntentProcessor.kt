@@ -22,7 +22,7 @@ import java.util.WeakHashMap
  */
 enum class InboundVideoError {
     UNSUPPORTED_FORMAT,
-    ACCESS_FAILED
+    ACCESS_FAILED,
 }
 
 /**
@@ -30,8 +30,14 @@ enum class InboundVideoError {
  */
 sealed interface InboundVideoResult {
     data object Ignored : InboundVideoResult
-    data class Valid(val uri: Uri) : InboundVideoResult
-    data class Invalid(val error: InboundVideoError) : InboundVideoResult
+
+    data class Valid(
+        val uri: Uri,
+    ) : InboundVideoResult
+
+    data class Invalid(
+        val error: InboundVideoError,
+    ) : InboundVideoResult
 }
 
 /**
@@ -42,12 +48,12 @@ sealed interface InboundVideoEvent {
 
     data class OpenVideo(
         override val id: Long,
-        val uri: Uri
+        val uri: Uri,
     ) : InboundVideoEvent
 
     data class Error(
         override val id: Long,
-        val error: InboundVideoError
+        val error: InboundVideoError,
     ) : InboundVideoEvent
 }
 
@@ -57,8 +63,15 @@ sealed interface InboundVideoEvent {
  */
 sealed interface ClaimedInboundIntent {
     data object Ignored : ClaimedInboundIntent
-    data class Candidate(val uri: Uri?, val declaredMimeType: String?) : ClaimedInboundIntent
-    data class ExtractionError(val error: InboundVideoError) : ClaimedInboundIntent
+
+    data class Candidate(
+        val uri: Uri?,
+        val declaredMimeType: String?,
+    ) : ClaimedInboundIntent
+
+    data class ExtractionError(
+        val error: InboundVideoError,
+    ) : ClaimedInboundIntent
 }
 
 /**
@@ -74,9 +87,8 @@ sealed interface ClaimedInboundIntent {
  */
 class InboundVideoIntentProcessor(
     private val fdPathResolver: (ParcelFileDescriptor) -> String? = ::defaultResolveFdPath,
-    private val videoTrackVerifier: (Context, Uri) -> Boolean = ::defaultVerifyHasVideoTrack
+    private val videoTrackVerifier: (Context, Uri) -> Boolean = ::defaultVerifyHasVideoTrack,
 ) {
-
     private val consumedIntents: MutableSet<Intent> =
         Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
 
@@ -90,9 +102,10 @@ class InboundVideoIntentProcessor(
             "com.shangjin.frameecho.state.INITIAL_INTENT_KEY"
         private const val DELETED_FD_SUFFIX = " (deleted)"
         private val HEX_DIGITS = "0123456789abcdef".toCharArray()
-        private val SHA256_DIGEST = object : ThreadLocal<MessageDigest>() {
-            override fun initialValue(): MessageDigest = MessageDigest.getInstance("SHA-256")
-        }
+        private val SHA256_DIGEST =
+            object : ThreadLocal<MessageDigest>() {
+                override fun initialValue(): MessageDigest = MessageDigest.getInstance("SHA-256")
+            }
 
         private fun encodeLowerHex(bytes: ByteArray): String {
             val out = CharArray(bytes.size * 2)
@@ -126,7 +139,10 @@ class InboundVideoIntentProcessor(
             }.getOrNull()
         }
 
-        internal fun defaultVerifyHasVideoTrack(context: Context, uri: Uri): Boolean {
+        internal fun defaultVerifyHasVideoTrack(
+            context: Context,
+            uri: Uri,
+        ): Boolean {
             val retriever = MediaMetadataRetriever()
             return try {
                 retriever.setDataSource(context, uri)
@@ -167,20 +183,21 @@ class InboundVideoIntentProcessor(
 
         internal fun isPathInsideProtectedDirs(
             candidatePath: String,
-            protectedDirs: Set<String>
+            protectedDirs: Set<String>,
         ): Boolean {
             if (protectedDirs.isEmpty()) return false
             val cleaned = candidatePath.trim().removeSuffix(DELETED_FD_SUFFIX)
             if (cleaned.isEmpty()) return false
 
-            val candidates = buildSet {
-                val lexical = normalizeLexicalPath(cleaned)
-                if (lexical.isNotEmpty()) add(lexical)
-                runCatching { File(cleaned).canonicalPath }
-                    .getOrNull()
-                    ?.takeIf { it.isNotEmpty() }
-                    ?.let { add(it.trimEnd('/').ifEmpty { "/" }) }
-            }
+            val candidates =
+                buildSet {
+                    val lexical = normalizeLexicalPath(cleaned)
+                    if (lexical.isNotEmpty()) add(lexical)
+                    runCatching { File(cleaned).canonicalPath }
+                        .getOrNull()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { add(it.trimEnd('/').ifEmpty { "/" }) }
+                }
 
             return candidates.any { candidate ->
                 protectedDirs.any { dir ->
@@ -190,14 +207,16 @@ class InboundVideoIntentProcessor(
         }
     }
 
-    private fun resolveInboundUri(intent: Intent, action: String): Uri? {
-        return when (action) {
+    private fun resolveInboundUri(
+        intent: Intent,
+        action: String,
+    ): Uri? =
+        when (action) {
             Intent.ACTION_VIEW -> intent.data ?: extractFirstClipDataUri(intent)
             Intent.ACTION_SEND ->
                 extractStreamExtraUri(intent) ?: extractFirstClipDataUri(intent) ?: intent.data
             else -> null
         }
-    }
 
     /**
      * Computes a fixed-size comparison digest for an inbound `ACTION_VIEW` / `ACTION_SEND` intent
@@ -210,16 +229,18 @@ class InboundVideoIntentProcessor(
         if (action != Intent.ACTION_VIEW && action != Intent.ACTION_SEND) {
             return null
         }
-        val uriText = try {
-            resolveInboundUri(intent, action)?.toString().orEmpty()
-        } catch (_: RuntimeException) {
-            ""
-        }
-        val typeText = try {
-            intent.type.orEmpty()
-        } catch (_: RuntimeException) {
-            ""
-        }
+        val uriText =
+            try {
+                resolveInboundUri(intent, action)?.toString().orEmpty()
+            } catch (ignored: RuntimeException) {
+                ""
+            }
+        val typeText =
+            try {
+                intent.type.orEmpty()
+            } catch (ignored: RuntimeException) {
+                ""
+            }
         val encoded = "${action.length}:$action|${uriText.length}:$uriText|${typeText.length}:$typeText"
         val md = SHA256_DIGEST.get() ?: MessageDigest.getInstance("SHA-256")
         md.reset()
@@ -233,7 +254,7 @@ class InboundVideoIntentProcessor(
     fun shouldDispatchInitialIntent(
         savedInitialIntentHandled: Boolean,
         savedHandledIntentKey: String?,
-        intent: Intent?
+        intent: Intent?,
     ): Boolean {
         val currentKey = buildIntentKey(intent) ?: return false
         if (!savedInitialIntentHandled) return true
@@ -244,7 +265,10 @@ class InboundVideoIntentProcessor(
      * Synchronously inspects and claims an external video [Intent] on the caller thread,
      * marking it consumed so subsequent configuration changes or history launches ignore it.
      */
-    fun claimIntent(context: Context, intent: Intent?): ClaimedInboundIntent {
+    fun claimIntent(
+        context: Context,
+        intent: Intent?,
+    ): ClaimedInboundIntent {
         if (intent == null) return ClaimedInboundIntent.Ignored
         val action = intent.action ?: return ClaimedInboundIntent.Ignored
         if (action != Intent.ACTION_VIEW && action != Intent.ACTION_SEND) {
@@ -254,13 +278,14 @@ class InboundVideoIntentProcessor(
             return ClaimedInboundIntent.Ignored
         }
 
-        val alreadyConsumedFlag = try {
-            intent.getBooleanExtra(EXTRA_INBOUND_VIDEO_CONSUMED, false)
-        } catch (e: RuntimeException) {
-            LogUtils.w(context, TAG, "Malformed inbound intent extras", e)
-            consumedIntents.add(intent)
-            return ClaimedInboundIntent.ExtractionError(InboundVideoError.ACCESS_FAILED)
-        }
+        val alreadyConsumedFlag =
+            try {
+                intent.getBooleanExtra(EXTRA_INBOUND_VIDEO_CONSUMED, false)
+            } catch (e: RuntimeException) {
+                LogUtils.w(context, TAG, "Malformed inbound intent extras", e)
+                consumedIntents.add(intent)
+                return ClaimedInboundIntent.ExtractionError(InboundVideoError.ACCESS_FAILED)
+            }
         if (alreadyConsumedFlag || !consumedIntents.add(intent)) {
             return ClaimedInboundIntent.Ignored
         }
@@ -284,22 +309,28 @@ class InboundVideoIntentProcessor(
      * Validates a previously [claimIntent]-claimed candidate against URI scheme, private directory
      * confinement, MIME type, and `ContentResolver` readability.
      */
-    fun validateClaimed(context: Context, claimed: ClaimedInboundIntent): InboundVideoResult {
-        return when (claimed) {
+    fun validateClaimed(
+        context: Context,
+        claimed: ClaimedInboundIntent,
+    ): InboundVideoResult =
+        when (claimed) {
             ClaimedInboundIntent.Ignored -> InboundVideoResult.Ignored
             is ClaimedInboundIntent.ExtractionError -> InboundVideoResult.Invalid(claimed.error)
-            is ClaimedInboundIntent.Candidate -> validateCandidateUri(
-                context = context,
-                uri = claimed.uri,
-                declaredMimeType = claimed.declaredMimeType
-            )
+            is ClaimedInboundIntent.Candidate ->
+                validateCandidateUri(
+                    context = context,
+                    uri = claimed.uri,
+                    declaredMimeType = claimed.declaredMimeType,
+                )
         }
-    }
 
     /**
      * Convenience entry point performing both single-consumption claiming and full validation.
      */
-    fun process(context: Context, intent: Intent?): InboundVideoResult {
+    fun process(
+        context: Context,
+        intent: Intent?,
+    ): InboundVideoResult {
         val claimed = claimIntent(context, intent)
         return validateClaimed(context, claimed)
     }
@@ -307,7 +338,7 @@ class InboundVideoIntentProcessor(
     private fun validateCandidateUri(
         context: Context,
         uri: Uri?,
-        declaredMimeType: String?
+        declaredMimeType: String?,
     ): InboundVideoResult {
         if (uri == null) {
             LogUtils.w(context, TAG, "Rejected inbound video intent with missing URI")
@@ -328,66 +359,71 @@ class InboundVideoIntentProcessor(
         }
 
         val resolver = context.contentResolver
-        val resolvedMimeType = try {
-            resolver.getType(uri)
-        } catch (e: SecurityException) {
-            LogUtils.w(context, TAG, "SecurityException querying inbound URI MIME type", e)
-            return InboundVideoResult.Invalid(InboundVideoError.ACCESS_FAILED)
-        } catch (e: Exception) {
-            LogUtils.w(context, TAG, "Failed to query inbound URI MIME type", e)
-            null
-        }
+        val resolvedMimeType =
+            try {
+                resolver.getType(uri)
+            } catch (e: SecurityException) {
+                LogUtils.w(context, TAG, "SecurityException querying inbound URI MIME type", e)
+                return InboundVideoResult.Invalid(InboundVideoError.ACCESS_FAILED)
+            } catch (e: Exception) {
+                LogUtils.w(context, TAG, "Failed to query inbound URI MIME type", e)
+                null
+            }
 
-        val requiresTrackProbe = when {
-            resolvedMimeType != null -> {
-                when {
-                    isVideoMimeType(resolvedMimeType) -> false
-                    isOctetStreamMimeType(resolvedMimeType) && isVideoMimeType(declaredMimeType) -> true
-                    else -> {
-                        LogUtils.w(context, TAG, "Rejected inbound URI with non-video MIME type")
+        val requiresTrackProbe =
+            when {
+                resolvedMimeType != null -> {
+                    when {
+                        isVideoMimeType(resolvedMimeType) -> false
+                        isOctetStreamMimeType(resolvedMimeType) && isVideoMimeType(declaredMimeType) -> true
+                        else -> {
+                            LogUtils.w(context, TAG, "Rejected inbound URI with non-video MIME type")
+                            return InboundVideoResult.Invalid(InboundVideoError.UNSUPPORTED_FORMAT)
+                        }
+                    }
+                }
+                declaredMimeType != null -> {
+                    if (isVideoMimeType(declaredMimeType)) {
+                        false
+                    } else {
+                        LogUtils.w(context, TAG, "Rejected inbound intent with non-video declared MIME type")
                         return InboundVideoResult.Invalid(InboundVideoError.UNSUPPORTED_FORMAT)
                     }
                 }
+                else -> true
             }
-            declaredMimeType != null -> {
-                if (isVideoMimeType(declaredMimeType)) {
-                    false
-                } else {
-                    LogUtils.w(context, TAG, "Rejected inbound intent with non-video declared MIME type")
-                    return InboundVideoResult.Invalid(InboundVideoError.UNSUPPORTED_FORMAT)
-                }
-            }
-            else -> true
-        }
 
-        val openedDescriptor = try {
-            openReadOnlyDescriptor(resolver, uri)
-        } catch (e: SecurityException) {
-            LogUtils.w(context, TAG, "SecurityException opening inbound video URI", e)
-            return InboundVideoResult.Invalid(InboundVideoError.ACCESS_FAILED)
-        } catch (e: Exception) {
-            LogUtils.w(context, TAG, "Failed to open inbound video URI", e)
-            return InboundVideoResult.Invalid(InboundVideoError.ACCESS_FAILED)
-        }
+        val openedDescriptor =
+            try {
+                openReadOnlyDescriptor(resolver, uri)
+            } catch (e: SecurityException) {
+                LogUtils.w(context, TAG, "SecurityException opening inbound video URI", e)
+                return InboundVideoResult.Invalid(InboundVideoError.ACCESS_FAILED)
+            } catch (e: Exception) {
+                LogUtils.w(context, TAG, "Failed to open inbound video URI", e)
+                return InboundVideoResult.Invalid(InboundVideoError.ACCESS_FAILED)
+            }
 
         if (openedDescriptor == null) {
             LogUtils.w(context, TAG, "ContentResolver returned null descriptor for inbound URI")
             return InboundVideoResult.Invalid(InboundVideoError.ACCESS_FAILED)
         }
 
-        val pointsToPrivateAppDir = try {
-            val pfd = openedDescriptor.parcelFileDescriptor
-            val resolvedPath = if (pfd != null) {
-                runCatching { fdPathResolver(pfd) }.getOrNull()
-            } else {
-                null
+        val pointsToPrivateAppDir =
+            try {
+                val pfd = openedDescriptor.parcelFileDescriptor
+                val resolvedPath =
+                    if (pfd != null) {
+                        runCatching { fdPathResolver(pfd) }.getOrNull()
+                    } else {
+                        null
+                    }
+                resolvedPath != null &&
+                    resolvedPath.startsWith("/") &&
+                    isPathInsideProtectedDirs(resolvedPath, protectedDirs)
+            } finally {
+                openedDescriptor.closeQuietly()
             }
-            resolvedPath != null &&
-                resolvedPath.startsWith("/") &&
-                isPathInsideProtectedDirs(resolvedPath, protectedDirs)
-        } finally {
-            openedDescriptor.closeQuietly()
-        }
 
         if (pointsToPrivateAppDir) {
             LogUtils.w(context, TAG, "Blocked inbound URI descriptor pointing to private app directory")
@@ -395,15 +431,16 @@ class InboundVideoIntentProcessor(
         }
 
         if (requiresTrackProbe) {
-            val hasVideoTrack = try {
-                videoTrackVerifier(context, uri)
-            } catch (e: SecurityException) {
-                LogUtils.w(context, TAG, "SecurityException probing inbound video tracks", e)
-                return InboundVideoResult.Invalid(InboundVideoError.ACCESS_FAILED)
-            } catch (e: Exception) {
-                LogUtils.w(context, TAG, "Failed to probe inbound video tracks", e)
-                false
-            }
+            val hasVideoTrack =
+                try {
+                    videoTrackVerifier(context, uri)
+                } catch (e: SecurityException) {
+                    LogUtils.w(context, TAG, "SecurityException probing inbound video tracks", e)
+                    return InboundVideoResult.Invalid(InboundVideoError.ACCESS_FAILED)
+                } catch (e: Exception) {
+                    LogUtils.w(context, TAG, "Failed to probe inbound video tracks", e)
+                    false
+                }
             if (!hasVideoTrack) {
                 LogUtils.w(context, TAG, "Rejected inbound URI without decodable video track")
                 return InboundVideoResult.Invalid(InboundVideoError.UNSUPPORTED_FORMAT)
@@ -413,9 +450,7 @@ class InboundVideoIntentProcessor(
         return InboundVideoResult.Valid(uri)
     }
 
-    private fun extractStreamExtraUri(intent: Intent): Uri? {
-        return IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-    }
+    private fun extractStreamExtraUri(intent: Intent): Uri? = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
 
     private fun extractFirstClipDataUri(intent: Intent): Uri? {
         val clipData = intent.clipData ?: return null
@@ -426,7 +461,7 @@ class InboundVideoIntentProcessor(
     @SuppressLint("SdCardPath")
     internal fun collectProtectedAppDirs(
         context: Context,
-        resolveCanonicalPath: (File) -> String? = { it.canonicalPath }
+        resolveCanonicalPath: (File) -> String? = { it.canonicalPath },
     ): Set<String> {
         val appDataDir = runCatching { context.applicationInfo?.dataDir }.getOrNull().orEmpty()
         val deviceProtectedDir = runCatching { context.applicationInfo?.deviceProtectedDataDir }.getOrNull().orEmpty()
@@ -434,30 +469,32 @@ class InboundVideoIntentProcessor(
         val filesParentDir = runCatching { context.filesDir?.parentFile?.path }.getOrNull().orEmpty()
         val cacheParentDir = runCatching { context.cacheDir?.parentFile?.path }.getOrNull().orEmpty()
         val pkgName = runCatching { context.packageName }.getOrNull().orEmpty()
-        val cacheKey = if (
-            appDataDir.isNotEmpty() ||
-            deviceProtectedDir.isNotEmpty() ||
-            contextDataDir.isNotEmpty() ||
-            filesParentDir.isNotEmpty() ||
-            cacheParentDir.isNotEmpty() ||
-            pkgName.isNotEmpty()
-        ) {
-            listOf(
-                appDataDir,
-                deviceProtectedDir,
-                contextDataDir,
-                filesParentDir,
-                cacheParentDir,
-                pkgName
-            ).joinToString("\u0000")
-        } else {
-            ""
-        }
+        val cacheKey =
+            if (
+                appDataDir.isNotEmpty() ||
+                deviceProtectedDir.isNotEmpty() ||
+                contextDataDir.isNotEmpty() ||
+                filesParentDir.isNotEmpty() ||
+                cacheParentDir.isNotEmpty() ||
+                pkgName.isNotEmpty()
+            ) {
+                listOf(
+                    appDataDir,
+                    deviceProtectedDir,
+                    contextDataDir,
+                    filesParentDir,
+                    cacheParentDir,
+                    pkgName,
+                ).joinToString("\u0000")
+            } else {
+                ""
+            }
         StartupProcessCache.getProtectedAppDirs(cacheKey)?.let { return it }
 
         // Primary paths come from Context APIs (handling multi-user / work profiles),
         // supplemented with legacy /data/data and /data/user/0 aliases as defense-in-depth.
         val uniqueLexicalDirs = LinkedHashSet<String>(8)
+
         fun addCandidate(path: String?) {
             if (path.isNullOrBlank()) return
             val lexical = normalizeLexicalPath(path).trimEnd('/').ifEmpty { "/" }
@@ -476,21 +513,22 @@ class InboundVideoIntentProcessor(
         }
 
         var allCanonicalResolved = true
-        val resolved = buildSet {
-            for (lexical in uniqueLexicalDirs) {
-                add(lexical)
-                val canonicalResult = runCatching { resolveCanonicalPath(File(lexical)) }
-                val canonicalPath = canonicalResult.getOrNull()
-                if (canonicalResult.isFailure || canonicalPath == null) {
-                    allCanonicalResolved = false
-                } else {
-                    canonicalPath
-                        .trimEnd('/')
-                        .takeIf { it.isNotEmpty() && it != "/" }
-                        ?.let { add(it) }
+        val resolved =
+            buildSet {
+                for (lexical in uniqueLexicalDirs) {
+                    add(lexical)
+                    val canonicalResult = runCatching { resolveCanonicalPath(File(lexical)) }
+                    val canonicalPath = canonicalResult.getOrNull()
+                    if (canonicalResult.isFailure || canonicalPath == null) {
+                        allCanonicalResolved = false
+                    } else {
+                        canonicalPath
+                            .trimEnd('/')
+                            .takeIf { it.isNotEmpty() && it != "/" }
+                            ?.let { add(it) }
+                    }
                 }
             }
-        }
         if (allCanonicalResolved) {
             StartupProcessCache.putProtectedAppDirs(cacheKey, resolved)
         }
@@ -499,7 +537,7 @@ class InboundVideoIntentProcessor(
 
     private class OpenedDescriptor(
         val parcelFileDescriptor: ParcelFileDescriptor?,
-        private val closeable: AutoCloseable
+        private val closeable: AutoCloseable,
     ) {
         fun closeQuietly() {
             runCatching { closeable.close() }
@@ -508,7 +546,7 @@ class InboundVideoIntentProcessor(
 
     private fun openReadOnlyDescriptor(
         resolver: ContentResolver,
-        uri: Uri
+        uri: Uri,
     ): OpenedDescriptor? {
         val afd = resolver.openAssetFileDescriptor(uri, "r")
         if (afd != null) {

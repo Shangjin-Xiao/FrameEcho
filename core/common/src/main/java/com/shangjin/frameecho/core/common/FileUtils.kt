@@ -7,8 +7,10 @@ import java.util.Locale
  * Common file utilities.
  */
 object FileUtils {
-
-    private class CachedZeroDigit(val locale: Locale, val isAsciiZero: Boolean)
+    private class CachedZeroDigit(
+        val locale: Locale,
+        val isAsciiZero: Boolean,
+    )
 
     @Volatile
     private var cachedZeroDigit: CachedZeroDigit? = null
@@ -88,12 +90,18 @@ object FileUtils {
         return sb.toString()
     }
 
-    private fun appendTwoDigits(sb: StringBuilder, value: Int) {
+    private fun appendTwoDigits(
+        sb: StringBuilder,
+        value: Int,
+    ) {
         sb.append(('0'.code + (value / 10)).toChar())
         sb.append(('0'.code + (value % 10)).toChar())
     }
 
-    private fun appendThreeDigits(sb: StringBuilder, value: Int) {
+    private fun appendThreeDigits(
+        sb: StringBuilder,
+        value: Int,
+    ) {
         sb.append(('0'.code + (value / 100)).toChar())
         sb.append(('0'.code + ((value / 10) % 10)).toChar())
         sb.append(('0'.code + (value % 10)).toChar())

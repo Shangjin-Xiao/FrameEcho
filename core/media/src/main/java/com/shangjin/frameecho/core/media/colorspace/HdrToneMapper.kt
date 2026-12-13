@@ -2,7 +2,6 @@ package com.shangjin.frameecho.core.media.colorspace
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.ColorSpace as AndroidColorSpace
 import android.graphics.Paint
 import android.os.Build
 import androidx.annotation.RequiresApi
@@ -18,6 +17,7 @@ import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import android.graphics.ColorSpace as AndroidColorSpace
 
 /**
  * Perceptual HDR-to-SDR tone-mapping and color-gamut conversion engine.
@@ -41,13 +41,12 @@ import kotlin.math.pow
  *    (`isDither = true`) to suppress 8-bit gradient banding.
  */
 object HdrToneMapper {
-
     // SMPTE ST 2084 (PQ) constants
-    private const val PQ_M1 = 2610.0 / 16384.0          // 0.1593017578125
+    private const val PQ_M1 = 2610.0 / 16384.0 // 0.1593017578125
     private const val PQ_M2 = (2523.0 / 4096.0) * 128.0 // 78.84375
-    private const val PQ_C1 = 3424.0 / 4096.0           // 0.8359375
-    private const val PQ_C2 = (2413.0 / 4096.0) * 32.0  // 18.8515625
-    private const val PQ_C3 = (2392.0 / 4096.0) * 32.0  // 18.6875
+    private const val PQ_C1 = 3424.0 / 4096.0 // 0.8359375
+    private const val PQ_C2 = (2413.0 / 4096.0) * 32.0 // 18.8515625
+    private const val PQ_C3 = (2392.0 / 4096.0) * 32.0 // 18.6875
     private const val PQ_MAX_NITS = 10_000f
 
     // ARIB STD-B67 / ITU-R BT.2100 (HLG) constants
@@ -79,16 +78,73 @@ object HdrToneMapper {
     }
 
     // Standard 8x8 Bayer threshold matrix (0..63) for sub-LSB ordered spatial dithering.
-    private val BAYER_8X8 = intArrayOf(
-         0, 32,  8, 40,  2, 34, 10, 42,
-        48, 16, 56, 24, 50, 18, 58, 26,
-        12, 44,  4, 36, 14, 46,  6, 38,
-        60, 28, 52, 20, 62, 30, 54, 22,
-         3, 35, 11, 43,  1, 33,  9, 41,
-        51, 19, 59, 27, 49, 17, 57, 25,
-        15, 47,  7, 39, 13, 45,  5, 37,
-        63, 31, 55, 23, 61, 29, 53, 21
-    )
+    private val BAYER_8X8 =
+        intArrayOf(
+            0,
+            32,
+            8,
+            40,
+            2,
+            34,
+            10,
+            42,
+            48,
+            16,
+            56,
+            24,
+            50,
+            18,
+            58,
+            26,
+            12,
+            44,
+            4,
+            36,
+            14,
+            46,
+            6,
+            38,
+            60,
+            28,
+            52,
+            20,
+            62,
+            30,
+            54,
+            22,
+            3,
+            35,
+            11,
+            43,
+            1,
+            33,
+            9,
+            41,
+            51,
+            19,
+            59,
+            27,
+            49,
+            17,
+            57,
+            25,
+            15,
+            47,
+            7,
+            39,
+            13,
+            45,
+            5,
+            37,
+            63,
+            31,
+            55,
+            23,
+            61,
+            29,
+            53,
+            21,
+        )
 
     private val srgbColorSpace: AndroidColorSpace? by lazy {
         safeGetNamedColorSpace(AndroidColorSpace.Named.SRGB)
@@ -125,7 +181,7 @@ object HdrToneMapper {
         EXPLICIT_HDR_PQ,
         EXPLICIT_HDR_HLG,
         STANDARD_SRGB,
-        OTHER_SDR
+        OTHER_SDR,
     }
 
     private enum class F16SignalEncoding {
@@ -134,7 +190,7 @@ object HdrToneMapper {
         EXTENDED_SRGB,
         LINEAR_EXTENDED_SRGB,
         SCENE_LINEAR,
-        SRGB
+        SRGB,
     }
 
     /**
@@ -149,13 +205,16 @@ object HdrToneMapper {
     fun process(
         bitmap: Bitmap,
         colorSpaceInfo: ColorSpaceInfo,
-        isAlreadyToneMapped: Boolean = false
+        isAlreadyToneMapped: Boolean = false,
     ): Bitmap {
         if (!colorSpaceInfo.isHdr || isAlreadyToneMapped) return bitmap
         return toneMapToSdr(bitmap, colorSpaceInfo)
     }
 
-    private fun toneMapToSdr(bitmap: Bitmap, colorSpaceInfo: ColorSpaceInfo): Bitmap {
+    private fun toneMapToSdr(
+        bitmap: Bitmap,
+        colorSpaceInfo: ColorSpaceInfo,
+    ): Bitmap {
         val width = bitmap.width
         val height = bitmap.height
         if (width <= 0 || height <= 0) return bitmap
@@ -170,23 +229,26 @@ object HdrToneMapper {
 
         var tempSoftwareBitmap: Bitmap? = null
         return try {
-            val working = if (bitmap.config == Bitmap.Config.HARDWARE) {
-                val copied = bitmap.copy(Bitmap.Config.RGBA_F16, false)
-                    ?: bitmap.copy(Bitmap.Config.ARGB_8888, false)
-                    ?: return bitmap
-                if (copied !== bitmap) {
-                    tempSoftwareBitmap = copied
+            val working =
+                if (bitmap.config == Bitmap.Config.HARDWARE) {
+                    val copied =
+                        bitmap.copy(Bitmap.Config.RGBA_F16, false)
+                            ?: bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                            ?: return bitmap
+                    if (copied !== bitmap) {
+                        tempSoftwareBitmap = copied
+                    }
+                    copied
+                } else {
+                    bitmap
                 }
-                copied
-            } else {
-                bitmap
-            }
 
-            val csClass = if (working === bitmap) {
-                initialCsClass
-            } else {
-                classifyBitmapColorSpace(working)
-            }
+            val csClass =
+                if (working === bitmap) {
+                    initialCsClass
+                } else {
+                    classifyBitmapColorSpace(working)
+                }
 
             when (csClass) {
                 BitmapColorSpaceClass.STANDARD_SRGB -> {
@@ -212,20 +274,22 @@ object HdrToneMapper {
                 BitmapColorSpaceClass.EXTENDED_SRGB,
                 BitmapColorSpaceClass.LINEAR_EXTENDED_SRGB,
                 BitmapColorSpaceClass.EXPLICIT_HDR_PQ,
-                BitmapColorSpaceClass.EXPLICIT_HDR_HLG -> {
+                BitmapColorSpaceClass.EXPLICIT_HDR_HLG,
+                -> {
                     if (working.config == Bitmap.Config.RGBA_F16) {
                         toneMapRgbaF16Bitmap(working, colorSpaceInfo, csClass)
                     } else {
-                        val argbSource = if (working.config == Bitmap.Config.ARGB_8888) {
-                            working
-                        } else {
-                            val copied = working.copy(Bitmap.Config.ARGB_8888, false)
-                            if (copied != null && copied !== bitmap && copied !== tempSoftwareBitmap) {
-                                tempSoftwareBitmap?.let { if (!it.isRecycled) it.recycle() }
-                                tempSoftwareBitmap = copied
+                        val argbSource =
+                            if (working.config == Bitmap.Config.ARGB_8888) {
+                                working
+                            } else {
+                                val copied = working.copy(Bitmap.Config.ARGB_8888, false)
+                                if (copied != null && copied !== bitmap && copied !== tempSoftwareBitmap) {
+                                    tempSoftwareBitmap?.let { if (!it.isRecycled) it.recycle() }
+                                    tempSoftwareBitmap = copied
+                                }
+                                copied
                             }
-                            copied
-                        }
                         if (argbSource != null) {
                             toneMapArgb8888Bitmap(argbSource, colorSpaceInfo, csClass)
                         } else {
@@ -234,7 +298,7 @@ object HdrToneMapper {
                     }
                 }
             }
-        } catch (_: OutOfMemoryError) {
+        } catch (ignored: OutOfMemoryError) {
             drawFallbackWithDither(bitmap)
         } finally {
             val temp = tempSoftwareBitmap
@@ -247,22 +311,25 @@ object HdrToneMapper {
     private fun toneMapArgb8888Bitmap(
         source: Bitmap,
         colorSpaceInfo: ColorSpaceInfo,
-        csClass: BitmapColorSpaceClass
+        csClass: BitmapColorSpaceClass,
     ): Bitmap {
         val width = source.width
         val height = source.height
         val output = createSdrOutputBitmap(width, height)
         val rowPixels = IntArray(width)
-        val transfer = when (csClass) {
-            BitmapColorSpaceClass.EXPLICIT_HDR_PQ -> TransferFunction.PQ
-            BitmapColorSpaceClass.EXPLICIT_HDR_HLG -> TransferFunction.HLG
-            else -> resolveEffectiveTransfer(colorSpaceInfo)
-        }
-        val gamut = when (csClass) {
-            BitmapColorSpaceClass.EXPLICIT_HDR_PQ,
-            BitmapColorSpaceClass.EXPLICIT_HDR_HLG -> ColorGamut.BT2020
-            else -> resolveEffectiveGamut(colorSpaceInfo)
-        }
+        val transfer =
+            when (csClass) {
+                BitmapColorSpaceClass.EXPLICIT_HDR_PQ -> TransferFunction.PQ
+                BitmapColorSpaceClass.EXPLICIT_HDR_HLG -> TransferFunction.HLG
+                else -> resolveEffectiveTransfer(colorSpaceInfo)
+            }
+        val gamut =
+            when (csClass) {
+                BitmapColorSpaceClass.EXPLICIT_HDR_PQ,
+                BitmapColorSpaceClass.EXPLICIT_HDR_HLG,
+                -> ColorGamut.BT2020
+                else -> resolveEffectiveGamut(colorSpaceInfo)
+            }
 
         for (y in 0 until height) {
             source.getPixels(rowPixels, 0, width, 0, y, width, 1)
@@ -271,7 +338,7 @@ object HdrToneMapper {
                 width = width,
                 y = y,
                 transfer = transfer,
-                gamut = gamut
+                gamut = gamut,
             )
             output.setPixels(rowPixels, 0, width, 0, y, width, 1)
         }
@@ -281,7 +348,7 @@ object HdrToneMapper {
     private fun toneMapRgbaF16Bitmap(
         source: Bitmap,
         colorSpaceInfo: ColorSpaceInfo,
-        csClass: BitmapColorSpaceClass
+        csClass: BitmapColorSpaceClass,
     ): Bitmap {
         val width = source.width
         val height = source.height
@@ -294,11 +361,13 @@ object HdrToneMapper {
         source.copyPixelsToBuffer(shortBuffer)
         val halfPixels = shortBuffer.array()
         val encoding = detectF16Encoding(csClass, colorSpaceInfo)
-        val gamut = when (csClass) {
-            BitmapColorSpaceClass.EXPLICIT_HDR_PQ,
-            BitmapColorSpaceClass.EXPLICIT_HDR_HLG -> ColorGamut.BT2020
-            else -> resolveEffectiveGamut(colorSpaceInfo)
-        }
+        val gamut =
+            when (csClass) {
+                BitmapColorSpaceClass.EXPLICIT_HDR_PQ,
+                BitmapColorSpaceClass.EXPLICIT_HDR_HLG,
+                -> ColorGamut.BT2020
+                else -> resolveEffectiveGamut(colorSpaceInfo)
+            }
 
         val output = createSdrOutputBitmap(width, height)
         val rowPixels = IntArray(width)
@@ -311,16 +380,17 @@ object HdrToneMapper {
                 val aHalf = halfToFloat(halfPixels[srcIndex + 3].toInt() and 0xFFFF)
                 srcIndex += 4
 
-                rowPixels[x] = toneMapF16Sample(
-                    r = rHalf,
-                    g = gHalf,
-                    b = bHalf,
-                    a = aHalf,
-                    x = x,
-                    y = y,
-                    encoding = encoding,
-                    gamut = gamut
-                )
+                rowPixels[x] =
+                    toneMapF16Sample(
+                        r = rHalf,
+                        g = gHalf,
+                        b = bHalf,
+                        a = aHalf,
+                        x = x,
+                        y = y,
+                        encoding = encoding,
+                        gamut = gamut,
+                    )
             }
             output.setPixels(rowPixels, 0, width, 0, y, width, 1)
         }
@@ -330,15 +400,19 @@ object HdrToneMapper {
     private fun drawFallbackWithDither(source: Bitmap): Bitmap {
         val output = createSdrOutputBitmap(source.width, source.height)
         val canvas = Canvas(output)
-        val paint = Paint().apply {
-            isFilterBitmap = true
-            isDither = true
-        }
+        val paint =
+            Paint().apply {
+                isFilterBitmap = true
+                isDither = true
+            }
         canvas.drawBitmap(source, 0f, 0f, paint)
         return output
     }
 
-    private fun createSdrOutputBitmap(width: Int, height: Int): Bitmap {
+    private fun createSdrOutputBitmap(
+        width: Int,
+        height: Int,
+    ): Bitmap {
         val targetCs = srgbColorSpace
         return if (targetCs != null) {
             createBitmap(width, height, Bitmap.Config.ARGB_8888, true, targetCs)
@@ -347,30 +421,31 @@ object HdrToneMapper {
         }
     }
 
-    private fun safeGetNamedColorSpace(named: AndroidColorSpace.Named): AndroidColorSpace? {
-        return try {
+    private fun safeGetNamedColorSpace(named: AndroidColorSpace.Named): AndroidColorSpace? =
+        try {
             AndroidColorSpace.get(named)
-        } catch (_: RuntimeException) {
+        } catch (ignored: RuntimeException) {
             null
         }
-    }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private fun safeGetApi34NamedColorSpace(isPq: Boolean): AndroidColorSpace? {
-        val named = if (isPq) {
-            AndroidColorSpace.Named.BT2020_PQ
-        } else {
-            AndroidColorSpace.Named.BT2020_HLG
-        }
+        val named =
+            if (isPq) {
+                AndroidColorSpace.Named.BT2020_PQ
+            } else {
+                AndroidColorSpace.Named.BT2020_HLG
+            }
         return safeGetNamedColorSpace(named)
     }
 
     private fun classifyBitmapColorSpace(bitmap: Bitmap): BitmapColorSpaceClass {
-        val bitmapCs = try {
-            bitmap.colorSpace
-        } catch (_: RuntimeException) {
-            null
-        } ?: return BitmapColorSpaceClass.UNTAGGED_HDR
+        val bitmapCs =
+            try {
+                bitmap.colorSpace
+            } catch (ignored: RuntimeException) {
+                null
+            } ?: return BitmapColorSpaceClass.UNTAGGED_HDR
 
         if (bitmapCs == extendedSrgbColorSpace) return BitmapColorSpaceClass.EXTENDED_SRGB
         if (bitmapCs == linearExtendedSrgbColorSpace) return BitmapColorSpaceClass.LINEAR_EXTENDED_SRGB
@@ -378,15 +453,18 @@ object HdrToneMapper {
         if (bitmapCs == bt2020HlgColorSpace) return BitmapColorSpaceClass.EXPLICIT_HDR_HLG
         if (bitmapCs == srgbColorSpace) return BitmapColorSpaceClass.STANDARD_SRGB
 
-        val csName = try {
-            bitmapCs.name
-        } catch (_: RuntimeException) {
-            ""
-        }
+        val csName =
+            try {
+                bitmapCs.name
+            } catch (ignored: RuntimeException) {
+                ""
+            }
         return when {
             csName.startsWith("scRGB-nl", ignoreCase = true) ||
-                (csName.contains("Extended sRGB", ignoreCase = true) &&
-                    !csName.contains("Linear", ignoreCase = true)) -> BitmapColorSpaceClass.EXTENDED_SRGB
+                (
+                    csName.contains("Extended sRGB", ignoreCase = true) &&
+                        !csName.contains("Linear", ignoreCase = true)
+                ) -> BitmapColorSpaceClass.EXTENDED_SRGB
             csName.startsWith("scRGB", ignoreCase = true) ||
                 csName.contains("Linear Extended", ignoreCase = true) -> BitmapColorSpaceClass.LINEAR_EXTENDED_SRGB
             csName.contains("PQ", ignoreCase = true) ||
@@ -400,38 +478,42 @@ object HdrToneMapper {
 
     private fun detectF16Encoding(
         csClass: BitmapColorSpaceClass,
-        colorSpaceInfo: ColorSpaceInfo
-    ): F16SignalEncoding {
-        return when (csClass) {
+        colorSpaceInfo: ColorSpaceInfo,
+    ): F16SignalEncoding =
+        when (csClass) {
             BitmapColorSpaceClass.STANDARD_SRGB -> F16SignalEncoding.SRGB
             BitmapColorSpaceClass.EXTENDED_SRGB -> F16SignalEncoding.EXTENDED_SRGB
             BitmapColorSpaceClass.LINEAR_EXTENDED_SRGB -> F16SignalEncoding.LINEAR_EXTENDED_SRGB
             BitmapColorSpaceClass.EXPLICIT_HDR_PQ -> F16SignalEncoding.PQ
             BitmapColorSpaceClass.EXPLICIT_HDR_HLG -> F16SignalEncoding.HLG
             BitmapColorSpaceClass.UNTAGGED_HDR,
-            BitmapColorSpaceClass.OTHER_SDR -> when (resolveEffectiveTransfer(colorSpaceInfo)) {
-                TransferFunction.HLG -> F16SignalEncoding.HLG
-                TransferFunction.LINEAR -> F16SignalEncoding.SCENE_LINEAR
-                else -> F16SignalEncoding.PQ
-            }
+            BitmapColorSpaceClass.OTHER_SDR,
+            ->
+                when (resolveEffectiveTransfer(colorSpaceInfo)) {
+                    TransferFunction.HLG -> F16SignalEncoding.HLG
+                    TransferFunction.LINEAR -> F16SignalEncoding.SCENE_LINEAR
+                    else -> F16SignalEncoding.PQ
+                }
         }
-    }
 
-    internal fun resolveEffectiveTransfer(colorSpaceInfo: ColorSpaceInfo): TransferFunction {
-        return when (colorSpaceInfo.transferFunction) {
+    internal fun resolveEffectiveTransfer(colorSpaceInfo: ColorSpaceInfo): TransferFunction =
+        when (colorSpaceInfo.transferFunction) {
             TransferFunction.PQ,
             TransferFunction.HLG,
-            TransferFunction.LINEAR -> colorSpaceInfo.transferFunction
+            TransferFunction.LINEAR,
+            -> colorSpaceInfo.transferFunction
             TransferFunction.SRGB,
-            TransferFunction.GAMMA_2_2 -> when (colorSpaceInfo.type) {
-                ColorSpaceType.HLG -> TransferFunction.HLG
-                ColorSpaceType.HDR10,
-                ColorSpaceType.HDR10_PLUS,
-                ColorSpaceType.DOLBY_VISION -> TransferFunction.PQ
-                ColorSpaceType.SDR -> colorSpaceInfo.transferFunction
-            }
+            TransferFunction.GAMMA_2_2,
+            ->
+                when (colorSpaceInfo.type) {
+                    ColorSpaceType.HLG -> TransferFunction.HLG
+                    ColorSpaceType.HDR10,
+                    ColorSpaceType.HDR10_PLUS,
+                    ColorSpaceType.DOLBY_VISION,
+                    -> TransferFunction.PQ
+                    ColorSpaceType.SDR -> colorSpaceInfo.transferFunction
+                }
         }
-    }
 
     internal fun resolveEffectiveGamut(colorSpaceInfo: ColorSpaceInfo): ColorGamut {
         if (colorSpaceInfo.colorGamut != ColorGamut.BT709) {
@@ -441,7 +523,8 @@ object HdrToneMapper {
             ColorSpaceType.HDR10,
             ColorSpaceType.HDR10_PLUS,
             ColorSpaceType.HLG,
-            ColorSpaceType.DOLBY_VISION -> colorSpaceInfo.colorGamut
+            ColorSpaceType.DOLBY_VISION,
+            -> colorSpaceInfo.colorGamut
             ColorSpaceType.SDR -> ColorGamut.BT709
         }
     }
@@ -452,15 +535,16 @@ object HdrToneMapper {
         y: Int,
         transfer: TransferFunction,
         gamut: ColorGamut,
-        enableDither: Boolean = true
+        enableDither: Boolean = true,
     ) {
         val pqLut = if (transfer == TransferFunction.PQ) pq8BitToNitsLut else null
         val hlgLut = if (transfer == TransferFunction.HLG) hlg8BitToSceneLinearLut else null
-        val srgbLut = if (transfer != TransferFunction.PQ && transfer != TransferFunction.HLG) {
-            srgb8BitToLinearLut
-        } else {
-            null
-        }
+        val srgbLut =
+            if (transfer != TransferFunction.PQ && transfer != TransferFunction.HLG) {
+                srgb8BitToLinearLut
+            } else {
+                null
+            }
 
         for (x in 0 until width) {
             val argb = rowPixels[x]
@@ -486,11 +570,12 @@ object HdrToneMapper {
                 val gs = hlgLut[g8]
                 val bs = hlgLut[b8]
                 val ys = sceneLuminance(rs, gs, bs, gamut)
-                val ootfScale = if (ys > 0f) {
-                    (HLG_MAX_NITS * ys.toDouble().pow(HLG_OOTF_EXP)).toFloat()
-                } else {
-                    0f
-                }
+                val ootfScale =
+                    if (ys > 0f) {
+                        (HLG_MAX_NITS * ys.toDouble().pow(HLG_OOTF_EXP)).toFloat()
+                    } else {
+                        0f
+                    }
                 rNits = rs * ootfScale
                 gNits = gs * ootfScale
                 bNits = bs * ootfScale
@@ -507,18 +592,19 @@ object HdrToneMapper {
                 targetPeakNits = PQ_TARGET_SDR_PEAK_NITS
             }
 
-            rowPixels[x] = mapLinearHdrNitsToSrgbPixel(
-                rNits = rNits,
-                gNits = gNits,
-                bNits = bNits,
-                alpha8 = a,
-                sourcePeakNits = sourcePeakNits,
-                targetPeakNits = targetPeakNits,
-                gamut = gamut,
-                x = x,
-                y = y,
-                enableDither = enableDither
-            )
+            rowPixels[x] =
+                mapLinearHdrNitsToSrgbPixel(
+                    rNits = rNits,
+                    gNits = gNits,
+                    bNits = bNits,
+                    alpha8 = a,
+                    sourcePeakNits = sourcePeakNits,
+                    targetPeakNits = targetPeakNits,
+                    gamut = gamut,
+                    x = x,
+                    y = y,
+                    enableDither = enableDither,
+                )
         }
     }
 
@@ -531,7 +617,7 @@ object HdrToneMapper {
         y: Int,
         encoding: F16SignalEncoding,
         gamut: ColorGamut,
-        enableDither: Boolean = true
+        enableDither: Boolean = true,
     ): Int {
         val safeR = if (r.isNaN()) 0f else r
         val safeG = if (g.isNaN()) 0f else g
@@ -558,7 +644,7 @@ object HdrToneMapper {
                     gamut = ColorGamut.BT2020,
                     x = x,
                     y = y,
-                    enableDither = enableDither
+                    enableDither = enableDither,
                 )
             }
             F16SignalEncoding.LINEAR_EXTENDED_SRGB -> {
@@ -578,7 +664,7 @@ object HdrToneMapper {
                     gamut = ColorGamut.BT2020,
                     x = x,
                     y = y,
-                    enableDither = enableDither
+                    enableDither = enableDither,
                 )
             }
             F16SignalEncoding.PQ -> {
@@ -592,7 +678,7 @@ object HdrToneMapper {
                     gamut = gamut,
                     x = x,
                     y = y,
-                    enableDither = enableDither
+                    enableDither = enableDither,
                 )
             }
             F16SignalEncoding.HLG -> {
@@ -600,11 +686,12 @@ object HdrToneMapper {
                 val gs = hlgInverseOetf(safeG)
                 val bs = hlgInverseOetf(safeB)
                 val ys = sceneLuminance(rs, gs, bs, gamut)
-                val ootfScale = if (ys > 0f) {
-                    (HLG_MAX_NITS * ys.toDouble().pow(HLG_OOTF_EXP)).toFloat()
-                } else {
-                    0f
-                }
+                val ootfScale =
+                    if (ys > 0f) {
+                        (HLG_MAX_NITS * ys.toDouble().pow(HLG_OOTF_EXP)).toFloat()
+                    } else {
+                        0f
+                    }
                 mapLinearHdrNitsToSrgbPixel(
                     rNits = rs * ootfScale,
                     gNits = gs * ootfScale,
@@ -615,7 +702,7 @@ object HdrToneMapper {
                     gamut = gamut,
                     x = x,
                     y = y,
-                    enableDither = enableDither
+                    enableDither = enableDither,
                 )
             }
             F16SignalEncoding.SCENE_LINEAR -> {
@@ -629,16 +716,17 @@ object HdrToneMapper {
                     gamut = gamut,
                     x = x,
                     y = y,
-                    enableDither = enableDither
+                    enableDither = enableDither,
                 )
             }
             F16SignalEncoding.SRGB -> {
-                val dither = if (enableDither) {
-                    val threshold = BAYER_8X8[((y and 7) shl 3) or (x and 7)]
-                    (threshold + 0.5f) / 64f - 0.5f
-                } else {
-                    0f
-                }
+                val dither =
+                    if (enableDither) {
+                        val threshold = BAYER_8X8[((y and 7) shl 3) or (x and 7)]
+                        (threshold + 0.5f) / 64f - 0.5f
+                    } else {
+                        0f
+                    }
                 val outR = quantize8BitWithDither(safeR.coerceIn(0f, 1f), dither)
                 val outG = quantize8BitWithDither(safeG.coerceIn(0f, 1f), dither)
                 val outB = quantize8BitWithDither(safeB.coerceIn(0f, 1f), dither)
@@ -657,7 +745,7 @@ object HdrToneMapper {
         gamut: ColorGamut,
         x: Int,
         y: Int,
-        enableDither: Boolean
+        enableDither: Boolean,
     ): Int {
         // 1. Hue-preserving ITU-R BT.2408 Annex 5 EETF using maxRGB norm
         val maxChannelNits = max(rNits, max(gNits, bNits))
@@ -669,11 +757,12 @@ object HdrToneMapper {
             mappedG = 0f
             mappedB = 0f
         } else {
-            val mappedMax = bt2408Eetf(
-                luminanceNits = maxChannelNits,
-                sourcePeakNits = sourcePeakNits,
-                targetPeakNits = targetPeakNits
-            )
+            val mappedMax =
+                bt2408Eetf(
+                    luminanceNits = maxChannelNits,
+                    sourcePeakNits = sourcePeakNits,
+                    targetPeakNits = targetPeakNits,
+                )
             val ratio = mappedMax / maxChannelNits
             mappedR = rNits * ratio
             mappedG = gNits * ratio
@@ -691,7 +780,8 @@ object HdrToneMapper {
                 b709 = -0.0181508f * mappedR - 0.1005789f * mappedG + 1.1187297f * mappedB
             }
             ColorGamut.DCI_P3,
-            ColorGamut.DISPLAY_P3 -> {
+            ColorGamut.DISPLAY_P3,
+            -> {
                 r709 = 1.2249401f * mappedR - 0.2249402f * mappedG
                 g709 = -0.0420569f * mappedR + 1.0420571f * mappedG
                 b709 = -0.0196376f * mappedR - 0.0786361f * mappedG + 1.0982735f * mappedB
@@ -732,12 +822,13 @@ object HdrToneMapper {
         val sg = linearToSrgb(g709)
         val sb = linearToSrgb(b709)
 
-        val dither = if (enableDither) {
-            val threshold = BAYER_8X8[((y and 7) shl 3) or (x and 7)]
-            (threshold + 0.5f) / 64f - 0.5f
-        } else {
-            0f
-        }
+        val dither =
+            if (enableDither) {
+                val threshold = BAYER_8X8[((y and 7) shl 3) or (x and 7)]
+                (threshold + 0.5f) / 64f - 0.5f
+            } else {
+                0f
+            }
 
         val outR = quantize8BitWithDither(sr, dither)
         val outG = quantize8BitWithDither(sg, dither)
@@ -746,20 +837,28 @@ object HdrToneMapper {
         return (alpha8 shl 24) or (outR shl 16) or (outG shl 8) or outB
     }
 
-    private fun quantize8BitWithDither(srgb: Float, dither: Float): Int {
+    private fun quantize8BitWithDither(
+        srgb: Float,
+        dither: Float,
+    ): Int {
         if (srgb <= 0f) return 0
         if (srgb >= 1f) return 255
         return (srgb * 255f + dither + 0.5f).toInt().coerceIn(0, 255)
     }
 
-    private fun sceneLuminance(r: Float, g: Float, b: Float, gamut: ColorGamut): Float {
-        return when (gamut) {
+    private fun sceneLuminance(
+        r: Float,
+        g: Float,
+        b: Float,
+        gamut: ColorGamut,
+    ): Float =
+        when (gamut) {
             ColorGamut.BT2020 -> 0.2627f * r + 0.6780f * g + 0.0593f * b
             ColorGamut.DCI_P3,
-            ColorGamut.DISPLAY_P3 -> 0.2289746f * r + 0.6917385f * g + 0.0792869f * b
+            ColorGamut.DISPLAY_P3,
+            -> 0.2289746f * r + 0.6917385f * g + 0.0792869f * b
             ColorGamut.BT709 -> 0.2126f * r + 0.7152f * g + 0.0722f * b
         }.coerceAtLeast(0f)
-    }
 
     /**
      * ITU-R BT.2408 Annex 5 Electrical-Electrical Transfer Function (EETF).
@@ -771,7 +870,7 @@ object HdrToneMapper {
     internal fun bt2408Eetf(
         luminanceNits: Float,
         sourcePeakNits: Float = PQ_MAX_NITS,
-        targetPeakNits: Float = PQ_TARGET_SDR_PEAK_NITS
+        targetPeakNits: Float = PQ_TARGET_SDR_PEAK_NITS,
     ): Float {
         if (luminanceNits <= 0f) return 0f
         if (targetPeakNits >= sourcePeakNits) {
@@ -786,16 +885,17 @@ object HdrToneMapper {
         val maxLum = (pqOetf(targetPeakNits) / sourcePeakPq).coerceIn(0f, 1f)
         val ks = (1.5f * maxLum - 0.5f).coerceAtLeast(0f)
 
-        val e2 = if (e1 <= ks || ks >= 0.9999f) {
-            e1.coerceAtMost(maxLum)
-        } else {
-            val t = ((e1 - ks) / (1f - ks)).coerceIn(0f, 1f)
-            val t2 = t * t
-            val t3 = t2 * t
-            (2f * t3 - 3f * t2 + 1f) * ks +
-                (t3 - 2f * t2 + t) * (1f - ks) +
-                (-2f * t3 + 3f * t2) * maxLum
-        }
+        val e2 =
+            if (e1 <= ks || ks >= 0.9999f) {
+                e1.coerceAtMost(maxLum)
+            } else {
+                val t = ((e1 - ks) / (1f - ks)).coerceIn(0f, 1f)
+                val t2 = t * t
+                val t3 = t2 * t
+                (2f * t3 - 3f * t2 + 1f) * ks +
+                    (t3 - 2f * t2 + t) * (1f - ks) +
+                    (-2f * t3 + 3f * t2) * maxLum
+            }
 
         val targetNits = pqEotfNits(e2 * sourcePeakPq)
         return (targetNits / targetPeakNits).coerceIn(0f, 1f)
@@ -832,11 +932,12 @@ object HdrToneMapper {
     internal fun hlgInverseOetf(ePrime: Float): Float {
         val e = ePrime.coerceIn(0f, 1f).toDouble()
         if (e <= 0.0) return 0f
-        val linear = if (e <= 0.5) {
-            (e * e) / 3.0
-        } else {
-            (exp((e - HLG_C) / HLG_A) + HLG_B) / 12.0
-        }
+        val linear =
+            if (e <= 0.5) {
+                (e * e) / 3.0
+            } else {
+                (exp((e - HLG_C) / HLG_A) + HLG_B) / 12.0
+            }
         return linear.toFloat().coerceIn(0f, 1f)
     }
 
@@ -865,11 +966,12 @@ object HdrToneMapper {
         if (encoded.isNaN()) return 0f
         val clamped = encoded.coerceIn(-65504f, 65504f)
         val v = abs(clamped)
-        val magnitude = if (v <= 0.04045f) {
-            v / 12.92f
-        } else {
-            ((v + 0.055) / 1.055).pow(2.4).toFloat()
-        }
+        val magnitude =
+            if (v <= 0.04045f) {
+                v / 12.92f
+            } else {
+                ((v + 0.055) / 1.055).pow(2.4).toFloat()
+            }
         return if (clamped < 0f) -magnitude else magnitude
     }
 

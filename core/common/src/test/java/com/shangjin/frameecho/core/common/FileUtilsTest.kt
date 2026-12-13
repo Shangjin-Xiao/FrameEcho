@@ -12,7 +12,6 @@ import java.util.Locale
  * Tests for [FileUtils].
  */
 class FileUtilsTest {
-
     private var defaultLocale: Locale? = null
 
     @Before
@@ -200,43 +199,45 @@ class FileUtilsTest {
 
     @Test
     fun formatDurationWithMillis_asciiAndLocalizedDigitLocales_matchesStringFormatExactly() {
-        val sampleDurations = listOf(
-            Long.MIN_VALUE,
-            -500L,
-            0L,
-            1L,
-            12L,
-            123L,
-            999L,
-            1_000L,
-            1_234L,
-            59_999L,
-            60_000L,
-            605_009L,
-            3_599_999L,
-            3_600_000L,
-            3_661_234L,
-            360_000_005L,
-            Long.MAX_VALUE
-        )
+        val sampleDurations =
+            listOf(
+                Long.MIN_VALUE,
+                -500L,
+                0L,
+                1L,
+                12L,
+                123L,
+                999L,
+                1_000L,
+                1_234L,
+                59_999L,
+                60_000L,
+                605_009L,
+                3_599_999L,
+                3_600_000L,
+                3_661_234L,
+                360_000_005L,
+                Long.MAX_VALUE,
+            )
         val arabicIndicLocale = Locale.forLanguageTag("ar-EG-u-nu-arab")
         assertNotEquals(
             "Expected non-ASCII zero digit for ar-EG-u-nu-arab",
             '0',
-            DecimalFormatSymbols.getInstance(arabicIndicLocale).zeroDigit
+            DecimalFormatSymbols.getInstance(arabicIndicLocale).zeroDigit,
         )
 
-        val localesToVerify = listOf(
-            Locale.US,
-            Locale.SIMPLIFIED_CHINESE,
-            Locale.JAPAN,
-            Locale.forLanguageTag("es-ES"),
-            arabicIndicLocale,
-            Locale.forLanguageTag("ar-SA-u-nu-arab"),
-            Locale.forLanguageTag("fa-IR-u-nu-ext"),
-            Locale.forLanguageTag("bn-BD-u-nu-beng"),
-            Locale.US // Switch back to ASCII locale to verify cache invalidation in both directions
-        )
+        val localesToVerify =
+            listOf(
+                Locale.US,
+                Locale.SIMPLIFIED_CHINESE,
+                Locale.JAPAN,
+                Locale.forLanguageTag("es-ES"),
+                arabicIndicLocale,
+                Locale.forLanguageTag("ar-SA-u-nu-arab"),
+                Locale.forLanguageTag("fa-IR-u-nu-ext"),
+                Locale.forLanguageTag("bn-BD-u-nu-beng"),
+                Locale.US, // Switch back to ASCII locale to verify cache invalidation in both directions
+            )
 
         for (locale in localesToVerify) {
             Locale.setDefault(locale)
@@ -246,7 +247,7 @@ class FileUtilsTest {
                 assertEquals(
                     "Mismatch for locale=${locale.toLanguageTag()} durationMs=$durationMs",
                     expected,
-                    actual
+                    actual,
                 )
             }
         }
@@ -257,7 +258,10 @@ class FileUtilsTest {
         assertEquals("١:٠١:٠١.٢٣٤", FileUtils.formatDurationWithMillis(3_661_234L))
     }
 
-    private fun referenceFormatDurationWithMillis(locale: Locale, durationMs: Long): String {
+    private fun referenceFormatDurationWithMillis(
+        locale: Locale,
+        durationMs: Long,
+    ): String {
         val safeDurationMs = durationMs.coerceAtLeast(0L)
         val totalSeconds = safeDurationMs / 1000L
         val hours = totalSeconds / 3600L

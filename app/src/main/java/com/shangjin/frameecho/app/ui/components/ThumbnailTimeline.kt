@@ -7,7 +7,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,7 +51,7 @@ fun ThumbnailTimeline(
     onThumbnailClick: (index: Int) -> Unit,
     /** True while the user is dragging the seek bar — auto-scroll then follows without animating. */
     isScrubbing: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
     val fractionProvider by rememberUpdatedState(currentPositionFraction)
@@ -73,14 +72,13 @@ fun ThumbnailTimeline(
     // Use rememberUpdatedState to ensure the latest lambdas are used
     // without triggering recomposition of the items block.
     Box(modifier = modifier) {
-
         ThumbnailTimelineList(
             thumbnailCount = thumbnailCount,
             selectedIndex = selectedIndex,
             listState = listState,
             getThumbnail = getThumbnail,
             requestThumbnail = requestThumbnail,
-            onThumbnailClick = onThumbnailClick
+            onThumbnailClick = onThumbnailClick,
         )
 
         // Auto-scroll to follow playback position smoothly.
@@ -92,10 +90,16 @@ fun ThumbnailTimeline(
                 val targetIndex = selectedIndex
                 // Center the target in the viewport by computing an offset
                 val viewportWidth = listState.layoutInfo.viewportSize.width
-                val itemWidth = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 0
-                val offset = if (itemWidth > 0) {
-                    ((viewportWidth - itemWidth) / 2).coerceAtLeast(0)
-                } else 0
+                val itemWidth =
+                    listState.layoutInfo.visibleItemsInfo
+                        .firstOrNull()
+                        ?.size ?: 0
+                val offset =
+                    if (itemWidth > 0) {
+                        ((viewportWidth - itemWidth) / 2).coerceAtLeast(0)
+                    } else {
+                        0
+                    }
                 val currentIndex = listState.firstVisibleItemIndex
                 if (isScrubbing || abs(targetIndex - currentIndex) <= 1) {
                     listState.scrollToItem(targetIndex.coerceAtLeast(0), -offset)
@@ -114,7 +118,7 @@ private fun ThumbnailTimelineList(
     listState: androidx.compose.foundation.lazy.LazyListState,
     getThumbnail: (index: Int) -> Bitmap?,
     requestThumbnail: (index: Int) -> Unit,
-    onThumbnailClick: (index: Int) -> Unit
+    onThumbnailClick: (index: Int) -> Unit,
 ) {
     val currentRequestThumbnail by rememberUpdatedState(requestThumbnail)
     val currentOnThumbnailClick by rememberUpdatedState(onThumbnailClick)
@@ -126,23 +130,25 @@ private fun ThumbnailTimelineList(
     ) {
         items(
             count = thumbnailCount,
-            key = { it }
+            key = { it },
         ) { index ->
             // Wrap the lambdas in remember to provide stable instances to ThumbnailItem.
             // These will only be recreated if the index changes (which it doesn't for a given item).
-            val requestLoad = remember(index) {
-                { currentRequestThumbnail(index) }
-            }
-            val onClick = remember(index) {
-                { currentOnThumbnailClick(index) }
-            }
+            val requestLoad =
+                remember(index) {
+                    { currentRequestThumbnail(index) }
+                }
+            val onClick =
+                remember(index) {
+                    { currentOnThumbnailClick(index) }
+                }
 
             ThumbnailItem(
                 index = index,
                 bitmap = currentGetThumbnail(index),
                 isSelected = index == selectedIndex,
                 requestLoad = requestLoad,
-                onClick = onClick
+                onClick = onClick,
             )
         }
     }
@@ -154,7 +160,7 @@ private fun ThumbnailItem(
     bitmap: Bitmap?,
     isSelected: Boolean,
     requestLoad: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
 ) {
     // Request loading when this item becomes visible
     LaunchedEffect(index) {
@@ -162,18 +168,18 @@ private fun ThumbnailItem(
     }
 
     Box(
-        modifier = Modifier
-            .width(60.dp)
-            .height(48.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .border(
-                width = if (isSelected) 2.dp else 1.dp,
-                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                shape = RoundedCornerShape(4.dp)
-            )
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center
+        modifier =
+            Modifier
+                .width(60.dp)
+                .height(48.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .border(
+                    width = if (isSelected) 2.dp else 1.dp,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                    shape = RoundedCornerShape(4.dp),
+                ).clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
         if (bitmap != null && !bitmap.isRecycled) {
             val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
@@ -181,15 +187,16 @@ private fun ThumbnailItem(
                 bitmap = imageBitmap,
                 contentDescription = stringResource(R.string.capture_frame),
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .width(60.dp)
-                    .height(48.dp)
+                modifier =
+                    Modifier
+                        .width(60.dp)
+                        .height(48.dp),
             )
         } else {
             CircularProgressIndicator(
                 modifier = Modifier.size(14.dp),
                 strokeWidth = 1.5.dp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
             )
         }
     }

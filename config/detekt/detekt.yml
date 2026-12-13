@@ -1,0 +1,126 @@
+build:
+  maxIssues: 0
+
+config:
+  validation: true
+  warningsAsErrors: false
+
+complexity:
+  ComplexCondition:
+    active: true
+    threshold: 7
+  CyclomaticComplexMethod:
+    active: true
+    threshold: 130
+    excludes:
+      - '**/src/test/**'
+  LargeClass:
+    active: true
+    threshold: 3500
+    excludes:
+      - '**/src/test/**'
+  LongMethod:
+    active: true
+    threshold: 400
+    ignoreAnnotated:
+      - Composable
+    excludes:
+      - '**/src/test/**'
+  LongParameterList:
+    active: true
+    functionThreshold: 12
+    constructorThreshold: 12
+    ignoreDefaultParameters: true
+    ignoreAnnotated:
+      - Composable
+  NestedBlockDepth:
+    active: true
+    threshold: 9
+  TooManyFunctions:
+    active: true
+    thresholdInFiles: 60
+    thresholdInClasses: 60
+    thresholdInInterfaces: 20
+    thresholdInObjects: 30
+    thresholdInEnums: 15
+    excludes:
+      - '**/src/test/**'
+
+empty-blocks:
+  EmptyCatchBlock:
+    active: true
+    allowedExceptionNameRegex: '^(ignored|expected).*'
+  EmptyFunctionBlock:
+    active: true
+    ignoreOverridden: true
+
+exceptions:
+  SwallowedException:
+    active: true
+    ignoredExceptionTypes:
+      - InterruptedException
+      - MalformedURLException
+      - NumberFormatException
+      - ParseException
+    allowedExceptionNameRegex: '^(ignored|expected).*'
+  TooGenericExceptionCaught:
+    active: false
+
+naming:
+  FunctionNaming:
+    active: true
+    ignoreAnnotated:
+      - Composable
+
+performance:
+  SpreadOperator:
+    active: true
+    excludes:
+      - '**/src/test/**'
+
+potential-bugs:
+  ExplicitGarbageCollectionCall:
+    active: true
+    excludes:
+      - '**/src/test/**'
+
+style:
+  DestructuringDeclarationWithTooManyEntries:
+    active: true
+    excludes:
+      - '**/src/test/**'
+  LoopWithTooManyJumpStatements:
+    active: true
+    maxJumpCount: 4
+    excludes:
+      - '**/src/test/**'
+  MagicNumber:
+    active: false
+  MaxLineLength:
+    active: true
+    maxLineLength: 180
+    excludePackageStatements: true
+    excludeImportStatements: true
+    excludeCommentStatements: true
+    excludeRawStrings: true
+    excludes:
+      - '**/src/test/**'
+  ReturnCount:
+    active: true
+    max: 12
+    excludeGuardClauses: true
+  ThrowsCount:
+    active: true
+    max: 10
+  UnusedPrivateMember:
+    active: true
+    ignoreAnnotated:
+      - Preview
+  UseCheckOrError:
+    active: true
+    excludes:
+      - '**/src/test/**'
+  UseRequire:
+    active: true
+    excludes:
+      - '**/src/test/**'

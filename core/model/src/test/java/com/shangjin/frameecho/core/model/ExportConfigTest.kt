@@ -8,7 +8,6 @@ import org.junit.Test
  * Tests for ExportConfig model.
  */
 class ExportConfigTest {
-
     @Test
     fun `default config has best quality`() {
         val config = ExportConfig()

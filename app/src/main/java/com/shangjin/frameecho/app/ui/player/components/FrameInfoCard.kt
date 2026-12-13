@@ -62,7 +62,7 @@ fun FrameInfoCard(
     isExporting: Boolean = false,
     canOpenOrShare: Boolean = false,
     onShareClick: () -> Unit = {},
-    onViewClick: () -> Unit = {}
+    onViewClick: () -> Unit = {},
 ) {
     // Evaluate localized accessibility & tooltip labels outside Modifier.semantics closures
     // per .jules/palette.md guidelines.
@@ -76,56 +76,57 @@ fun FrameInfoCard(
         visible = capturedFrame != null,
         enter = fadeIn() + expandVertically(),
         exit = fadeOut() + shrinkVertically(),
-        modifier = modifier
+        modifier = modifier,
     ) {
         capturedFrame?.let { frame ->
             ElevatedCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(16.dp)
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(16.dp),
             ) {
                 Row(
-                    modifier = Modifier
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier =
+                        Modifier
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // Left: rounded thumbnail preview (tappable to view externally once exported)
                     if (canOpenOrShare) {
                         TooltipWrapper(label = viewTooltipLabel) {
                             FrameThumbnailBox(
                                 previewBitmap = previewBitmap,
-                                modifier = Modifier
+                                modifier =
+                                    Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                        .border(
+                                            width = 1.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant,
+                                            shape = RoundedCornerShape(10.dp),
+                                        ).clickable(
+                                            role = Role.Button,
+                                            onClickLabel = viewTooltipLabel,
+                                            onClick = onViewClick,
+                                        ).semantics { contentDescription = thumbnailDesc },
+                            )
+                        }
+                    } else {
+                        FrameThumbnailBox(
+                            previewBitmap = previewBitmap,
+                            modifier =
+                                Modifier
                                     .size(44.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                                     .border(
                                         width = 1.dp,
                                         color = MaterialTheme.colorScheme.outlineVariant,
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    .clickable(
-                                        role = Role.Button,
-                                        onClickLabel = viewTooltipLabel,
-                                        onClick = onViewClick
-                                    )
-                                    .semantics { contentDescription = thumbnailDesc }
-                            )
-                        }
-                    } else {
-                        FrameThumbnailBox(
-                            previewBitmap = previewBitmap,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                                .border(
-                                    width = 1.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .semantics { contentDescription = thumbnailDesc }
+                                        shape = RoundedCornerShape(10.dp),
+                                    ).semantics { contentDescription = thumbnailDesc },
                         )
                     }
 
@@ -134,19 +135,19 @@ fun FrameInfoCard(
                     // Middle: resolution + HDR / Motion Photo / exporting status in a compact 1-2 line block
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.Center
+                        verticalArrangement = Arrangement.Center,
                     ) {
                         Text(
                             text = stringResource(R.string.captured_info, frame.width, frame.height),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
                         )
                         if (isExporting || frame.colorSpace.isHdr || isMotionPhoto) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 if (isExporting) {
                                     Text(
@@ -154,38 +155,39 @@ fun FrameInfoCard(
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 if (frame.colorSpace.isHdr) {
                                     Text(
-                                        text = stringResource(
-                                            R.string.hdr_info,
-                                            frame.colorSpace.type.name
-                                        ),
+                                        text =
+                                            stringResource(
+                                                R.string.hdr_info,
+                                                frame.colorSpace.type.name,
+                                            ),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 if (isMotionPhoto) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.MotionPhotosOn,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(13.dp)
+                                            modifier = Modifier.size(13.dp),
                                         )
                                         Text(
                                             text = stringResource(R.string.motion_photo_badge),
                                             style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.primary,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -198,20 +200,21 @@ fun FrameInfoCard(
                         Spacer(modifier = Modifier.width(6.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             TooltipWrapper(label = viewTooltipLabel) {
                                 IconButton(
                                     onClick = onViewClick,
                                     enabled = canOpenOrShare,
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .semantics { contentDescription = viewFrameDesc }
+                                    modifier =
+                                        Modifier
+                                            .size(38.dp)
+                                            .semantics { contentDescription = viewFrameDesc },
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
                                         contentDescription = null,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }
@@ -219,14 +222,15 @@ fun FrameInfoCard(
                                 FilledTonalIconButton(
                                     onClick = onShareClick,
                                     enabled = canOpenOrShare,
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .semantics { contentDescription = shareFrameDesc }
+                                    modifier =
+                                        Modifier
+                                            .size(38.dp)
+                                            .semantics { contentDescription = shareFrameDesc },
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Share,
                                         contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(18.dp),
                                     )
                                 }
                             }
@@ -241,11 +245,11 @@ fun FrameInfoCard(
 @Composable
 private fun FrameThumbnailBox(
     previewBitmap: Bitmap?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     Box(
         modifier = modifier,
-        contentAlignment = Alignment.Center
+        contentAlignment = Alignment.Center,
     ) {
         if (previewBitmap != null && !previewBitmap.isRecycled) {
             val imageBitmap = remember(previewBitmap) { previewBitmap.asImageBitmap() }
@@ -253,14 +257,14 @@ private fun FrameThumbnailBox(
                 bitmap = imageBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
             )
         } else {
             Icon(
                 imageVector = Icons.Outlined.Image,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(20.dp),
             )
         }
     }

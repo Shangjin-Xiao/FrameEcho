@@ -18,6 +18,9 @@ documentFile = "1.1.0"
 exifinterface = "1.4.2"
 material = "1.13.0"
 datastore = "1.2.1"
+spotless = "7.0.2"
+ktlint = "1.5.0"
+detekt = "1.23.8"
 
 [libraries]
 # AndroidX Core
@@ -72,3 +75,5 @@ android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
+detekt = { id = "io.gitlab.arturbosch.detekt", version.ref = "detekt" }

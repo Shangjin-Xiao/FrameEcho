@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.map
 
 /** Singleton DataStore instance for update preferences. */
 private val Context.updateDataStore: DataStore<Preferences>
-        by preferencesDataStore(name = "update_prefs")
+    by preferencesDataStore(name = "update_prefs")
 
 /**
  * Manages user preferences for the update checker.
@@ -19,8 +19,9 @@ private val Context.updateDataStore: DataStore<Preferences>
  * Stores a set of version tags that the user has chosen to permanently ignore.
  * Uses Jetpack DataStore for lightweight, type-safe persistence.
  */
-class UpdatePreferences(context: Context) {
-
+class UpdatePreferences(
+    context: Context,
+) {
     private val dataStore = context.updateDataStore
 
     /**
@@ -28,10 +29,11 @@ class UpdatePreferences(context: Context) {
      */
     suspend fun getPermanentlyIgnoredVersions(): Set<String> =
         try {
-            dataStore.data.map { prefs ->
-                prefs[KEY_IGNORED_VERSIONS] ?: emptySet()
-            }.first()
-        } catch (e: java.io.IOException) {
+            dataStore.data
+                .map { prefs ->
+                    prefs[KEY_IGNORED_VERSIONS] ?: emptySet()
+                }.first()
+        } catch (ignored: java.io.IOException) {
             emptySet()
         }
 
@@ -48,8 +50,7 @@ class UpdatePreferences(context: Context) {
     /**
      * Checks whether a version tag has been permanently ignored.
      */
-    suspend fun isVersionPermanentlyIgnored(versionTag: String): Boolean =
-        versionTag in getPermanentlyIgnoredVersions()
+    suspend fun isVersionPermanentlyIgnored(versionTag: String): Boolean = versionTag in getPermanentlyIgnoredVersions()
 
     private companion object {
         val KEY_IGNORED_VERSIONS = stringSetPreferencesKey("ignored_versions")

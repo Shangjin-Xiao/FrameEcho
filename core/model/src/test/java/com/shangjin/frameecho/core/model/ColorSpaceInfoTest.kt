@@ -9,7 +9,6 @@ import org.junit.Test
  * Tests for ColorSpaceInfo model.
  */
 class ColorSpaceInfoTest {
-
     @Test
     fun `SDR color space is not HDR`() {
         val sdr = ColorSpaceInfo(type = ColorSpaceType.SDR)

@@ -1,5 +1,6 @@
 package com.shangjin.frameecho.app.ui.export
 
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -11,13 +12,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.LocalContentColor
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.HighQuality
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MotionPhotosOn
 import androidx.compose.material.icons.outlined.Restore
@@ -26,18 +25,18 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import android.net.Uri
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -46,11 +45,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
 import com.shangjin.frameecho.R
 import com.shangjin.frameecho.core.model.ExportConfig
 import com.shangjin.frameecho.core.model.ExportDirectory
-import com.shangjin.frameecho.core.model.ExportFormat
+import kotlin.math.roundToInt
 
 /**
  * M3 Modal Bottom Sheet for export settings.
@@ -65,7 +63,7 @@ fun ExportSettingsSheet(
     onDismiss: () -> Unit,
     customExportTreeUri: Uri? = null,
     onPickCustomFolder: (() -> Unit)? = null,
-    onClearCustomFolder: (() -> Unit)? = null
+    onClearCustomFolder: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
 
@@ -73,20 +71,21 @@ fun ExportSettingsSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp
+        tonalElevation = 1.dp,
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 32.dp)
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 32.dp),
         ) {
             // Header
             Text(
                 text = stringResource(R.string.export_settings),
                 style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
             )
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -94,17 +93,20 @@ fun ExportSettingsSheet(
             // ── File name section ──
             SettingSectionHeader(
                 icon = { Icon(Icons.Outlined.Restore, contentDescription = null) },
-                title = stringResource(R.string.custom_file_name)
+                title = stringResource(R.string.custom_file_name),
             )
             Spacer(modifier = Modifier.height(8.dp))
 
             // Show current effective name
             Text(
-                text = stringResource(R.string.current_name_format,
-                    config.customFileName?.takeIf { it.isNotBlank() }
-                        ?: stringResource(R.string.default_name_example)),
+                text =
+                    stringResource(
+                        R.string.current_name_format,
+                        config.customFileName?.takeIf { it.isNotBlank() }
+                            ?: stringResource(R.string.default_name_example),
+                    ),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -112,21 +114,23 @@ fun ExportSettingsSheet(
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val presets = listOf(
-                    null to stringResource(R.string.name_auto),
-                    "FrameEcho" to "FrameEcho",
-                    "IMG" to "IMG",
-                    "Screenshot" to "Screenshot"
-                )
+                val presets =
+                    listOf(
+                        null to stringResource(R.string.name_auto),
+                        "FrameEcho" to "FrameEcho",
+                        "IMG" to "IMG",
+                        "Screenshot" to "Screenshot",
+                    )
                 presets.forEach { (value, label) ->
-                    val isSelected = (value == null && config.customFileName.isNullOrBlank()) ||
-                        (value != null && config.customFileName == value)
+                    val isSelected =
+                        (value == null && config.customFileName.isNullOrBlank()) ||
+                            (value != null && config.customFileName == value)
                     FilterChip(
                         selected = isSelected,
                         onClick = { onConfigChange(config.copy(customFileName = value)) },
-                        label = { Text(label) }
+                        label = { Text(label) },
                     )
                 }
             }
@@ -147,9 +151,9 @@ fun ExportSettingsSheet(
                     Text(
                         text = stringResource(R.string.char_count_format, config.customFileName?.length ?: 0, 80),
                         modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.End
+                        textAlign = TextAlign.End,
                     )
-                }
+                },
             )
 
             SectionDivider()
@@ -157,7 +161,7 @@ fun ExportSettingsSheet(
             // ── Default export location ──
             SettingSectionHeader(
                 icon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
-                title = stringResource(R.string.default_export_location)
+                title = stringResource(R.string.default_export_location),
             )
             if (customExportTreeUri != null) {
                 // Show custom folder is active
@@ -165,7 +169,7 @@ fun ExportSettingsSheet(
                     text = stringResource(R.string.custom_folder_active),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(vertical = 4.dp)
+                    modifier = Modifier.padding(vertical = 4.dp),
                 )
             }
             ExportLocationSelector(
@@ -176,7 +180,7 @@ fun ExportSettingsSheet(
                 },
                 isCustomActive = customExportTreeUri != null,
                 onPickCustomFolder = onPickCustomFolder,
-                onClearCustomFolder = onClearCustomFolder
+                onClearCustomFolder = onClearCustomFolder,
             )
 
             SectionDivider()
@@ -184,23 +188,24 @@ fun ExportSettingsSheet(
             // ── Quality section ──
             SettingSectionHeader(
                 icon = { Icon(Icons.Outlined.HighQuality, contentDescription = null) },
-                title = "${stringResource(R.string.quality)}: ${config.quality}%"
+                title = "${stringResource(R.string.quality)}: ${config.quality}%",
             )
             Slider(
                 value = config.quality.toFloat(),
                 onValueChange = { onConfigChange(config.copy(quality = it.roundToInt().coerceIn(1, 100))) },
                 valueRange = 1f..100f,
                 modifier = Modifier.fillMaxWidth(),
-                colors = SliderDefaults.colors(
-                    thumbColor = MaterialTheme.colorScheme.primary,
-                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
-                )
+                colors =
+                    SliderDefaults.colors(
+                        thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    ),
             )
             Text(
                 text = stringResource(R.string.quality_hint),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             // ── Motion photo duration (only when enabled) ──
@@ -208,7 +213,9 @@ fun ExportSettingsSheet(
                 SectionDivider()
                 SettingSectionHeader(
                     icon = { Icon(Icons.Outlined.MotionPhotosOn, contentDescription = null) },
-                    title = "${stringResource(R.string.motion_duration)}: ${"%.1f".format(config.totalMotionDurationS)}s"
+                    title = "${stringResource(
+                        R.string.motion_duration,
+                    )}: ${"%.1f".format(config.totalMotionDurationS)}s",
                 )
                 Slider(
                     value = config.motionDurationBeforeS,
@@ -218,11 +225,12 @@ fun ExportSettingsSheet(
                     valueRange = 0.5f..5f,
                     steps = 8,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.tertiary,
-                        activeTrackColor = MaterialTheme.colorScheme.tertiary,
-                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
-                    )
+                    colors =
+                        SliderDefaults.colors(
+                            thumbColor = MaterialTheme.colorScheme.tertiary,
+                            activeTrackColor = MaterialTheme.colorScheme.tertiary,
+                            inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        ),
                 )
             }
 
@@ -230,35 +238,36 @@ fun ExportSettingsSheet(
 
             // ── Preserve metadata ──
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .toggleable(
-                        value = config.preserveMetadata,
-                        role = Role.Switch,
-                        onValueChange = { onConfigChange(config.copy(preserveMetadata = it)) }
-                    )
-                    .padding(vertical = 8.dp, horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = config.preserveMetadata,
+                            role = Role.Switch,
+                            onValueChange = { onConfigChange(config.copy(preserveMetadata = it)) },
+                        ).padding(vertical = 8.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
                     Icons.Outlined.Info,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(end = 12.dp)
+                    modifier = Modifier.padding(end = 12.dp),
                 )
                 Text(
                     text = stringResource(R.string.preserve_metadata),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
                 )
                 Switch(
                     checked = config.preserveMetadata,
                     onCheckedChange = null,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.primary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primaryContainer,
-                    )
+                    colors =
+                        SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.primary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primaryContainer,
+                        ),
                 )
             }
 
@@ -266,41 +275,42 @@ fun ExportSettingsSheet(
 
             // ── Remember quick toggles ──
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .toggleable(
-                        value = rememberQuickSettings,
-                        role = Role.Switch,
-                        onValueChange = onRememberQuickSettingsChange
-                    )
-                    .padding(vertical = 8.dp, horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = rememberQuickSettings,
+                            role = Role.Switch,
+                            onValueChange = onRememberQuickSettingsChange,
+                        ).padding(vertical = 8.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
                     Icons.Outlined.Restore,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(end = 12.dp)
+                    modifier = Modifier.padding(end = 12.dp),
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.remember_quick_settings),
                         style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         text = stringResource(R.string.remember_quick_settings_hint),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Switch(
                     checked = rememberQuickSettings,
                     onCheckedChange = null,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.primary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primaryContainer,
-                    )
+                    colors =
+                        SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.primary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primaryContainer,
+                        ),
                 )
             }
         }
@@ -314,25 +324,25 @@ private fun ExportLocationSelector(
     onSelect: (ExportDirectory) -> Unit,
     isCustomActive: Boolean = false,
     onPickCustomFolder: (() -> Unit)? = null,
-    onClearCustomFolder: (() -> Unit)? = null
+    onClearCustomFolder: (() -> Unit)? = null,
 ) {
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (onPickCustomFolder != null) {
             CustomFolderChip(
                 isCustomActive = isCustomActive,
                 onPickCustomFolder = onPickCustomFolder,
-                onClearCustomFolder = onClearCustomFolder
+                onClearCustomFolder = onClearCustomFolder,
             )
         }
         ExportDirectory.entries.forEach { dir ->
             ExportDirectoryChip(
                 dir = dir,
                 isSelected = dir == selected && !isCustomActive,
-                onSelect = { onSelect(dir) }
+                onSelect = { onSelect(dir) },
             )
         }
     }
@@ -342,7 +352,7 @@ private fun ExportLocationSelector(
 private fun CustomFolderChip(
     isCustomActive: Boolean,
     onPickCustomFolder: () -> Unit,
-    onClearCustomFolder: (() -> Unit)?
+    onClearCustomFolder: (() -> Unit)?,
 ) {
     FilterChip(
         selected = isCustomActive,
@@ -354,10 +364,11 @@ private fun CustomFolderChip(
             }
         },
         label = { Text(stringResource(R.string.location_custom)) },
-        colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        )
+        colors =
+            FilterChipDefaults.filterChipColors(
+                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ),
     )
 }
 
@@ -365,36 +376,38 @@ private fun CustomFolderChip(
 private fun ExportDirectoryChip(
     dir: ExportDirectory,
     isSelected: Boolean,
-    onSelect: () -> Unit
+    onSelect: () -> Unit,
 ) {
-    val label = when (dir) {
-        ExportDirectory.PICTURES_FRAMEECHO -> stringResource(R.string.location_pictures)
-        ExportDirectory.DCIM_FRAMEECHO -> stringResource(R.string.location_dcim)
-        ExportDirectory.MOVIES_FRAMEECHO -> stringResource(R.string.location_movies)
-        ExportDirectory.PICTURES -> stringResource(R.string.location_pictures_root)
-        ExportDirectory.DCIM -> stringResource(R.string.location_dcim_root)
-        ExportDirectory.MOVIES -> stringResource(R.string.location_movies_root)
-    }
+    val label =
+        when (dir) {
+            ExportDirectory.PICTURES_FRAMEECHO -> stringResource(R.string.location_pictures)
+            ExportDirectory.DCIM_FRAMEECHO -> stringResource(R.string.location_dcim)
+            ExportDirectory.MOVIES_FRAMEECHO -> stringResource(R.string.location_movies)
+            ExportDirectory.PICTURES -> stringResource(R.string.location_pictures_root)
+            ExportDirectory.DCIM -> stringResource(R.string.location_dcim_root)
+            ExportDirectory.MOVIES -> stringResource(R.string.location_movies_root)
+        }
     FilterChip(
         selected = isSelected,
         onClick = onSelect,
-        label = { Text(label) }
+        label = { Text(label) },
     )
 }
 
 @Composable
 private fun SettingSectionHeader(
     icon: @Composable () -> Unit,
-    title: String
+    title: String,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .padding(vertical = 4.dp)
-            .semantics(mergeDescendants = true) { heading() }
+        modifier =
+            Modifier
+                .padding(vertical = 4.dp)
+                .semantics(mergeDescendants = true) { heading() },
     ) {
         CompositionLocalProvider(
-            LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant
+            LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant,
         ) {
             icon()
         }
@@ -402,7 +415,7 @@ private fun SettingSectionHeader(
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }
@@ -411,8 +424,6 @@ private fun SettingSectionHeader(
 private fun SectionDivider() {
     HorizontalDivider(
         modifier = Modifier.padding(vertical = 16.dp),
-        color = MaterialTheme.colorScheme.outlineVariant
+        color = MaterialTheme.colorScheme.outlineVariant,
     )
 }
-
-

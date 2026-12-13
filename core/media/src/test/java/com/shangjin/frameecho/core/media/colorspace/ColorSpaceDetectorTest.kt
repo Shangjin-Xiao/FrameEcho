@@ -8,7 +8,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ColorSpaceDetectorTest {
-
     @Test
     fun `detect SDR format`() {
         val format = mockk<MediaFormat>()

@@ -3,7 +3,6 @@
 package com.shangjin.frameecho.app.ui.player.components
 
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.media3.common.util.UnstableApi
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,24 +48,23 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ScrubbingModeParameters
 import androidx.media3.exoplayer.SeekParameters
 import com.shangjin.frameecho.R
 import com.shangjin.frameecho.app.ui.components.TooltipWrapper
 import com.shangjin.frameecho.core.common.FileUtils
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
-import kotlin.math.abs
+import kotlinx.coroutines.isActive
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Sentinel value indicating no active scrub target position has been recorded yet. */
 internal const val NO_SCRUB_TARGET_MS = -1L
@@ -94,7 +92,8 @@ internal const val SETTLE_REFINE_DELAY_MS = 90L
 
 /** Shared scrubbing mode configuration reused across drags without per-gesture allocation. */
 internal val DEFAULT_SCRUBBING_MODE_PARAMETERS: ScrubbingModeParameters by lazy(LazyThreadSafetyMode.NONE) {
-    ScrubbingModeParameters.Builder()
+    ScrubbingModeParameters
+        .Builder()
         .setDisabledTrackTypes(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_METADATA))
         .setShouldIncreaseCodecOperatingRate(true)
         .setShouldEnableDynamicScheduling(true)
@@ -163,7 +162,7 @@ fun PlaybackControls(
     onExactSeekTo: ((positionMs: Long, fromDragRelease: Boolean, shouldResumePlayback: Boolean) -> Unit)? = null,
     /** Optional coordinator hook restoring player state when a drag is aborted mid-gesture or disposed. */
     onScrubModeAborted: ((restoreStartPosition: Boolean) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     val hapticFeedback = LocalHapticFeedback.current
     val fineScrubThresholdPx = with(LocalDensity.current) { 24.dp.toPx() }
@@ -182,36 +181,40 @@ fun PlaybackControls(
     val localSliderFraction = remember { mutableFloatStateOf(0f) }
 
     // Frame duration calculation for frame-precise seeking
-    val frameDurationMs = remember(videoFrameRate) {
-        if (videoFrameRate > 0f) (1000.0 / videoFrameRate).toLong().coerceAtLeast(1L) else 0L
-    }
+    val frameDurationMs =
+        remember(videoFrameRate) {
+            if (videoFrameRate > 0f) (1000.0 / videoFrameRate).toLong().coerceAtLeast(1L) else 0L
+        }
 
     // Fine-scrub sensitivity: a full-width drag covers FINE_SCRUB_FRAMES_PER_DRAG frames, so
     // one frame always costs the same finger travel whatever the clip length or frame rate.
     // The previous formula (500 / durationMs, floored at 0.02) only got that far on clips
     // under ~25s — the floor meant an hour-long video moved 72s per drag, which is not fine
     // scrubbing at all. 20 frames is ~660ms at 30fps, i.e. the short-clip feel it already had.
-    val fineScrubSensitivity = remember(durationMs, frameDurationMs) {
-        if (durationMs <= 0) {
-            0.10f
-        } else {
-            val spanMs = if (frameDurationMs > 0L) {
-                frameDurationMs * FINE_SCRUB_FRAMES_PER_DRAG
+    val fineScrubSensitivity =
+        remember(durationMs, frameDurationMs) {
+            if (durationMs <= 0) {
+                0.10f
             } else {
-                FINE_SCRUB_FALLBACK_SPAN_MS
+                val spanMs =
+                    if (frameDurationMs > 0L) {
+                        frameDurationMs * FINE_SCRUB_FRAMES_PER_DRAG
+                    } else {
+                        FINE_SCRUB_FALLBACK_SPAN_MS
+                    }
+                // Only the upper bound is clamped. A lower clamp would put the span back
+                // under the video's duration for very long clips — exactly the drift this
+                // is meant to remove — and the ratio can't underflow to zero for any
+                // duration a video file can actually have.
+                (spanMs.toFloat() / durationMs).coerceAtMost(1f)
             }
-            // Only the upper bound is clamped. A lower clamp would put the span back
-            // under the video's duration for very long clips — exactly the drift this
-            // is meant to remove — and the ratio can't underflow to zero for any
-            // duration a video file can actually have.
-            (spanMs.toFloat() / durationMs).coerceAtMost(1f)
         }
-    }
 
     val currentLocales = LocalConfiguration.current.locales
-    val formattedDuration = remember(durationMs, currentLocales) {
-        FileUtils.formatDuration(durationMs)
-    }
+    val formattedDuration =
+        remember(durationMs, currentLocales) {
+            FileUtils.formatDuration(durationMs)
+        }
 
     // Track last frame boundary for haptic feedback on frame crossings
     var lastFrameBoundaryMs by remember { mutableLongStateOf(0L) }
@@ -237,45 +240,48 @@ fun PlaybackControls(
 
     // Lazily formatted millisecond preview string shared by ScrubIndicatorPositionText and
     // CurrentPositionText during scrubbing; never evaluated during passive playback.
-    val formattedPreviewPosition = remember(currentLocales) {
-        derivedStateOf {
-            val targetMs = sliderTargetPositionMs.longValue
-            val previewPositionMs = if (targetMs != NO_SCRUB_TARGET_MS) {
-                targetMs
-            } else {
-                currentPositionProvider()
+    val formattedPreviewPosition =
+        remember(currentLocales) {
+            derivedStateOf {
+                val targetMs = sliderTargetPositionMs.longValue
+                val previewPositionMs =
+                    if (targetMs != NO_SCRUB_TARGET_MS) {
+                        targetMs
+                    } else {
+                        currentPositionProvider()
+                    }
+                FileUtils.formatDurationWithMillis(previewPositionMs)
             }
-            FileUtils.formatDurationWithMillis(previewPositionMs)
         }
-    }
 
     val isSessionDisposed = remember(exoPlayer, videoSessionId) { AtomicBoolean(false) }
 
-    val abortActiveSliderDragIfNeeded = remember(exoPlayer) {
-        { resumePlaybackIfWasPlaying: Boolean ->
-            if (isSliderDragging || isFineScrubbing) {
-                val wasDragging = isSliderDragging
-                val wasPlaying = wasPlayingBeforeSliderDrag
-                wasPlayingBeforeSliderDrag = false
-                isSliderDragging = false
-                isFineScrubbing = false
-                pressWarmUpNotified.set(false)
-                fineScrubOffsetMs.longValue = 0L
-                sliderTargetPositionMs.longValue = NO_SCRUB_TARGET_MS
-                abortActiveSliderDragCleanup(
-                    exoPlayer = exoPlayer,
-                    wasDragging = wasDragging,
-                    wasPlayingBeforeSliderDrag = wasPlaying,
-                    resumePlaybackIfWasPlaying = resumePlaybackIfWasPlaying,
-                    isExporting = currentIsExporting,
-                    currentPositionProvider = currentPositionProvider,
-                    onScrubStateChanged = currentOnScrubStateChanged,
-                    onDragEnded = currentOnDragEnded,
-                    onScrubModeAborted = currentOnScrubModeAborted
-                )
+    val abortActiveSliderDragIfNeeded =
+        remember(exoPlayer) {
+            { resumePlaybackIfWasPlaying: Boolean ->
+                if (isSliderDragging || isFineScrubbing) {
+                    val wasDragging = isSliderDragging
+                    val wasPlaying = wasPlayingBeforeSliderDrag
+                    wasPlayingBeforeSliderDrag = false
+                    isSliderDragging = false
+                    isFineScrubbing = false
+                    pressWarmUpNotified.set(false)
+                    fineScrubOffsetMs.longValue = 0L
+                    sliderTargetPositionMs.longValue = NO_SCRUB_TARGET_MS
+                    abortActiveSliderDragCleanup(
+                        exoPlayer = exoPlayer,
+                        wasDragging = wasDragging,
+                        wasPlayingBeforeSliderDrag = wasPlaying,
+                        resumePlaybackIfWasPlaying = resumePlaybackIfWasPlaying,
+                        isExporting = currentIsExporting,
+                        currentPositionProvider = currentPositionProvider,
+                        onScrubStateChanged = currentOnScrubStateChanged,
+                        onDragEnded = currentOnDragEnded,
+                        onScrubModeAborted = currentOnScrubModeAborted,
+                    )
+                }
             }
         }
-    }
 
     LaunchedEffect(playbackErrorSignal) {
         if (playbackErrorSignal > 0) {
@@ -297,9 +303,10 @@ fun PlaybackControls(
     //  - finger settles (90ms) or fine scrub → EXACT frame seek (deduplicated on release)
     LaunchedEffect(isSliderDragging, isFineScrubbing, videoSessionId) {
         if (!isSliderDragging) return@LaunchedEffect
-        val targetFlow = snapshotFlow { sliderTargetPositionMs.longValue }
-            .filter { it != NO_SCRUB_TARGET_MS }
-            .distinctUntilChanged()
+        val targetFlow =
+            snapshotFlow { sliderTargetPositionMs.longValue }
+                .filter { it != NO_SCRUB_TARGET_MS }
+                .distinctUntilChanged()
         runScrubSeekPipeline(
             targetPositions = targetFlow,
             isFineScrubbing = isFineScrubbing,
@@ -323,179 +330,200 @@ fun PlaybackControls(
                     exoPlayer.seekTo(target)
                     currentOnExactSeekIssued()
                 }
-            }
+            },
         )
     }
 
-    val onSliderValueChange = remember(exoPlayer, hapticFeedback) {
-        { fraction: Float ->
-            val clampedFraction = fraction.coerceIn(0f, 1f)
-            localSliderFraction.floatValue = clampedFraction
-            val activeDurationMs = currentDurationMs
-            val activeFrameDurationMs = currentFrameDurationMs
-            if (!isSliderDragging) {
-                wasPlayingBeforeSliderDrag = exoPlayer.isPlaying
-                if (wasPlayingBeforeSliderDrag) {
-                    exoPlayer.pause()
+    val onSliderValueChange =
+        remember(exoPlayer, hapticFeedback) {
+            { fraction: Float ->
+                val clampedFraction = fraction.coerceIn(0f, 1f)
+                localSliderFraction.floatValue = clampedFraction
+                val activeDurationMs = currentDurationMs
+                val activeFrameDurationMs = currentFrameDurationMs
+                if (!isSliderDragging) {
+                    wasPlayingBeforeSliderDrag = exoPlayer.isPlaying
+                    if (wasPlayingBeforeSliderDrag) {
+                        exoPlayer.pause()
+                    }
+                    val startPositionMs =
+                        if (wasPlayingBeforeSliderDrag) {
+                            exoPlayer.currentPosition.coerceAtLeast(0L)
+                        } else {
+                            currentPositionProvider()
+                        }
+                    val enableScrubHandler = currentOnEnableScrubbingMode
+                    if (enableScrubHandler != null) {
+                        enableScrubHandler(DEFAULT_SCRUBBING_MODE_PARAMETERS, startPositionMs)
+                    } else {
+                        exoPlayer.setScrubbingModeParameters(DEFAULT_SCRUBBING_MODE_PARAMETERS)
+                        exoPlayer.setScrubbingModeEnabled(true)
+                    }
+                    sliderDragStartFraction = clampedFraction
+                    sliderDragStartPositionMs = startPositionMs
+                    fineScrubOffsetMs.longValue = 0L
+                    sliderTargetPositionMs.longValue = NO_SCRUB_TARGET_MS
+                    lastFrameBoundaryMs =
+                        if (activeFrameDurationMs > 0L) {
+                            (startPositionMs / activeFrameDurationMs) * activeFrameDurationMs
+                        } else {
+                            startPositionMs
+                        }
+                    currentOnDragStarted()
                 }
-                val startPositionMs = if (wasPlayingBeforeSliderDrag) {
-                    exoPlayer.currentPosition.coerceAtLeast(0L)
-                } else {
-                    currentPositionProvider()
-                }
-                val enableScrubHandler = currentOnEnableScrubbingMode
-                if (enableScrubHandler != null) {
-                    enableScrubHandler(DEFAULT_SCRUBBING_MODE_PARAMETERS, startPositionMs)
-                } else {
-                    exoPlayer.setScrubbingModeParameters(DEFAULT_SCRUBBING_MODE_PARAMETERS)
-                    exoPlayer.setScrubbingModeEnabled(true)
-                }
-                sliderDragStartFraction = clampedFraction
-                sliderDragStartPositionMs = startPositionMs
-                fineScrubOffsetMs.longValue = 0L
-                sliderTargetPositionMs.longValue = NO_SCRUB_TARGET_MS
-                lastFrameBoundaryMs = if (activeFrameDurationMs > 0L) {
-                    (startPositionMs / activeFrameDurationMs) * activeFrameDurationMs
-                } else startPositionMs
-                currentOnDragStarted()
-            }
-            isSliderDragging = true
-            val newPosition = calculateScrubPosition(
-                isFineScrubbing = isFineScrubbing,
-                clampedFraction = clampedFraction,
-                sliderDragStartFraction = sliderDragStartFraction,
-                durationMs = activeDurationMs,
-                fineScrubSensitivity = currentFineScrubSensitivity,
-                frameDurationMs = activeFrameDurationMs,
-                sliderDragStartPositionMs = sliderDragStartPositionMs
-            )
+                isSliderDragging = true
+                val newPosition =
+                    calculateScrubPosition(
+                        isFineScrubbing = isFineScrubbing,
+                        clampedFraction = clampedFraction,
+                        sliderDragStartFraction = sliderDragStartFraction,
+                        durationMs = activeDurationMs,
+                        fineScrubSensitivity = currentFineScrubSensitivity,
+                        frameDurationMs = activeFrameDurationMs,
+                        sliderDragStartPositionMs = sliderDragStartPositionMs,
+                    )
 
-            // Haptic feedback on frame boundary crossing during fine scrub
-            if (isFineScrubbing && activeFrameDurationMs > 0L) {
-                val currentFrameBoundary = (newPosition / activeFrameDurationMs) * activeFrameDurationMs
-                if (currentFrameBoundary != lastFrameBoundaryMs) {
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    lastFrameBoundaryMs = currentFrameBoundary
+                // Haptic feedback on frame boundary crossing during fine scrub
+                if (isFineScrubbing && activeFrameDurationMs > 0L) {
+                    val currentFrameBoundary = (newPosition / activeFrameDurationMs) * activeFrameDurationMs
+                    if (currentFrameBoundary != lastFrameBoundaryMs) {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        lastFrameBoundaryMs = currentFrameBoundary
+                    }
                 }
-            }
 
-            fineScrubOffsetMs.longValue = newPosition - sliderDragStartPositionMs
-            // The seek itself is driven by the pipeline above, off the gesture thread.
-            sliderTargetPositionMs.longValue = newPosition
-            currentOnScrubStateChanged(true, newPosition, isFineScrubbing)
-        }
-    }
-
-    val onSliderValueChangeFinished = remember(exoPlayer) {
-        {
-            if (isSliderDragging) {
-                val targetMs = sliderTargetPositionMs.longValue
-                val finalPosition = if (targetMs != NO_SCRUB_TARGET_MS) {
-                    targetMs
-                } else {
-                    currentPositionProvider()
-                }
-                val shouldResumePlayback = wasPlayingBeforeSliderDrag && !currentIsExporting
-                wasPlayingBeforeSliderDrag = false
-                isSliderDragging = false
-                isFineScrubbing = false
-                pressWarmUpNotified.set(false)
-                fineScrubOffsetMs.longValue = 0L
-                sliderTargetPositionMs.longValue = NO_SCRUB_TARGET_MS
-
-                currentOnUpdatePosition(finalPosition)
-                currentOnScrubStateChanged(false, finalPosition, false)
-                // Preempt preview decoding immediately before issuing the main player's settle seek.
-                currentOnDragEnded()
-
-                // Issue/deduplicate the exact seek BEFORE disabling scrubbing mode so intra-GOP
-                // settles skip MediaCodec.flush() and keyframe reset.
-                val exactHandler = currentOnExactSeekTo
-                if (exactHandler != null) {
-                    exactHandler(finalPosition, true, shouldResumePlayback)
-                } else {
-                    exoPlayer.setSeekParameters(SeekParameters.EXACT)
-                    exoPlayer.seekTo(finalPosition)
-                    currentOnExactSeekIssued()
-                    exoPlayer.setScrubbingModeEnabled(false)
-                }
-                if (shouldResumePlayback) {
-                    exoPlayer.play()
-                }
+                fineScrubOffsetMs.longValue = newPosition - sliderDragStartPositionMs
+                // The seek itself is driven by the pipeline above, off the gesture thread.
+                sliderTargetPositionMs.longValue = newPosition
+                currentOnScrubStateChanged(true, newPosition, isFineScrubbing)
             }
         }
-    }
+
+    val onSliderValueChangeFinished =
+        remember(exoPlayer) {
+            {
+                if (isSliderDragging) {
+                    val targetMs = sliderTargetPositionMs.longValue
+                    val finalPosition =
+                        if (targetMs != NO_SCRUB_TARGET_MS) {
+                            targetMs
+                        } else {
+                            currentPositionProvider()
+                        }
+                    val shouldResumePlayback = wasPlayingBeforeSliderDrag && !currentIsExporting
+                    wasPlayingBeforeSliderDrag = false
+                    isSliderDragging = false
+                    isFineScrubbing = false
+                    pressWarmUpNotified.set(false)
+                    fineScrubOffsetMs.longValue = 0L
+                    sliderTargetPositionMs.longValue = NO_SCRUB_TARGET_MS
+
+                    currentOnUpdatePosition(finalPosition)
+                    currentOnScrubStateChanged(false, finalPosition, false)
+                    // Preempt preview decoding immediately before issuing the main player's settle seek.
+                    currentOnDragEnded()
+
+                    // Issue/deduplicate the exact seek BEFORE disabling scrubbing mode so intra-GOP
+                    // settles skip MediaCodec.flush() and keyframe reset.
+                    val exactHandler = currentOnExactSeekTo
+                    if (exactHandler != null) {
+                        exactHandler(finalPosition, true, shouldResumePlayback)
+                    } else {
+                        exoPlayer.setSeekParameters(SeekParameters.EXACT)
+                        exoPlayer.seekTo(finalPosition)
+                        currentOnExactSeekIssued()
+                        exoPlayer.setScrubbingModeEnabled(false)
+                    }
+                    if (shouldResumePlayback) {
+                        exoPlayer.play()
+                    }
+                }
+            }
+        }
 
     Surface(
         tonalElevation = 1.dp,
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth(),
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
         ) {
             // Seek slider with real-time preview and fine scrubbing
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .pointerInput(exoPlayer, videoSessionId) {
-                        detectScrubSliderPointerGestures(
-                            pressWarmUpNotified = pressWarmUpNotified,
-                            fineScrubThresholdPx = fineScrubThresholdPx,
-                            isExporting = { currentIsExporting },
-                            isSliderDragging = { isSliderDragging },
-                            isFineScrubbing = { isFineScrubbing },
-                            onSliderPressStarted = { currentOnSliderPressStarted() },
-                            onEnterFineScrub = {
-                                isFineScrubbing = true
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                                // Anchor from current target so thumb doesn't jump
-                                val activeDurationMs = currentDurationMs
-                                val activeFrameDurationMs = currentFrameDurationMs
-                                val targetMs = sliderTargetPositionMs.longValue
-                                val anchorMs = if (targetMs != NO_SCRUB_TARGET_MS) {
-                                    targetMs
-                                } else {
-                                    currentPositionProvider()
-                                }
-                                sliderDragStartFraction = if (activeDurationMs > 0L) {
-                                    anchorMs.toFloat() / activeDurationMs.toFloat()
-                                } else 0f
-                                sliderDragStartPositionMs = anchorMs
-                                fineScrubOffsetMs.longValue = 0L
-                                // Initialize frame boundary tracking
-                                lastFrameBoundaryMs = if (activeFrameDurationMs > 0L) {
-                                    (anchorMs / activeFrameDurationMs) * activeFrameDurationMs
-                                } else anchorMs
-                                currentOnScrubStateChanged(true, anchorMs, true)
-                            },
-                            onExitFineScrub = {
-                                isFineScrubbing = false
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                // Re-anchor normal drag from current position
-                                val activeDurationMs = currentDurationMs
-                                val targetMs = sliderTargetPositionMs.longValue
-                                val currentTarget = if (targetMs != NO_SCRUB_TARGET_MS) {
-                                    targetMs
-                                } else {
-                                    currentPositionProvider()
-                                }
-                                localSliderFraction.floatValue = if (activeDurationMs > 0L) {
-                                    currentTarget.toFloat() / activeDurationMs.toFloat()
-                                } else 0f
-                                currentOnScrubStateChanged(true, currentTarget, false)
-                            },
-                            onResetFineScrubOnGestureEnd = {
-                                isFineScrubbing = false
-                            },
-                            onCancelActiveDrag = {
-                                if (!isSessionDisposed.get() && playbackErrorSignal == 0) {
-                                    abortActiveSliderDragIfNeeded(true)
-                                }
-                            }
-                        )
-                    }
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .pointerInput(exoPlayer, videoSessionId) {
+                            detectScrubSliderPointerGestures(
+                                pressWarmUpNotified = pressWarmUpNotified,
+                                fineScrubThresholdPx = fineScrubThresholdPx,
+                                isExporting = { currentIsExporting },
+                                isSliderDragging = { isSliderDragging },
+                                isFineScrubbing = { isFineScrubbing },
+                                onSliderPressStarted = { currentOnSliderPressStarted() },
+                                onEnterFineScrub = {
+                                    isFineScrubbing = true
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    // Anchor from current target so thumb doesn't jump
+                                    val activeDurationMs = currentDurationMs
+                                    val activeFrameDurationMs = currentFrameDurationMs
+                                    val targetMs = sliderTargetPositionMs.longValue
+                                    val anchorMs =
+                                        if (targetMs != NO_SCRUB_TARGET_MS) {
+                                            targetMs
+                                        } else {
+                                            currentPositionProvider()
+                                        }
+                                    sliderDragStartFraction =
+                                        if (activeDurationMs > 0L) {
+                                            anchorMs.toFloat() / activeDurationMs.toFloat()
+                                        } else {
+                                            0f
+                                        }
+                                    sliderDragStartPositionMs = anchorMs
+                                    fineScrubOffsetMs.longValue = 0L
+                                    // Initialize frame boundary tracking
+                                    lastFrameBoundaryMs =
+                                        if (activeFrameDurationMs > 0L) {
+                                            (anchorMs / activeFrameDurationMs) * activeFrameDurationMs
+                                        } else {
+                                            anchorMs
+                                        }
+                                    currentOnScrubStateChanged(true, anchorMs, true)
+                                },
+                                onExitFineScrub = {
+                                    isFineScrubbing = false
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    // Re-anchor normal drag from current position
+                                    val activeDurationMs = currentDurationMs
+                                    val targetMs = sliderTargetPositionMs.longValue
+                                    val currentTarget =
+                                        if (targetMs != NO_SCRUB_TARGET_MS) {
+                                            targetMs
+                                        } else {
+                                            currentPositionProvider()
+                                        }
+                                    localSliderFraction.floatValue =
+                                        if (activeDurationMs > 0L) {
+                                            currentTarget.toFloat() / activeDurationMs.toFloat()
+                                        } else {
+                                            0f
+                                        }
+                                    currentOnScrubStateChanged(true, currentTarget, false)
+                                },
+                                onResetFineScrubOnGestureEnd = {
+                                    isFineScrubbing = false
+                                },
+                                onCancelActiveDrag = {
+                                    if (!isSessionDisposed.get() && playbackErrorSignal == 0) {
+                                        abortActiveSliderDragIfNeeded(true)
+                                    }
+                                },
+                            )
+                        },
             ) {
                 PlaybackSeekSlider(
                     currentPositionMs = currentPositionMs,
@@ -505,7 +533,7 @@ fun PlaybackControls(
                     sliderTargetPositionMs = sliderTargetPositionMs,
                     localSliderFraction = localSliderFraction,
                     onValueChange = onSliderValueChange,
-                    onValueChangeFinished = onSliderValueChangeFinished
+                    onValueChangeFinished = onSliderValueChangeFinished,
                 )
 
                 // Scrubbing indicator with fine-scrub info
@@ -517,29 +545,30 @@ fun PlaybackControls(
                     sliderTargetPositionMs = sliderTargetPositionMs,
                     fineScrubOffsetMs = fineScrubOffsetMs,
                     formattedPreviewPosition = formattedPreviewPosition,
-                    modifier = Modifier.align(Alignment.TopCenter)
+                    modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
 
             // Time labels + play controls
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 4.dp),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 CurrentPositionText(
                     currentPositionMs = currentPositionMs,
                     isSliderDragging = isSliderDragging,
                     isFineScrubbing = isFineScrubbing,
-                    formattedPreviewPosition = formattedPreviewPosition
+                    formattedPreviewPosition = formattedPreviewPosition,
                 )
 
                 // Play controls: prev frame, replay 5s, play/pause, forward 5s, next frame
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     // Previous frame
                     if (frameDurationMs > 0L) {
@@ -559,14 +588,15 @@ fun PlaybackControls(
                                     onUpdatePosition(newPos)
                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 },
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clearAndSetSemantics { contentDescription = prevFrameDesc }
+                                modifier =
+                                    Modifier
+                                        .size(36.dp)
+                                        .clearAndSetSemantics { contentDescription = prevFrameDesc },
                             ) {
                                 Text(
                                     text = "‹‹",
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
                         }
@@ -580,30 +610,32 @@ fun PlaybackControls(
                                 onSeekTo(newPos)
                                 onUpdatePosition(newPos)
                             },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clearAndSetSemantics { contentDescription = replayDesc }
+                            modifier =
+                                Modifier
+                                    .size(40.dp)
+                                    .clearAndSetSemantics { contentDescription = replayDesc },
                         ) {
                             Text(
                                 text = "-${seekIntervalMs / 1000}s",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }
                     TooltipWrapper(
-                        label = stringResource(if (isPlaying) R.string.pause else R.string.play)
+                        label = stringResource(if (isPlaying) R.string.pause else R.string.play),
                     ) {
                         IconButton(
                             onClick = onTogglePlayPause,
-                            modifier = Modifier.size(48.dp)
+                            modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
                                 if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = stringResource(
-                                    if (isPlaying) R.string.pause else R.string.play
-                                ),
-                                modifier = Modifier.size(32.dp)
+                                contentDescription =
+                                    stringResource(
+                                        if (isPlaying) R.string.pause else R.string.play,
+                                    ),
+                                modifier = Modifier.size(32.dp),
                             )
                         }
                     }
@@ -615,14 +647,15 @@ fun PlaybackControls(
                                 onSeekTo(newPos)
                                 onUpdatePosition(newPos)
                             },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clearAndSetSemantics { contentDescription = forwardDesc }
+                            modifier =
+                                Modifier
+                                    .size(40.dp)
+                                    .clearAndSetSemantics { contentDescription = forwardDesc },
                         ) {
                             Text(
                                 text = "+${seekIntervalMs / 1000}s",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }
@@ -645,14 +678,15 @@ fun PlaybackControls(
                                     onUpdatePosition(newPos)
                                     hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 },
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clearAndSetSemantics { contentDescription = nextFrameDesc }
+                                modifier =
+                                    Modifier
+                                        .size(36.dp)
+                                        .clearAndSetSemantics { contentDescription = nextFrameDesc },
                             ) {
                                 Text(
                                     text = "››",
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
                                 )
                             }
                         }
@@ -662,7 +696,7 @@ fun PlaybackControls(
                 Text(
                     text = formattedDuration,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -683,36 +717,40 @@ private fun PlaybackSeekSlider(
     sliderTargetPositionMs: LongState,
     localSliderFraction: FloatState,
     onValueChange: (Float) -> Unit,
-    onValueChangeFinished: () -> Unit
+    onValueChangeFinished: () -> Unit,
 ) {
     // Compute the slider display fraction: always reflect the actual target position
-    val displayFraction = calculateSliderDisplayFraction(
-        currentPositionMs = currentPositionMs,
-        durationMs = durationMs,
-        isSliderDragging = isSliderDragging,
-        isFineScrubbing = isFineScrubbing,
-        sliderTargetPositionMs = sliderTargetPositionMs,
-        localSliderFraction = localSliderFraction
-    )
+    val displayFraction =
+        calculateSliderDisplayFraction(
+            currentPositionMs = currentPositionMs,
+            durationMs = durationMs,
+            isSliderDragging = isSliderDragging,
+            isFineScrubbing = isFineScrubbing,
+            sliderTargetPositionMs = sliderTargetPositionMs,
+            localSliderFraction = localSliderFraction,
+        )
 
     Slider(
         value = displayFraction,
         onValueChange = onValueChange,
         onValueChangeFinished = onValueChangeFinished,
         modifier = Modifier.fillMaxWidth(),
-        colors = SliderDefaults.colors(
-            thumbColor = if (isFineScrubbing) {
-                MaterialTheme.colorScheme.tertiary
-            } else {
-                MaterialTheme.colorScheme.primary
-            },
-            activeTrackColor = if (isFineScrubbing) {
-                MaterialTheme.colorScheme.tertiary
-            } else {
-                MaterialTheme.colorScheme.primary
-            },
-            inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
-        )
+        colors =
+            SliderDefaults.colors(
+                thumbColor =
+                    if (isFineScrubbing) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                activeTrackColor =
+                    if (isFineScrubbing) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+            ),
     )
 }
 
@@ -729,27 +767,28 @@ private fun FineScrubIndicator(
     sliderTargetPositionMs: LongState,
     fineScrubOffsetMs: LongState,
     formattedPreviewPosition: State<String>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     androidx.compose.animation.AnimatedVisibility(
         visible = visible,
-        modifier = modifier
+        modifier = modifier,
     ) {
         val colorScheme = MaterialTheme.colorScheme
         val onTertiaryContainer70 = colorScheme.onTertiaryContainer.copy(alpha = 0.7f)
         val onPrimaryContainer70 = colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
         Surface(
             shape = RoundedCornerShape(8.dp),
-            color = if (isFineScrubbing) {
-                colorScheme.tertiaryContainer
-            } else {
-                colorScheme.primaryContainer
-            },
-            modifier = Modifier.padding(bottom = 4.dp)
+            color =
+                if (isFineScrubbing) {
+                    colorScheme.tertiaryContainer
+                } else {
+                    colorScheme.primaryContainer
+                },
+            modifier = Modifier.padding(bottom = 4.dp),
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
             ) {
                 ScrubIndicatorPositionText(
                     isFineScrubbing = isFineScrubbing,
@@ -757,20 +796,22 @@ private fun FineScrubIndicator(
                     currentPositionMs = currentPositionMs,
                     sliderTargetPositionMs = sliderTargetPositionMs,
                     fineScrubOffsetMs = fineScrubOffsetMs,
-                    formattedPreviewPosition = formattedPreviewPosition
+                    formattedPreviewPosition = formattedPreviewPosition,
                 )
                 Text(
-                    text = if (isFineScrubbing) {
-                        stringResource(R.string.swipe_down_exit_fine_scrub)
-                    } else {
-                        stringResource(R.string.swipe_up_fine_scrub)
-                    },
+                    text =
+                        if (isFineScrubbing) {
+                            stringResource(R.string.swipe_down_exit_fine_scrub)
+                        } else {
+                            stringResource(R.string.swipe_up_fine_scrub)
+                        },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isFineScrubbing) {
-                        onTertiaryContainer70
-                    } else {
-                        onPrimaryContainer70
-                    }
+                    color =
+                        if (isFineScrubbing) {
+                            onTertiaryContainer70
+                        } else {
+                            onPrimaryContainer70
+                        },
                 )
             }
         }
@@ -787,47 +828,50 @@ private fun ScrubIndicatorPositionText(
     currentPositionMs: () -> Long,
     sliderTargetPositionMs: LongState,
     fineScrubOffsetMs: LongState,
-    formattedPreviewPosition: State<String>
+    formattedPreviewPosition: State<String>,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val previewTimeText = formattedPreviewPosition.value
     Text(
-        text = if (isFineScrubbing) {
-            val offsetText = "%+d".format(fineScrubOffsetMs.longValue)
-            // Show frame number when frame rate is known
-            if (frameDurationMs > 0L) {
-                val targetMs = sliderTargetPositionMs.longValue
-                val previewPositionMs = if (targetMs != NO_SCRUB_TARGET_MS) {
-                    targetMs
+        text =
+            if (isFineScrubbing) {
+                val offsetText = "%+d".format(fineScrubOffsetMs.longValue)
+                // Show frame number when frame rate is known
+                if (frameDurationMs > 0L) {
+                    val targetMs = sliderTargetPositionMs.longValue
+                    val previewPositionMs =
+                        if (targetMs != NO_SCRUB_TARGET_MS) {
+                            targetMs
+                        } else {
+                            currentPositionMs()
+                        }
+                    val frameNumber = previewPositionMs / frameDurationMs
+                    stringResource(
+                        R.string.fine_scrubbing_frame_position,
+                        previewTimeText,
+                        frameNumber,
+                        offsetText,
+                    )
                 } else {
-                    currentPositionMs()
+                    stringResource(
+                        R.string.fine_scrubbing_position,
+                        previewTimeText,
+                        offsetText,
+                    )
                 }
-                val frameNumber = previewPositionMs / frameDurationMs
-                stringResource(
-                    R.string.fine_scrubbing_frame_position,
-                    previewTimeText,
-                    frameNumber,
-                    offsetText
-                )
             } else {
                 stringResource(
-                    R.string.fine_scrubbing_position,
+                    R.string.scrubbing_position,
                     previewTimeText,
-                    offsetText
                 )
-            }
-        } else {
-            stringResource(
-                R.string.scrubbing_position,
-                previewTimeText
-            )
-        },
+            },
         style = MaterialTheme.typography.labelSmall,
-        color = if (isFineScrubbing) {
-            colorScheme.onTertiaryContainer
-        } else {
-            colorScheme.onPrimaryContainer
-        }
+        color =
+            if (isFineScrubbing) {
+                colorScheme.onTertiaryContainer
+            } else {
+                colorScheme.onPrimaryContainer
+            },
     )
 }
 
@@ -841,16 +885,17 @@ private fun CurrentPositionText(
     currentPositionMs: () -> Long,
     isSliderDragging: Boolean,
     isFineScrubbing: Boolean,
-    formattedPreviewPosition: State<String>
+    formattedPreviewPosition: State<String>,
 ) {
     Text(
-        text = if (isSliderDragging || isFineScrubbing) {
-            formattedPreviewPosition.value
-        } else {
-            FileUtils.formatDuration(currentPositionMs())
-        },
+        text =
+            if (isSliderDragging || isFineScrubbing) {
+                formattedPreviewPosition.value
+            } else {
+                FileUtils.formatDuration(currentPositionMs())
+            },
         style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
@@ -864,17 +909,18 @@ internal fun calculateSliderDisplayFraction(
     isSliderDragging: Boolean,
     isFineScrubbing: Boolean,
     sliderTargetPositionMs: LongState,
-    localSliderFraction: FloatState
-): Float = when {
-    isSliderDragging && isFineScrubbing -> {
-        val targetMs = sliderTargetPositionMs.longValue
-        val target = if (targetMs != NO_SCRUB_TARGET_MS) targetMs else currentPositionMs()
-        if (durationMs > 0L) target.toFloat() / durationMs.toFloat() else 0f
+    localSliderFraction: FloatState,
+): Float =
+    when {
+        isSliderDragging && isFineScrubbing -> {
+            val targetMs = sliderTargetPositionMs.longValue
+            val target = if (targetMs != NO_SCRUB_TARGET_MS) targetMs else currentPositionMs()
+            if (durationMs > 0L) target.toFloat() / durationMs.toFloat() else 0f
+        }
+        isSliderDragging -> localSliderFraction.floatValue
+        durationMs > 0L -> currentPositionMs().toFloat() / durationMs.toFloat()
+        else -> 0f
     }
-    isSliderDragging -> localSliderFraction.floatValue
-    durationMs > 0L -> currentPositionMs().toFloat() / durationMs.toFloat()
-    else -> 0f
-}
 
 /**
  * Calculates target position in milliseconds during scrubbing.
@@ -886,7 +932,7 @@ internal fun calculateScrubPosition(
     durationMs: Long,
     fineScrubSensitivity: Float,
     frameDurationMs: Long,
-    sliderDragStartPositionMs: Long
+    sliderDragStartPositionMs: Long,
 ): Long {
     val safeDurationMs = durationMs.coerceAtLeast(0L)
     if (safeDurationMs == 0L) {
@@ -923,7 +969,7 @@ internal suspend fun runScrubSeekPipeline(
     isScrubPreviewLive: () -> Boolean,
     elapsedRealtimeMs: () -> Long = { System.nanoTime() / 1_000_000L },
     onCoarseSeek: (Long) -> Unit,
-    onExactSeek: (Long) -> Unit
+    onExactSeek: (Long) -> Unit,
 ) {
     var lastCoarseSeekMs = initialAnchorPositionMs
     var lastPrewarmTimeMs = Long.MIN_VALUE
@@ -946,8 +992,9 @@ internal suspend fun runScrubSeekPipeline(
         }
 
         val nowMs = elapsedRealtimeMs()
-        val intervalElapsed = lastPrewarmTimeMs == Long.MIN_VALUE ||
-            (nowMs - lastPrewarmTimeMs) >= PREVIEW_GOP_PREWARM_INTERVAL_MS
+        val intervalElapsed =
+            lastPrewarmTimeMs == Long.MIN_VALUE ||
+                (nowMs - lastPrewarmTimeMs) >= PREVIEW_GOP_PREWARM_INTERVAL_MS
         if (intervalElapsed &&
             hasMovedAtLeast(target, lastCoarseSeekMs, PREVIEW_GOP_PREWARM_MIN_DELTA_MS)
         ) {
@@ -958,8 +1005,9 @@ internal suspend fun runScrubSeekPipeline(
 
         delay(PREVIEW_GOP_DECEL_PREWARM_DELAY_MS)
         val decelNowMs = elapsedRealtimeMs()
-        val decelIntervalElapsed = lastPrewarmTimeMs == Long.MIN_VALUE ||
-            (decelNowMs - lastPrewarmTimeMs) >= PREVIEW_GOP_PREWARM_INTERVAL_MS
+        val decelIntervalElapsed =
+            lastPrewarmTimeMs == Long.MIN_VALUE ||
+                (decelNowMs - lastPrewarmTimeMs) >= PREVIEW_GOP_PREWARM_INTERVAL_MS
         if (decelIntervalElapsed &&
             hasMovedAtLeast(target, lastCoarseSeekMs, PREVIEW_GOP_PREWARM_MIN_DELTA_MS)
         ) {
@@ -974,7 +1022,11 @@ internal suspend fun runScrubSeekPipeline(
     }
 }
 
-internal fun hasMovedAtLeast(targetMs: Long, anchorMs: Long, minDeltaMs: Long): Boolean {
+internal fun hasMovedAtLeast(
+    targetMs: Long,
+    anchorMs: Long,
+    minDeltaMs: Long,
+): Boolean {
     if (anchorMs < 0L) return true
     val delta = if (targetMs >= anchorMs) targetMs - anchorMs else anchorMs - targetMs
     return delta >= minDeltaMs
@@ -996,7 +1048,7 @@ internal suspend fun PointerInputScope.detectScrubSliderPointerGestures(
     onEnterFineScrub: () -> Unit,
     onExitFineScrub: () -> Unit,
     onResetFineScrubOnGestureEnd: () -> Unit,
-    onCancelActiveDrag: () -> Unit = {}
+    onCancelActiveDrag: () -> Unit = {},
 ) {
     val pointerScopeContext = currentCoroutineContext()
     awaitEachGesture {
@@ -1004,7 +1056,7 @@ internal suspend fun PointerInputScope.detectScrubSliderPointerGestures(
         if (tryAcquireScrubPressWarmUp(
                 pressWarmUpNotified = pressWarmUpNotified,
                 isExporting = isExporting(),
-                isSliderDragging = isSliderDragging()
+                isSliderDragging = isSliderDragging(),
             )
         ) {
             onSliderPressStarted()
@@ -1045,7 +1097,7 @@ internal suspend fun PointerInputScope.detectScrubSliderPointerGestures(
 internal fun tryAcquireScrubPressWarmUp(
     pressWarmUpNotified: AtomicBoolean,
     isExporting: Boolean,
-    isSliderDragging: Boolean
+    isSliderDragging: Boolean,
 ): Boolean {
     if (isExporting || isSliderDragging) return false
     return pressWarmUpNotified.compareAndSet(false, true)
@@ -1068,7 +1120,7 @@ internal fun abortActiveSliderDragCleanup(
     currentPositionProvider: () -> Long,
     onScrubStateChanged: (isScrubbing: Boolean, previewPositionMs: Long, isFine: Boolean) -> Unit,
     onDragEnded: () -> Unit,
-    onScrubModeAborted: ((restoreStartPosition: Boolean) -> Unit)?
+    onScrubModeAborted: ((restoreStartPosition: Boolean) -> Unit)?,
 ) {
     if (wasDragging) {
         val fallbackPosition = currentPositionProvider()
@@ -1085,4 +1137,3 @@ internal fun abortActiveSliderDragCleanup(
         exoPlayer.play()
     }
 }
-

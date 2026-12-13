@@ -8,10 +8,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.PlaybackException
 import com.shangjin.frameecho.app.intent.InboundVideoError
+import com.shangjin.frameecho.core.media.export.FrameExporter
 import com.shangjin.frameecho.core.media.extraction.FrameExtractor
 import com.shangjin.frameecho.core.media.extraction.ScrubPreviewExtractor
 import com.shangjin.frameecho.core.media.extraction.ThumbnailCursor
-import com.shangjin.frameecho.core.media.export.FrameExporter
 import com.shangjin.frameecho.core.media.utils.LogUtils
 import com.shangjin.frameecho.core.model.CapturedFrame
 import com.shangjin.frameecho.core.model.ExportConfig
@@ -25,12 +25,12 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,10 +44,16 @@ import kotlin.math.roundToInt
  */
 sealed class PlayerError {
     data object CaptureFailed : PlayerError()
+
     data object PermissionDenied : PlayerError()
+
     data object UnsupportedVideoFormat : PlayerError()
+
     data object ExternalVideoAccessFailed : PlayerError()
-    data class ExportFailed(val detail: String? = null) : PlayerError()
+
+    data class ExportFailed(
+        val detail: String? = null,
+    ) : PlayerError()
 }
 
 /**
@@ -86,7 +92,7 @@ data class PlayerUiState(
     /** True when user opted to switch to [pendingExternalVideoUri] automatically after export ends */
     val deferPendingExternalSwitchUntilExportEnds: Boolean = false,
     /** Monotonic session identifier incremented on each fresh video load */
-    val videoSessionId: Long = 0L
+    val videoSessionId: Long = 0L,
 ) {
     /**
      * Adaptive seek interval: ~5% of total duration, rounded to a "nice" value.
@@ -103,7 +109,6 @@ data class PlayerUiState(
  * and remain stable. Auto-scroll follows the playback position smoothly.
  */
 class PlayerViewModel : ViewModel() {
-
     private val _uiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
@@ -132,7 +137,7 @@ class PlayerViewModel : ViewModel() {
     private var appContext: Context? = null
 
     /** Thumbnail cache: index → Bitmap. Kept outside UiState to avoid serialization issues. */
-    private val _thumbnailCache = mutableStateMapOf<Int, Bitmap>()
+    private val thumbnailCache = mutableStateMapOf<Int, Bitmap>()
     private val thumbnailSessionMutex = Mutex()
     private var batchThumbnailJob: Job? = null
     private var activeThumbnailCursor: DynamicThumbnailCursor? = null
@@ -150,10 +155,12 @@ class PlayerViewModel : ViewModel() {
     private var scrubPreviewJob: Job? = null
     private var scrubWarmUpJob: Job? = null
     private var scrubPreviewIdleJob: Job? = null
-    private val _isCoarseScrubActive = MutableStateFlow(false)
+    private val isCoarseScrubActive = MutableStateFlow(false)
     private var coarseScrubLeaseJob: Job? = null
+
     /** Conflated: while one frame is being extracted, only the newest target survives. */
     private var scrubRequests: Channel<Long>? = null
+
     /**
      * Bumped whenever the preview is retired. An extraction that was already running
      * carries the generation it started under, so its result is discarded instead of
@@ -166,9 +173,16 @@ class PlayerViewModel : ViewModel() {
         const val THUMBNAIL_WIDTH_PX = 120
 
         /** Fixed nice seek step candidates (ms): 1s, 2s, 5s, 10s, 15s, 20s, 30s. */
-        private val NICE_SEEK_STEPS = longArrayOf(
-            1_000L, 2_000L, 5_000L, 10_000L, 15_000L, 20_000L, 30_000L
-        )
+        private val NICE_SEEK_STEPS =
+            longArrayOf(
+                1_000L,
+                2_000L,
+                5_000L,
+                10_000L,
+                15_000L,
+                20_000L,
+                30_000L,
+            )
 
         /**
          * Adaptive seek interval (~5% of total duration) rounded to the nearest step in
@@ -244,7 +258,7 @@ class PlayerViewModel : ViewModel() {
     fun setDependenciesForTesting(
         extractor: FrameExtractor,
         exporter: FrameExporter,
-        scrubPreviewExtractorFactory: (() -> ScrubPreviewExtractor)? = null
+        scrubPreviewExtractorFactory: (() -> ScrubPreviewExtractor)? = null,
     ) {
         this.frameExtractor = extractor
         this.frameExporter = exporter
@@ -267,7 +281,7 @@ class PlayerViewModel : ViewModel() {
                 it.copy(
                     pendingExternalVideoUri = uri,
                     deferPendingExternalSwitchUntilExportEnds = false,
-                    showExportSettings = false
+                    showExportSettings = false,
                 )
             }
             return
@@ -293,7 +307,7 @@ class PlayerViewModel : ViewModel() {
             loadVideoInternal(
                 uri = pendingUri,
                 fromExternalIntent = true,
-                preserveExportResult = true
+                preserveExportResult = true,
             )
         } else {
             _uiState.update {
@@ -309,7 +323,7 @@ class PlayerViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 pendingExternalVideoUri = null,
-                deferPendingExternalSwitchUntilExportEnds = false
+                deferPendingExternalSwitchUntilExportEnds = false,
             )
         }
     }
@@ -318,10 +332,11 @@ class PlayerViewModel : ViewModel() {
      * Surface an inbound Intent validation error via the player's snackbar error state.
      */
     fun onExternalVideoError(error: InboundVideoError) {
-        val mappedError = when (error) {
-            InboundVideoError.UNSUPPORTED_FORMAT -> PlayerError.UnsupportedVideoFormat
-            InboundVideoError.ACCESS_FAILED -> PlayerError.ExternalVideoAccessFailed
-        }
+        val mappedError =
+            when (error) {
+                InboundVideoError.UNSUPPORTED_FORMAT -> PlayerError.UnsupportedVideoFormat
+                InboundVideoError.ACCESS_FAILED -> PlayerError.ExternalVideoAccessFailed
+            }
         _uiState.update { it.copy(error = mappedError) }
     }
 
@@ -330,45 +345,48 @@ class PlayerViewModel : ViewModel() {
      * video so corrupt, truncated, or inaccessible files show a localized message instead of
      * failing silently.
      */
-    fun onPlaybackError(errorCode: Int, cause: Throwable? = null) {
+    fun onPlaybackError(
+        errorCode: Int,
+        cause: Throwable? = null,
+    ) {
         _uiState.update { state ->
             if (state.videoUri == null) return@update state
-            val mappedError = when {
-                errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION ||
-                    hasSecurityExceptionCause(cause) -> {
-                    if (state.isExternalSession) {
-                        PlayerError.ExternalVideoAccessFailed
-                    } else {
-                        PlayerError.PermissionDenied
+            val mappedError =
+                when {
+                    errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION ||
+                        hasSecurityExceptionCause(cause) -> {
+                        if (state.isExternalSession) {
+                            PlayerError.ExternalVideoAccessFailed
+                        } else {
+                            PlayerError.PermissionDenied
+                        }
                     }
-                }
-                errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
-                    errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> {
-                    if (state.isExternalSession) {
-                        PlayerError.ExternalVideoAccessFailed
-                    } else {
-                        PlayerError.UnsupportedVideoFormat
+                    errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
+                        errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> {
+                        if (state.isExternalSession) {
+                            PlayerError.ExternalVideoAccessFailed
+                        } else {
+                            PlayerError.UnsupportedVideoFormat
+                        }
                     }
+                    else -> PlayerError.UnsupportedVideoFormat
                 }
-                else -> PlayerError.UnsupportedVideoFormat
-            }
             state.copy(
                 isPlaying = false,
-                error = mappedError
+                error = mappedError,
             )
         }
     }
 
-    private fun hasSecurityExceptionCause(throwable: Throwable?): Boolean {
-        return generateSequence(throwable) { it.cause }
+    private fun hasSecurityExceptionCause(throwable: Throwable?): Boolean =
+        generateSequence(throwable) { it.cause }
             .take(8)
             .any { it is SecurityException }
-    }
 
     private fun loadVideoInternal(
         uri: Uri,
         fromExternalIntent: Boolean,
-        preserveExportResult: Boolean = false
+        preserveExportResult: Boolean = false,
     ) {
         // Capture reference BEFORE updating state so we can recycle safely
         // after the StateFlow no longer exposes the old bitmap.
@@ -401,7 +419,7 @@ class PlayerViewModel : ViewModel() {
                 isExternalSession = fromExternalIntent,
                 pendingExternalVideoUri = null,
                 deferPendingExternalSwitchUntilExportEnds = false,
-                videoSessionId = it.videoSessionId + 1L
+                videoSessionId = it.videoSessionId + 1L,
             )
         }
 
@@ -430,7 +448,7 @@ class PlayerViewModel : ViewModel() {
                 isMuted = it.isMuted,
                 rememberQuickSettings = it.rememberQuickSettings,
                 exportConfig = it.exportConfig,
-                customExportTreeUri = it.customExportTreeUri
+                customExportTreeUri = it.customExportTreeUri,
             )
         }
         // Recycle after state update so no observer can read a recycled bitmap.
@@ -460,7 +478,7 @@ class PlayerViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 durationMs = safeDurationMs,
-                thumbnailCount = thumbnailCountForDuration(safeDurationMs)
+                thumbnailCount = thumbnailCountForDuration(safeDurationMs),
             )
         }
         loadThumbnailsForFullVideo()
@@ -487,7 +505,7 @@ class PlayerViewModel : ViewModel() {
         _uiState.update { state ->
             state.copy(
                 isMuted = muted,
-                exportConfig = state.exportConfig.copy(muteAudio = muted)
+                exportConfig = state.exportConfig.copy(muteAudio = muted),
             )
         }
         viewModelScope.launch {
@@ -510,9 +528,7 @@ class PlayerViewModel : ViewModel() {
     /**
      * Get a cached thumbnail, or null if not yet loaded.
      */
-    fun getThumbnail(index: Int): Bitmap? {
-        return _thumbnailCache[index]
-    }
+    fun getThumbnail(index: Int): Bitmap? = thumbnailCache[index]
 
     /**
      * Request a thumbnail for the given timeline index.
@@ -520,7 +536,7 @@ class PlayerViewModel : ViewModel() {
      */
     fun requestThumbnail(index: Int) {
         if (index !in 0 until _uiState.value.thumbnailCount) return
-        if (_thumbnailCache.containsKey(index)) return
+        if (thumbnailCache.containsKey(index)) return
         loadThumbnailsForFullVideo(anchorIndex = index)
     }
 
@@ -544,31 +560,34 @@ class PlayerViewModel : ViewModel() {
         if (thumbnailCount <= 0) return
         val extractor = frameExtractor ?: return
 
-        val preferredAnchor = if (_isCoarseScrubActive.value && anchorIndex != null) {
-            activeThumbnailAnchorIndex
-        } else {
-            anchorIndex
-        }
-        val resolvedAnchor = resolveAnchorIndex(
-            thumbnailCount = thumbnailCount,
-            durationMs = durationMs,
-            currentPositionMs = _playbackPositionMs.value,
-            preferredIndex = preferredAnchor
-        )
+        val preferredAnchor =
+            if (isCoarseScrubActive.value && anchorIndex != null) {
+                activeThumbnailAnchorIndex
+            } else {
+                anchorIndex
+            }
+        val resolvedAnchor =
+            resolveAnchorIndex(
+                thumbnailCount = thumbnailCount,
+                durationMs = durationMs,
+                currentPositionMs = _playbackPositionMs.value,
+                preferredIndex = preferredAnchor,
+            )
 
         val previousJob = batchThumbnailJob
         val existingCursor = activeThumbnailCursor
         if (previousJob?.isActive == true) {
-            val sameTimeline = uri == activeThumbnailUri &&
-                durationMs == activeThumbnailDurationMs &&
-                thumbnailCount == activeThumbnailCount
+            val sameTimeline =
+                uri == activeThumbnailUri &&
+                    durationMs == activeThumbnailDurationMs &&
+                    thumbnailCount == activeThumbnailCount
             if (sameTimeline && existingCursor != null) {
                 if (anchorIndex != null) {
-                    if (!_isCoarseScrubActive.value) {
+                    if (!isCoarseScrubActive.value) {
                         activeThumbnailAnchorIndex = resolvedAnchor
                     }
                     existingCursor.onSlotRequested(
-                        anchorIndex.coerceIn(0, thumbnailCount - 1)
+                        anchorIndex.coerceIn(0, thumbnailCount - 1),
                     )
                 } else {
                     activeThumbnailAnchorIndex = resolvedAnchor
@@ -579,14 +598,15 @@ class PlayerViewModel : ViewModel() {
             previousJob.cancel()
         }
 
-        val cursor = DynamicThumbnailCursor(
-            thumbnailCount = thumbnailCount,
-            durationMs = durationMs,
-            initialAnchorIndex = resolvedAnchor,
-            chunkSize = FrameExtractor.DEFAULT_THUMBNAIL_CHUNK_SIZE,
-            isCoarseScrubActive = _isCoarseScrubActive,
-            isAlreadyCached = { idx -> _thumbnailCache.containsKey(idx) }
-        )
+        val cursor =
+            DynamicThumbnailCursor(
+                thumbnailCount = thumbnailCount,
+                durationMs = durationMs,
+                initialAnchorIndex = resolvedAnchor,
+                chunkSize = FrameExtractor.DEFAULT_THUMBNAIL_CHUNK_SIZE,
+                isCoarseScrubActive = isCoarseScrubActive,
+                isAlreadyCached = { idx -> thumbnailCache.containsKey(idx) },
+            )
         if (cursor.isExhausted()) return
 
         activeThumbnailUri = uri
@@ -595,72 +615,73 @@ class PlayerViewModel : ViewModel() {
         activeThumbnailAnchorIndex = resolvedAnchor
         activeThumbnailCursor = cursor
 
-        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
-            val callerContext = currentCoroutineContext()
-            try {
-                // Wait for any canceled stream from a prior video/duration to release its decoder.
-                previousJob?.join()
-                thumbnailSessionMutex.withLock {
-                    ensureActive()
-                    cursor.syncCachedSlots { idx -> _thumbnailCache.containsKey(idx) }
-                    if (cursor.isExhausted()) return@withLock
+        val job =
+            viewModelScope.launch(start = CoroutineStart.LAZY) {
+                val callerContext = currentCoroutineContext()
+                try {
+                    // Wait for any canceled stream from a prior video/duration to release its decoder.
+                    previousJob?.join()
+                    thumbnailSessionMutex.withLock {
+                        ensureActive()
+                        cursor.syncCachedSlots { idx -> thumbnailCache.containsKey(idx) }
+                        if (cursor.isExhausted()) return@withLock
 
-                    val slotTimestampsUs = cursor.slotTimestampsUs
-                    val publishedBitmaps: MutableSet<Bitmap> =
-                        Collections.newSetFromMap(IdentityHashMap<Bitmap, Boolean>())
+                        val slotTimestampsUs = cursor.slotTimestampsUs
+                        val publishedBitmaps: MutableSet<Bitmap> =
+                            Collections.newSetFromMap(IdentityHashMap<Bitmap, Boolean>())
 
-                    try {
-                        extractor.extractThumbnails(
-                            videoUri = uri,
-                            targetWidth = THUMBNAIL_WIDTH_PX,
-                            chunkSize = FrameExtractor.DEFAULT_THUMBNAIL_CHUNK_SIZE,
-                            cursor = cursor
-                        ) { chunk ->
-                            var published = false
-                            try {
-                                withContext(callerContext) {
-                                    ensureActive()
-                                    val batchMap = HashMap<Int, Bitmap>(chunk.size)
-                                    for ((timestampUs, bitmap) in chunk) {
-                                        putMatchingSlotsForTimestamp(
-                                            slotTimestampsUs = slotTimestampsUs,
-                                            timestampUs = timestampUs,
-                                            bitmap = bitmap,
-                                            outBatch = batchMap
-                                        )
+                        try {
+                            extractor.extractThumbnails(
+                                videoUri = uri,
+                                targetWidth = THUMBNAIL_WIDTH_PX,
+                                chunkSize = FrameExtractor.DEFAULT_THUMBNAIL_CHUNK_SIZE,
+                                cursor = cursor,
+                            ) { chunk ->
+                                var published = false
+                                try {
+                                    withContext(callerContext) {
+                                        ensureActive()
+                                        val batchMap = HashMap<Int, Bitmap>(chunk.size)
+                                        for ((timestampUs, bitmap) in chunk) {
+                                            putMatchingSlotsForTimestamp(
+                                                slotTimestampsUs = slotTimestampsUs,
+                                                timestampUs = timestampUs,
+                                                bitmap = bitmap,
+                                                outBatch = batchMap,
+                                            )
+                                        }
+                                        if (batchMap.isNotEmpty()) {
+                                            thumbnailCache.putAll(batchMap)
+                                        }
+                                        for ((_, bitmap) in chunk) {
+                                            publishedBitmaps.add(bitmap)
+                                        }
+                                        published = true
                                     }
-                                    if (batchMap.isNotEmpty()) {
-                                        _thumbnailCache.putAll(batchMap)
-                                    }
-                                    for ((_, bitmap) in chunk) {
-                                        publishedBitmaps.add(bitmap)
-                                    }
-                                    published = true
-                                }
-                            } finally {
-                                if (!published) {
-                                    for ((_, bitmap) in chunk) {
-                                        if (publishedBitmaps.add(bitmap)) {
-                                            extractor.releaseBitmap(bitmap)
+                                } finally {
+                                    if (!published) {
+                                        for ((_, bitmap) in chunk) {
+                                            if (publishedBitmaps.add(bitmap)) {
+                                                extractor.releaseBitmap(bitmap)
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        appContext?.let { ctx ->
-                            LogUtils.w(ctx, "PlayerViewModel", "Failed to load thumbnails", e)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            appContext?.let { ctx ->
+                                LogUtils.w(ctx, "PlayerViewModel", "Failed to load thumbnails", e)
+                            }
                         }
                     }
-                }
-            } finally {
-                if (activeThumbnailCursor === cursor) {
-                    activeThumbnailCursor = null
+                } finally {
+                    if (activeThumbnailCursor === cursor) {
+                        activeThumbnailCursor = null
+                    }
                 }
             }
-        }
         batchThumbnailJob = job
         job.start()
     }
@@ -669,7 +690,7 @@ class PlayerViewModel : ViewModel() {
         slotTimestampsUs: LongArray,
         timestampUs: Long,
         bitmap: Bitmap,
-        outBatch: MutableMap<Int, Bitmap>
+        outBatch: MutableMap<Int, Bitmap>,
     ) {
         val found = slotTimestampsUs.binarySearch(timestampUs)
         if (found < 0) return
@@ -690,7 +711,7 @@ class PlayerViewModel : ViewModel() {
         thumbnailCount: Int,
         durationMs: Long,
         currentPositionMs: Long,
-        preferredIndex: Int?
+        preferredIndex: Int?,
     ): Int {
         if (thumbnailCount <= 1) return 0
         if (preferredIndex != null) {
@@ -718,13 +739,13 @@ class PlayerViewModel : ViewModel() {
         activeThumbnailCount = 0
         activeThumbnailAnchorIndex = 0
         if (recycleBitmaps) {
-            _thumbnailCache.values.forEach { bitmap ->
+            thumbnailCache.values.forEach { bitmap ->
                 if (!bitmap.isRecycled) {
                     bitmap.recycle()
                 }
             }
         }
-        _thumbnailCache.clear()
+        thumbnailCache.clear()
     }
 
     // ── Scrub preview ───────────────────────────────────────────────────
@@ -776,12 +797,13 @@ class PlayerViewModel : ViewModel() {
         renewCoarseScrubLease()
         val state = _uiState.value
         if (state.durationMs > 0L && state.thumbnailCount > 0) {
-            val targetAnchor = resolveAnchorIndex(
-                thumbnailCount = state.thumbnailCount,
-                durationMs = state.durationMs,
-                currentPositionMs = positionMs,
-                preferredIndex = null
-            )
+            val targetAnchor =
+                resolveAnchorIndex(
+                    thumbnailCount = state.thumbnailCount,
+                    durationMs = state.durationMs,
+                    currentPositionMs = positionMs,
+                    preferredIndex = null,
+                )
             activeThumbnailAnchorIndex = targetAnchor
             activeThumbnailCursor?.onScrubOrPlaybackAnchorUpdated(targetAnchor)
         }
@@ -796,17 +818,18 @@ class PlayerViewModel : ViewModel() {
     fun endCoarseScrub() {
         coarseScrubLeaseJob?.cancel()
         coarseScrubLeaseJob = null
-        _isCoarseScrubActive.value = false
+        isCoarseScrubActive.value = false
     }
 
     private fun renewCoarseScrubLease() {
         if (_uiState.value.videoUri == null) return
-        _isCoarseScrubActive.value = true
+        isCoarseScrubActive.value = true
         coarseScrubLeaseJob?.cancel()
-        coarseScrubLeaseJob = viewModelScope.launch {
-            delay(COARSE_SCRUB_LEASE_MS)
-            _isCoarseScrubActive.value = false
-        }
+        coarseScrubLeaseJob =
+            viewModelScope.launch {
+                delay(COARSE_SCRUB_LEASE_MS)
+                isCoarseScrubActive.value = false
+            }
     }
 
     /**
@@ -825,10 +848,11 @@ class PlayerViewModel : ViewModel() {
 
     private fun scheduleScrubPreviewIdleRelease() {
         scrubPreviewIdleJob?.cancel()
-        scrubPreviewIdleJob = viewModelScope.launch {
-            delay(SCRUB_PREVIEW_IDLE_RELEASE_MS)
-            releaseScrubPreview()
-        }
+        scrubPreviewIdleJob =
+            viewModelScope.launch {
+                delay(SCRUB_PREVIEW_IDLE_RELEASE_MS)
+                releaseScrubPreview()
+            }
     }
 
     /**
@@ -862,8 +886,9 @@ class PlayerViewModel : ViewModel() {
             return
         }
         val uri = _uiState.value.videoUri ?: return
-        val extractorFactory = scrubPreviewExtractorFactory
-            ?: appContext?.let { ctx -> { ScrubPreviewExtractor(ctx) } }
+        val extractorFactory =
+            scrubPreviewExtractorFactory
+                ?: appContext?.let { ctx -> { ScrubPreviewExtractor(ctx) } }
         if (scrubPreviewExtractor == null && extractorFactory == null) return
 
         val requests = Channel<Long>(Channel.CONFLATED)
@@ -871,91 +896,94 @@ class PlayerViewModel : ViewModel() {
             requests.trySend(initialPositionMs)
         }
         scrubRequests = requests
-        scrubPreviewJob = viewModelScope.launch {
-            val extractor = scrubPreviewExtractor ?: extractorFactory!!.invoke().also {
-                scrubPreviewExtractor = it
-            }
-            try {
-                extractor.prepare(uri)
-                if (extractor.isSessionUnavailable) {
-                    return@launch
-                }
-                val initialTargetMs = requests.tryReceive().getOrNull()
-                if (initialTargetMs != null) {
-                    if (!decodeAndPublishScrubPreview(extractor, initialTargetMs)) {
-                        return@launch
+        scrubPreviewJob =
+            viewModelScope.launch {
+                val extractor =
+                    scrubPreviewExtractor ?: extractorFactory!!.invoke().also {
+                        scrubPreviewExtractor = it
                     }
-                } else {
-                    var warmUpFailure: Exception? = null
-                    val warmUpJob = launch(start = CoroutineStart.UNDISPATCHED) {
-                        try {
-                            extractor.warmUp()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            warmUpFailure = e
-                        }
-                    }
-                    scrubWarmUpJob = warmUpJob
-                    if (!requests.isEmpty) {
-                        warmUpJob.cancel()
-                        extractor.cancelWarmUp()
-                    }
-                    try {
-                        warmUpJob.join()
-                    } finally {
-                        if (scrubWarmUpJob === warmUpJob) {
-                            scrubWarmUpJob = null
-                        }
-                    }
-                    currentCoroutineContext().ensureActive()
-                    warmUpFailure?.let { throw it }
+                try {
+                    extractor.prepare(uri)
                     if (extractor.isSessionUnavailable) {
                         return@launch
                     }
-                }
-                // Awaiting each frame before taking the next request is what paces this:
-                // one extraction in flight, newest target wins. Firing requests faster
-                // than the decoder can serve them only builds a backlog the user then
-                // has to wait out.
-                for (positionMs in requests) {
-                    if (!decodeAndPublishScrubPreview(extractor, positionMs)) {
-                        return@launch
+                    val initialTargetMs = requests.tryReceive().getOrNull()
+                    if (initialTargetMs != null) {
+                        if (!decodeAndPublishScrubPreview(extractor, initialTargetMs)) {
+                            return@launch
+                        }
+                    } else {
+                        var warmUpFailure: Exception? = null
+                        val warmUpJob =
+                            launch(start = CoroutineStart.UNDISPATCHED) {
+                                try {
+                                    extractor.warmUp()
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    warmUpFailure = e
+                                }
+                            }
+                        scrubWarmUpJob = warmUpJob
+                        if (!requests.isEmpty) {
+                            warmUpJob.cancel()
+                            extractor.cancelWarmUp()
+                        }
+                        try {
+                            warmUpJob.join()
+                        } finally {
+                            if (scrubWarmUpJob === warmUpJob) {
+                                scrubWarmUpJob = null
+                            }
+                        }
+                        currentCoroutineContext().ensureActive()
+                        warmUpFailure?.let { throw it }
+                        if (extractor.isSessionUnavailable) {
+                            return@launch
+                        }
                     }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Preview is an optimisation, not a requirement — the UI falls back to
-                // seeking the player when no preview arrives.
-                appContext?.let { ctx ->
-                    try {
-                        LogUtils.w(ctx, "PlayerViewModel", "Scrub preview unavailable", e)
-                    } catch (_: RuntimeException) {
-                        // android.util.Log may be unmocked in local JVM unit tests.
+                    // Awaiting each frame before taking the next request is what paces this:
+                    // one extraction in flight, newest target wins. Firing requests faster
+                    // than the decoder can serve them only builds a backlog the user then
+                    // has to wait out.
+                    for (positionMs in requests) {
+                        if (!decodeAndPublishScrubPreview(extractor, positionMs)) {
+                            return@launch
+                        }
                     }
-                }
-                _scrubPreview.value = null
-            } finally {
-                // The worker owns the session for its whole lifetime. Without this, a
-                // worker that ends on its own — an extraction failure, or the request
-                // channel closing — would leave a dead extractor cached in the field for
-                // the next drag to pick up and keep failing on, holding its decoder and
-                // GL context until the video changed.
-                //
-                // release() is idempotent, so this and the deterministic release in
-                // releaseScrubPreview() can't conflict; whichever runs first wins.
-                scrubWarmUpJob = null
-                if (scrubRequests === requests) {
-                    requests.close()
-                    scrubRequests = null
-                }
-                extractor.release()
-                if (scrubPreviewExtractor === extractor) {
-                    scrubPreviewExtractor = null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Preview is an optimisation, not a requirement — the UI falls back to
+                    // seeking the player when no preview arrives.
+                    appContext?.let { ctx ->
+                        try {
+                            LogUtils.w(ctx, "PlayerViewModel", "Scrub preview unavailable", e)
+                        } catch (ignored: RuntimeException) {
+                            // android.util.Log may be unmocked in local JVM unit tests.
+                        }
+                    }
+                    _scrubPreview.value = null
+                } finally {
+                    // The worker owns the session for its whole lifetime. Without this, a
+                    // worker that ends on its own — an extraction failure, or the request
+                    // channel closing — would leave a dead extractor cached in the field for
+                    // the next drag to pick up and keep failing on, holding its decoder and
+                    // GL context until the video changed.
+                    //
+                    // release() is idempotent, so this and the deterministic release in
+                    // releaseScrubPreview() can't conflict; whichever runs first wins.
+                    scrubWarmUpJob = null
+                    if (scrubRequests === requests) {
+                        requests.close()
+                        scrubRequests = null
+                    }
+                    extractor.release()
+                    if (scrubPreviewExtractor === extractor) {
+                        scrubPreviewExtractor = null
+                    }
                 }
             }
-        }
     }
 
     /**
@@ -964,7 +992,7 @@ class PlayerViewModel : ViewModel() {
      */
     private suspend fun decodeAndPublishScrubPreview(
         extractor: ScrubPreviewExtractor,
-        positionMs: Long
+        positionMs: Long,
     ): Boolean {
         val generation = scrubPreviewGeneration
         val bitmap = extractor.frameAt(positionMs)
@@ -1016,127 +1044,137 @@ class PlayerViewModel : ViewModel() {
         if (captureAndSaveJob?.isActive == true ||
             _uiState.value.isCapturing ||
             _uiState.value.isExporting
-        ) return
+        ) {
+            return
+        }
         val uri = _uiState.value.videoUri ?: return
         val extractor = frameExtractor ?: return
         val exporter = frameExporter ?: return
 
         cancelHdrCaptureIdleRelease()
-        captureAndSaveJob = viewModelScope.launch {
-            _uiState.update { it.copy(isCapturing = true, isExporting = true, error = null, exportResult = null) }
+        captureAndSaveJob =
+            viewModelScope.launch {
+                _uiState.update { it.copy(isCapturing = true, isExporting = true, error = null, exportResult = null) }
 
-            try {
-                val timestampUs = _playbackPositionMs.value * 1000L
-                val result = extractor.extractFrameWithInfo(uri, timestampUs)
+                try {
+                    val timestampUs = _playbackPositionMs.value * 1000L
+                    val result = extractor.extractFrameWithInfo(uri, timestampUs)
 
-                if (result != null) {
-                    val (bitmap, frame) = result
-                    val previewBitmap = try {
-                        extractor.createPreviewThumbnail(bitmap)
-                    } catch (e: CancellationException) {
-                        extractor.releaseBitmap(bitmap)
-                        throw e
-                    }
-                    // Capture old reference BEFORE updating state,
-                    // then recycle AFTER so no observer reads a recycled bitmap.
-                    // Preview thumbnails are deliberately never recycled (GC frees them safely).
-                    val oldBitmap = _uiState.value.capturedBitmap
-                    _uiState.update {
-                        it.copy(
-                            capturedBitmap = bitmap,
-                            capturedFrame = frame,
-                            capturedPreviewBitmap = previewBitmap,
-                            lastExportSuccess = null,
-                            isCapturedMotionPhoto = motionPhoto,
-                            isCapturing = false
-                        )
-                    }
-                    if (oldBitmap != null && oldBitmap !== bitmap) {
-                        extractor.releaseBitmap(oldBitmap)
-                    }
-
-                    val customTreeUri = _uiState.value.customExportTreeUri
-
-                    // Export immediately
-                    val exportResult = try {
-                        beginBitmapExportUsage()
-                        if (motionPhoto) {
-                            val motionConfig = _uiState.value.exportConfig.copy(motionPhoto = true)
-                            exporter.exportMotionPhoto(
-                                videoUri = uri,
-                                bitmap = bitmap,
-                                frame = frame,
-                                config = motionConfig,
-                                customExportTreeUri = customTreeUri
-                            )
-                        } else {
-                            exporter.exportStaticFrame(
-                                bitmap = bitmap,
-                                frame = frame,
-                                config = _uiState.value.exportConfig,
-                                customExportTreeUri = customTreeUri
+                    if (result != null) {
+                        val (bitmap, frame) = result
+                        val previewBitmap =
+                            try {
+                                extractor.createPreviewThumbnail(bitmap)
+                            } catch (e: CancellationException) {
+                                extractor.releaseBitmap(bitmap)
+                                throw e
+                            }
+                        // Capture old reference BEFORE updating state,
+                        // then recycle AFTER so no observer reads a recycled bitmap.
+                        // Preview thumbnails are deliberately never recycled (GC frees them safely).
+                        val oldBitmap = _uiState.value.capturedBitmap
+                        _uiState.update {
+                            it.copy(
+                                capturedBitmap = bitmap,
+                                capturedFrame = frame,
+                                capturedPreviewBitmap = previewBitmap,
+                                lastExportSuccess = null,
+                                isCapturedMotionPhoto = motionPhoto,
+                                isCapturing = false,
                             )
                         }
-                    } finally {
-                        endBitmapExportUsage()
+                        if (oldBitmap != null && oldBitmap !== bitmap) {
+                            extractor.releaseBitmap(oldBitmap)
+                        }
+
+                        val customTreeUri = _uiState.value.customExportTreeUri
+
+                        // Export immediately
+                        val exportResult =
+                            try {
+                                beginBitmapExportUsage()
+                                if (motionPhoto) {
+                                    val motionConfig = _uiState.value.exportConfig.copy(motionPhoto = true)
+                                    exporter.exportMotionPhoto(
+                                        videoUri = uri,
+                                        bitmap = bitmap,
+                                        frame = frame,
+                                        config = motionConfig,
+                                        customExportTreeUri = customTreeUri,
+                                    )
+                                } else {
+                                    exporter.exportStaticFrame(
+                                        bitmap = bitmap,
+                                        frame = frame,
+                                        config = _uiState.value.exportConfig,
+                                        customExportTreeUri = customTreeUri,
+                                    )
+                                }
+                            } finally {
+                                endBitmapExportUsage()
+                            }
+                        _uiState.update { state ->
+                            val successResult = exportResult as? ExportResult.Success
+                            state.copy(
+                                isExporting = false,
+                                exportResult = exportResult,
+                                lastExportSuccess = successResult,
+                                isCapturedMotionPhoto = successResult?.isMotionPhoto ?: state.isCapturedMotionPhoto,
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isCapturing = false,
+                                isExporting = false,
+                                error = PlayerError.CaptureFailed,
+                            )
+                        }
                     }
-                    _uiState.update { state ->
-                        val successResult = exportResult as? ExportResult.Success
-                        state.copy(
-                            isExporting = false,
-                            exportResult = exportResult,
-                            lastExportSuccess = successResult,
-                            isCapturedMotionPhoto = successResult?.isMotionPhoto ?: state.isCapturedMotionPhoto
-                        )
+                } catch (e: CancellationException) {
+                    // User cancelled or scope cancelled — reset state, don't show error
+                    _uiState.update { it.copy(isCapturing = false, isExporting = false) }
+                    throw e
+                } catch (e: SecurityException) {
+                    appContext?.let { ctx ->
+                        try {
+                            LogUtils.w(ctx, "PlayerViewModel", "Permission denied during capture/export", e)
+                        } catch (ignored: RuntimeException) {
+                            // android.util.Log may be unmocked in local JVM unit tests.
+                        }
                     }
-                } else {
                     _uiState.update {
                         it.copy(
                             isCapturing = false,
                             isExporting = false,
-                            error = PlayerError.CaptureFailed
+                            error = PlayerError.PermissionDenied,
                         )
                     }
-                }
-            } catch (e: CancellationException) {
-                // User cancelled or scope cancelled — reset state, don't show error
-                _uiState.update { it.copy(isCapturing = false, isExporting = false) }
-                throw e
-            } catch (e: SecurityException) {
-                _uiState.update {
-                    it.copy(
-                        isCapturing = false,
-                        isExporting = false,
-                        error = PlayerError.PermissionDenied
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isCapturing = false,
-                        isExporting = false,
-                        error = PlayerError.ExportFailed(e.message)
-                    )
-                }
-            } finally {
-                captureAndSaveJob = null
-                val postExportState = _uiState.value
-                if (postExportState.deferPendingExternalSwitchUntilExportEnds &&
-                    postExportState.pendingExternalVideoUri != null
-                ) {
-                    loadVideoInternal(
-                        uri = postExportState.pendingExternalVideoUri,
-                        fromExternalIntent = true,
-                        preserveExportResult = true
-                    )
-                } else if (currentCoroutineContext().isActive && postExportState.videoUri != null) {
-                    scheduleHdrCaptureIdleRelease()
+                } catch (e: Exception) {
+                    _uiState.update {
+                        it.copy(
+                            isCapturing = false,
+                            isExporting = false,
+                            error = PlayerError.ExportFailed(e.message),
+                        )
+                    }
+                } finally {
+                    captureAndSaveJob = null
+                    val postExportState = _uiState.value
+                    if (postExportState.deferPendingExternalSwitchUntilExportEnds &&
+                        postExportState.pendingExternalVideoUri != null
+                    ) {
+                        loadVideoInternal(
+                            uri = postExportState.pendingExternalVideoUri,
+                            fromExternalIntent = true,
+                            preserveExportResult = true,
+                        )
+                    } else if (currentCoroutineContext().isActive && postExportState.videoUri != null) {
+                        scheduleHdrCaptureIdleRelease()
+                    }
                 }
             }
-        }
     }
-
-
 
     // ── Export ───────────────────────────────────────────────────────────
 
@@ -1197,10 +1235,11 @@ class PlayerViewModel : ViewModel() {
 
     private fun scheduleHdrCaptureIdleRelease() {
         hdrCaptureIdleJob?.cancel()
-        hdrCaptureIdleJob = viewModelScope.launch {
-            delay(HDR_CAPTURE_IDLE_RELEASE_MS)
-            frameExtractor?.releaseSession()
-        }
+        hdrCaptureIdleJob =
+            viewModelScope.launch {
+                delay(HDR_CAPTURE_IDLE_RELEASE_MS)
+                frameExtractor?.releaseSession()
+            }
     }
 
     private fun beginBitmapExportUsage() {
@@ -1213,15 +1252,12 @@ class PlayerViewModel : ViewModel() {
         }
     }
 
-    private fun isBitmapInUseByExport(): Boolean {
-        return activeBitmapExportRefCount > 0
-    }
+    private fun isBitmapInUseByExport(): Boolean = activeBitmapExportRefCount > 0
 
-    private fun isAnyExportRunning(): Boolean {
-        return _uiState.value.isExporting ||
+    private fun isAnyExportRunning(): Boolean =
+        _uiState.value.isExporting ||
             captureAndSaveJob?.isActive == true ||
             isBitmapInUseByExport()
-    }
 
     private fun isCapturingOrExporting(): Boolean {
         val state = _uiState.value
@@ -1236,43 +1272,58 @@ class PlayerViewModel : ViewModel() {
                     state.copy(
                         isMuted = false,
                         rememberQuickSettings = false,
-                        exportConfig = state.exportConfig.copy(muteAudio = false)
+                        exportConfig = state.exportConfig.copy(muteAudio = false),
                     )
                 } else {
-                    val savedFormat = persisted.format?.let { name ->
-                        try { ExportFormat.valueOf(name) } catch (e: Exception) { null }
-                    } ?: state.exportConfig.format
+                    val savedFormat =
+                        persisted.format?.let { name ->
+                            try {
+                                ExportFormat.valueOf(name)
+                            } catch (ignored: IllegalArgumentException) {
+                                null
+                            }
+                        } ?: state.exportConfig.format
 
-                    val savedDirectory = persisted.exportDirectory?.let { name ->
-                        try { ExportDirectory.valueOf(name) } catch (e: Exception) { null }
-                    } ?: state.exportConfig.exportDirectory
+                    val savedDirectory =
+                        persisted.exportDirectory?.let { name ->
+                            try {
+                                ExportDirectory.valueOf(name)
+                            } catch (ignored: IllegalArgumentException) {
+                                null
+                            }
+                        } ?: state.exportConfig.exportDirectory
 
                     val savedTreeUriStr = persisted.customExportTreeUri
-                    val validatedUri = if (!savedTreeUriStr.isNullOrEmpty()) {
-                        val parsed = Uri.parse(savedTreeUriStr)
-                        val hasPermission = try {
-                            context.contentResolver.persistedUriPermissions.any { perm ->
-                                perm.uri == parsed && perm.isWritePermission
-                            }
-                        } catch (e: Exception) {
-                            false
+                    val validatedUri =
+                        if (!savedTreeUriStr.isNullOrEmpty()) {
+                            val parsed = Uri.parse(savedTreeUriStr)
+                            val hasPermission =
+                                try {
+                                    context.contentResolver.persistedUriPermissions.any { perm ->
+                                        perm.uri == parsed && perm.isWritePermission
+                                    }
+                                } catch (ignored: Exception) {
+                                    false
+                                }
+                            if (hasPermission) parsed else null
+                        } else {
+                            null
                         }
-                        if (hasPermission) parsed else null
-                    } else null
 
                     state.copy(
                         isMuted = persisted.isMuted,
                         rememberQuickSettings = true,
                         customExportTreeUri = validatedUri,
-                        exportConfig = state.exportConfig.copy(
-                            format = savedFormat,
-                            quality = persisted.quality,
-                            preserveMetadata = persisted.preserveMetadata,
-                            motionPhoto = persisted.motionPhoto,
-                            customFileName = persisted.customFileName,
-                            exportDirectory = savedDirectory,
-                            muteAudio = persisted.isMuted
-                        )
+                        exportConfig =
+                            state.exportConfig.copy(
+                                format = savedFormat,
+                                quality = persisted.quality,
+                                preserveMetadata = persisted.preserveMetadata,
+                                motionPhoto = persisted.motionPhoto,
+                                customFileName = persisted.customFileName,
+                                exportDirectory = savedDirectory,
+                                muteAudio = persisted.isMuted,
+                            ),
                     )
                 }
             }
@@ -1290,7 +1341,7 @@ class PlayerViewModel : ViewModel() {
             quality = state.exportConfig.quality,
             customFileName = state.exportConfig.customFileName,
             exportDirectory = state.exportConfig.exportDirectory.name,
-            customExportTreeUri = state.customExportTreeUri?.toString()
+            customExportTreeUri = state.customExportTreeUri?.toString(),
         )
     }
 }
@@ -1307,10 +1358,11 @@ private class DynamicThumbnailCursor(
     initialAnchorIndex: Int,
     private val chunkSize: Int,
     private val isCoarseScrubActive: StateFlow<Boolean>,
-    isAlreadyCached: (Int) -> Boolean
+    isAlreadyCached: (Int) -> Boolean,
 ) : ThumbnailCursor {
     companion object {
         private const val RETRY_AFTER_COARSE_SCRUB: Long = Long.MIN_VALUE + 2L
+
         // Covers wide landscape tablets (32 * 62.dp = 1984.dp) while bounding continuous scroll.
         private const val MAX_MERGED_VIEWPORT_SLOTS: Int = 32
     }
@@ -1339,9 +1391,10 @@ private class DynamicThumbnailCursor(
         setBaseWindowLocked(initialAnchorIndex)
     }
 
-    fun isExhausted(): Boolean = synchronized(lock) {
-        remainingUnclaimedCount == 0
-    }
+    fun isExhausted(): Boolean =
+        synchronized(lock) {
+            remainingUnclaimedCount == 0
+        }
 
     fun syncCachedSlots(isCached: (Int) -> Boolean) {
         synchronized(lock) {
@@ -1402,19 +1455,20 @@ private class DynamicThumbnailCursor(
     override suspend fun nextTimestampUs(hasPendingChunk: Boolean): Long {
         while (true) {
             currentCoroutineContext().ensureActive()
-            val step = synchronized(lock) {
-                if (remainingUnclaimedCount == 0) {
-                    return@synchronized ThumbnailCursor.END_OF_STREAM
-                }
-                if (isCoarseScrubActive.value) {
-                    if (hasPendingChunk) {
-                        return@synchronized ThumbnailCursor.FLUSH_PARTIAL_CHUNK
+            val step =
+                synchronized(lock) {
+                    if (remainingUnclaimedCount == 0) {
+                        return@synchronized ThumbnailCursor.END_OF_STREAM
                     }
-                    RETRY_AFTER_COARSE_SCRUB
-                } else {
-                    pollNextLocked(hasPendingChunk)
+                    if (isCoarseScrubActive.value) {
+                        if (hasPendingChunk) {
+                            return@synchronized ThumbnailCursor.FLUSH_PARTIAL_CHUNK
+                        }
+                        RETRY_AFTER_COARSE_SCRUB
+                    } else {
+                        pollNextLocked(hasPendingChunk)
+                    }
                 }
-            }
             if (step == RETRY_AFTER_COARSE_SCRUB) {
                 isCoarseScrubActive.first { !it }
                 continue
@@ -1435,7 +1489,10 @@ private class DynamicThumbnailCursor(
         windowEnd = (clampedStart + span - 1).coerceAtMost(thumbnailCount - 1)
     }
 
-    private fun areAllClaimedLocked(fromInclusive: Int, toInclusive: Int): Boolean {
+    private fun areAllClaimedLocked(
+        fromInclusive: Int,
+        toInclusive: Int,
+    ): Boolean {
         for (i in fromInclusive..toInclusive) {
             if (!claimed[i]) return false
         }
@@ -1478,7 +1535,10 @@ private class DynamicThumbnailCursor(
         return -1
     }
 
-    private fun claimTimestampGroupLocked(centerIndex: Int, timestampUs: Long) {
+    private fun claimTimestampGroupLocked(
+        centerIndex: Int,
+        timestampUs: Long,
+    ) {
         if (!claimed[centerIndex]) {
             claimed[centerIndex] = true
             remainingUnclaimedCount -= 1

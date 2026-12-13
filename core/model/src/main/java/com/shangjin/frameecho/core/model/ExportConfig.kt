@@ -26,7 +26,7 @@ data class ExportConfig(
     /** Optional custom base filename (without extension). Null/blank = default naming. */
     val customFileName: String? = null,
     /** Default export location in shared storage. */
-    val exportDirectory: ExportDirectory = ExportDirectory.PICTURES_FRAMEECHO
+    val exportDirectory: ExportDirectory = ExportDirectory.PICTURES_FRAMEECHO,
 ) {
     /** Total motion photo duration in seconds */
     val totalMotionDurationS: Float
@@ -40,18 +40,24 @@ data class ExportConfig(
         require(quality in 1..100) { "Quality must be between 1 and 100" }
         require(motionDurationBeforeS >= 0f) { "Motion duration before must be non-negative" }
         require(motionDurationAfterS >= 0f) { "Motion duration after must be non-negative" }
-        require(motionDurationBeforeS <= MAX_MOTION_DURATION_S) { "Motion duration before must not exceed $MAX_MOTION_DURATION_S seconds" }
-        require(motionDurationAfterS <= MAX_MOTION_DURATION_S) { "Motion duration after must not exceed $MAX_MOTION_DURATION_S seconds" }
+        require(motionDurationBeforeS <= MAX_MOTION_DURATION_S) {
+            "Motion duration before must not exceed $MAX_MOTION_DURATION_S seconds"
+        }
+        require(motionDurationAfterS <= MAX_MOTION_DURATION_S) {
+            "Motion duration after must not exceed $MAX_MOTION_DURATION_S seconds"
+        }
         require(maxResolution == null || maxResolution > 0) { "Max resolution must be positive" }
         require(customFileName == null || customFileName.length <= 80) { "Custom filename too long" }
     }
 }
 
-enum class ExportDirectory(val relativePath: String) {
+enum class ExportDirectory(
+    val relativePath: String,
+) {
     PICTURES_FRAMEECHO("Pictures/FrameEcho"),
     DCIM_FRAMEECHO("DCIM/FrameEcho"),
     MOVIES_FRAMEECHO("Movies/FrameEcho"),
     PICTURES("Pictures"),
     DCIM("DCIM"),
-    MOVIES("Movies")
+    MOVIES("Movies"),
 }

@@ -1,7 +1,6 @@
 package com.shangjin.frameecho.core.media.colorspace
 
 import android.graphics.Bitmap
-import android.graphics.ColorSpace as AndroidColorSpace
 import com.shangjin.frameecho.core.model.ColorGamut
 import com.shangjin.frameecho.core.model.ColorSpaceInfo
 import com.shangjin.frameecho.core.model.ColorSpaceType
@@ -21,11 +20,9 @@ import org.junit.Test
 import java.nio.Buffer
 import java.nio.ShortBuffer
 import kotlin.math.abs
-import kotlin.math.ln
-import kotlin.math.pow
+import android.graphics.ColorSpace as AndroidColorSpace
 
 class HdrToneMapperTest {
-
     @Before
     fun setUp() {
         mockkStatic(Bitmap::class)
@@ -38,7 +35,7 @@ class HdrToneMapperTest {
                 any<Int>(),
                 any<Bitmap.Config>(),
                 any<Boolean>(),
-                any<AndroidColorSpace>()
+                any<AndroidColorSpace>(),
             )
         } answers {
             createPixelBackedArgbBitmap(firstArg(), secondArg(), arg(4))
@@ -54,40 +51,44 @@ class HdrToneMapperTest {
     fun `SDR and already tone-mapped HDR bitmaps pass through untouched`() {
         val sourceBitmap = createPixelBackedArgbBitmap(4, 4)
         val sdrInfo = ColorSpaceInfo(type = ColorSpaceType.SDR)
-        val hdr10Info = ColorSpaceInfo(
-            type = ColorSpaceType.HDR10,
-            transferFunction = TransferFunction.PQ,
-            colorGamut = ColorGamut.BT2020,
-            bitDepth = 10
-        )
+        val hdr10Info =
+            ColorSpaceInfo(
+                type = ColorSpaceType.HDR10,
+                transferFunction = TransferFunction.PQ,
+                colorGamut = ColorGamut.BT2020,
+                bitDepth = 10,
+            )
 
         assertSame(sourceBitmap, HdrToneMapper.process(sourceBitmap, sdrInfo))
         assertSame(
             sourceBitmap,
-            HdrToneMapper.process(sourceBitmap, hdr10Info, isAlreadyToneMapped = true)
+            HdrToneMapper.process(sourceBitmap, hdr10Info, isAlreadyToneMapped = true),
         )
     }
 
     @Test
     fun `PQ code values 149, 200, and 255 produce strictly increasing brightness without clipping all to 255`() {
-        val hdr10Info = ColorSpaceInfo(
-            type = ColorSpaceType.HDR10,
-            transferFunction = TransferFunction.PQ,
-            colorGamut = ColorGamut.BT2020,
-            bitDepth = 10
-        )
+        val hdr10Info =
+            ColorSpaceInfo(
+                type = ColorSpaceType.HDR10,
+                transferFunction = TransferFunction.PQ,
+                colorGamut = ColorGamut.BT2020,
+                bitDepth = 10,
+            )
 
-        val inputPixels = intArrayOf(
-            packGray(149), // ~210.2 nits (just above 203 nits SDR reference white)
-            packGray(200), // ~1346.9 nits specular highlight
-            packGray(255)  // 10000.0 nits PQ mastering peak
-        )
-        val inputBitmap = createPixelBackedArgbBitmap(
-            width = 3,
-            height = 1,
-            initialPixels = inputPixels,
-            taggedColorSpace = null
-        )
+        val inputPixels =
+            intArrayOf(
+                packGray(149), // ~210.2 nits (just above 203 nits SDR reference white)
+                packGray(200), // ~1346.9 nits specular highlight
+                packGray(255), // 10000.0 nits PQ mastering peak
+            )
+        val inputBitmap =
+            createPixelBackedArgbBitmap(
+                width = 3,
+                height = 1,
+                initialPixels = inputPixels,
+                taggedColorSpace = null,
+            )
 
         val outputBitmap = HdrToneMapper.process(inputBitmap, hdr10Info)
         assertNotSame(inputBitmap, outputBitmap)
@@ -101,19 +102,19 @@ class HdrToneMapperTest {
 
         assertTrue(
             "Expected PQ 149/255 ($luma149) < PQ 200/255 ($luma200)",
-            luma149 < luma200
+            luma149 < luma200,
         )
         assertTrue(
             "Expected PQ 200/255 ($luma200) < PQ 255/255 ($luma255)",
-            luma200 < luma255
+            luma200 < luma255,
         )
         assertTrue(
             "PQ 149/255 (~210 nits) must not hard-clip to 255, was $luma149",
-            luma149 < 220.0
+            luma149 < 220.0,
         )
         assertTrue(
             "PQ 200/255 (~1347 nits) must retain highlight headroom below 255, was $luma200",
-            luma200 < 252.0
+            luma200 < 252.0,
         )
     }
 
@@ -124,7 +125,7 @@ class HdrToneMapperTest {
             val current = HdrToneMapper.bt2408Eetf(HdrToneMapper.pqEotfNits(code / 255f))
             assertTrue(
                 "EETF must be monotonic at PQ code $code: prev=$prev, current=$current",
-                current > prev
+                current > prev,
             )
             prev = current
         }
@@ -132,15 +133,17 @@ class HdrToneMapperTest {
 
     @Test
     fun `untagged and BT2020_PQ-tagged bitmaps restore BT709 gamut and tonal hierarchy`() {
-        val hdr10Info = ColorSpaceInfo(
-            type = ColorSpaceType.HDR10,
-            transferFunction = TransferFunction.PQ,
-            colorGamut = ColorGamut.BT2020,
-            bitDepth = 10
-        )
-        val explicitBt2020Pq = mockk<AndroidColorSpace> {
-            every { name } returns "Rec. ITU-R BT.2100-1 PQ"
-        }
+        val hdr10Info =
+            ColorSpaceInfo(
+                type = ColorSpaceType.HDR10,
+                transferFunction = TransferFunction.PQ,
+                colorGamut = ColorGamut.BT2020,
+                bitDepth = 10,
+            )
+        val explicitBt2020Pq =
+            mockk<AndroidColorSpace> {
+                every { name } returns "Rec. ITU-R BT.2100-1 PQ"
+            }
 
         // Pixel 0: Mid-tone saturated BT.2020 red (R=140 ~145 nits, G=60 ~2 nits, B=60 ~2 nits)
         //          Note: In BT.2020 -> BT.709, pure BT.2020 red contributes negative green before
@@ -148,23 +151,26 @@ class HdrToneMapperTest {
         // Pixel 1: Shadow gray (PQ 80/255 ~10 nits)
         // Pixel 2: Midtone diffuse white (PQ 148/255 ~200.6 nits)
         // Pixel 3: Specular highlight (PQ 220/255 ~2955 nits)
-        val rawPixels = intArrayOf(
-            packRgb(140, 85, 85),
-            packGray(80),
-            packGray(148),
-            packGray(220)
-        )
+        val rawPixels =
+            intArrayOf(
+                packRgb(140, 85, 85),
+                packGray(80),
+                packGray(148),
+                packGray(220),
+            )
 
-        val bt709ReferenceInfo = ColorSpaceInfo(
-            type = ColorSpaceType.HDR10,
-            transferFunction = TransferFunction.PQ,
-            colorGamut = ColorGamut.BT709,
-            bitDepth = 10
-        )
-        val bt709Control = HdrToneMapper.process(
-            createPixelBackedArgbBitmap(4, 1, rawPixels.clone(), null),
-            bt709ReferenceInfo
-        )
+        val bt709ReferenceInfo =
+            ColorSpaceInfo(
+                type = ColorSpaceType.HDR10,
+                transferFunction = TransferFunction.PQ,
+                colorGamut = ColorGamut.BT709,
+                bitDepth = 10,
+            )
+        val bt709Control =
+            HdrToneMapper.process(
+                createPixelBackedArgbBitmap(4, 1, rawPixels.clone(), null),
+                bt709ReferenceInfo,
+            )
         val bt709Out = IntArray(4)
         bt709Control.getPixels(bt709Out, 0, 4, 0, 0, 4, 1)
         val bt709Red = (bt709Out[0] ushr 16) and 0xFF
@@ -174,12 +180,13 @@ class HdrToneMapperTest {
         assertEquals(bt709Green, bt709Blue, 2)
 
         for (tag in listOf(null, explicitBt2020Pq)) {
-            val source = createPixelBackedArgbBitmap(
-                width = 4,
-                height = 1,
-                initialPixels = rawPixels.clone(),
-                taggedColorSpace = tag
-            )
+            val source =
+                createPixelBackedArgbBitmap(
+                    width = 4,
+                    height = 1,
+                    initialPixels = rawPixels.clone(),
+                    taggedColorSpace = tag,
+                )
             val mapped = HdrToneMapper.process(source, hdr10Info)
             val out = IntArray(4)
             mapped.getPixels(out, 0, 4, 0, 0, 4, 1)
@@ -193,7 +200,7 @@ class HdrToneMapperTest {
             assertTrue("Expected BT.2020->BT.709 red boost ($outRed > $bt709Red)", outRed > bt709Red)
             assertTrue(
                 "Expected BT.2020->BT.709 matrix to suppress green ($outGreen < $bt709Green and $outGreen < $outBlue)",
-                outGreen < bt709Green && outGreen < outBlue
+                outGreen < bt709Green && outGreen < outBlue,
             )
 
             // Verify tonal hierarchy shadow < diffuse white < specular highlight
@@ -207,28 +214,31 @@ class HdrToneMapperTest {
 
     @Test
     fun `untagged BT2020 HLG bitmap restores OOTF contrast, BT709 gamut, and highlight roll-off`() {
-        val hlgInfo = ColorSpaceInfo(
-            type = ColorSpaceType.HLG,
-            transferFunction = TransferFunction.HLG,
-            colorGamut = ColorGamut.BT2020,
-            bitDepth = 10
-        )
+        val hlgInfo =
+            ColorSpaceInfo(
+                type = ColorSpaceType.HLG,
+                transferFunction = TransferFunction.HLG,
+                colorGamut = ColorGamut.BT2020,
+                bitDepth = 10,
+            )
 
         // HLG 38% (~97/255 mid-gray), 75% (191/255 = 203 nits reference white),
         // 90% (230/255 ~527 nits), 100% (255/255 = 1000 nits peak), plus saturated BT.2020 green
-        val rawPixels = intArrayOf(
-            packGray(97),
-            packGray(191),
-            packGray(230),
-            packGray(255),
-            packRgb(80, 185, 80)
-        )
-        val untaggedHlgBitmap = createPixelBackedArgbBitmap(
-            width = 5,
-            height = 1,
-            initialPixels = rawPixels,
-            taggedColorSpace = null
-        )
+        val rawPixels =
+            intArrayOf(
+                packGray(97),
+                packGray(191),
+                packGray(230),
+                packGray(255),
+                packRgb(80, 185, 80),
+            )
+        val untaggedHlgBitmap =
+            createPixelBackedArgbBitmap(
+                width = 5,
+                height = 1,
+                initialPixels = rawPixels,
+                taggedColorSpace = null,
+            )
 
         val mapped = HdrToneMapper.process(untaggedHlgBitmap, hlgInfo)
         val out = IntArray(5)
@@ -253,27 +263,40 @@ class HdrToneMapperTest {
 
     @Test
     fun `RGBA_F16 extended sRGB and raw PQ bitmaps tone-map highlights smoothly without clipping`() {
-        val hdr10Info = ColorSpaceInfo(
-            type = ColorSpaceType.HDR10,
-            transferFunction = TransferFunction.PQ,
-            colorGamut = ColorGamut.BT2020,
-            bitDepth = 10
-        )
-        val scRgbLinearCs = mockk<AndroidColorSpace> {
-            every { name } returns "scRGB IEC 61966-2-2:2003"
-        }
+        val hdr10Info =
+            ColorSpaceInfo(
+                type = ColorSpaceType.HDR10,
+                transferFunction = TransferFunction.PQ,
+                colorGamut = ColorGamut.BT2020,
+                bitDepth = 10,
+            )
+        val scRgbLinearCs =
+            mockk<AndroidColorSpace> {
+                every { name } returns "scRGB IEC 61966-2-2:2003"
+            }
 
         // 3 pixels in LINEAR_EXTENDED_SRGB where 1.0 = 203 nits SDR white, 4.0 = 812 nits, 20.0 = 4060 nits
-        val f16ScRgb = createPixelBackedRgbaF16Bitmap(
-            width = 3,
-            height = 1,
-            rgbaFloats = floatArrayOf(
-                1.0f, 1.0f, 1.0f, 1.0f,
-                4.0f, 4.0f, 4.0f, 1.0f,
-                20.0f, 20.0f, 20.0f, 1.0f
-            ),
-            taggedColorSpace = scRgbLinearCs
-        )
+        val f16ScRgb =
+            createPixelBackedRgbaF16Bitmap(
+                width = 3,
+                height = 1,
+                rgbaFloats =
+                    floatArrayOf(
+                        1.0f,
+                        1.0f,
+                        1.0f,
+                        1.0f,
+                        4.0f,
+                        4.0f,
+                        4.0f,
+                        1.0f,
+                        20.0f,
+                        20.0f,
+                        20.0f,
+                        1.0f,
+                    ),
+                taggedColorSpace = scRgbLinearCs,
+            )
 
         val mapped = HdrToneMapper.process(f16ScRgb, hdr10Info)
         val out = IntArray(3)
@@ -290,32 +313,48 @@ class HdrToneMapperTest {
 
     @Test
     fun `RGBA_F16 non-linear EXTENDED_SRGB (scRGB-nl) preserves highlight differences above 1_0 without clamping`() {
-        val hdr10Info = ColorSpaceInfo(
-            type = ColorSpaceType.HDR10,
-            transferFunction = TransferFunction.PQ,
-            colorGamut = ColorGamut.BT2020,
-            bitDepth = 10
-        )
-        val scRgbNonLinearCs = mockk<AndroidColorSpace> {
-            every { name } returns "scRGB-nl IEC 61966-2-2:2003"
-        }
+        val hdr10Info =
+            ColorSpaceInfo(
+                type = ColorSpaceType.HDR10,
+                transferFunction = TransferFunction.PQ,
+                colorGamut = ColorGamut.BT2020,
+                bitDepth = 10,
+            )
+        val scRgbNonLinearCs =
+            mockk<AndroidColorSpace> {
+                every { name } returns "scRGB-nl IEC 61966-2-2:2003"
+            }
 
         // Non-linear scRGB-nl encoded values:
         // 1.0 -> linear 1.0 (203 nits SDR white)
         // 2.0 -> linear ~4.97 (~1008 nits)
         // 4.0 -> linear ~25.43 (~5162 nits)
         // Plus wide-gamut sample with negative green/blue lobes (2.0, -0.35, -0.10)
-        val f16ScRgbNl = createPixelBackedRgbaF16Bitmap(
-            width = 4,
-            height = 1,
-            rgbaFloats = floatArrayOf(
-                1.0f, 1.0f, 1.0f, 1.0f,
-                2.0f, 2.0f, 2.0f, 1.0f,
-                4.0f, 4.0f, 4.0f, 1.0f,
-                2.0f, -0.35f, -0.10f, 1.0f
-            ),
-            taggedColorSpace = scRgbNonLinearCs
-        )
+        val f16ScRgbNl =
+            createPixelBackedRgbaF16Bitmap(
+                width = 4,
+                height = 1,
+                rgbaFloats =
+                    floatArrayOf(
+                        1.0f,
+                        1.0f,
+                        1.0f,
+                        1.0f,
+                        2.0f,
+                        2.0f,
+                        2.0f,
+                        1.0f,
+                        4.0f,
+                        4.0f,
+                        4.0f,
+                        1.0f,
+                        2.0f,
+                        -0.35f,
+                        -0.10f,
+                        1.0f,
+                    ),
+                taggedColorSpace = scRgbNonLinearCs,
+            )
 
         val mapped = HdrToneMapper.process(f16ScRgbNl, hdr10Info)
         val out = IntArray(4)
@@ -336,12 +375,13 @@ class HdrToneMapperTest {
 
     @Test
     fun `ordered spatial dithering breaks up flat 8-bit quantization steps on mid-LSB HDR values`() {
-        val hdr10Info = ColorSpaceInfo(
-            type = ColorSpaceType.HDR10,
-            transferFunction = TransferFunction.PQ,
-            colorGamut = ColorGamut.BT2020,
-            bitDepth = 10
-        )
+        val hdr10Info =
+            ColorSpaceInfo(
+                type = ColorSpaceType.HDR10,
+                transferFunction = TransferFunction.PQ,
+                colorGamut = ColorGamut.BT2020,
+                bitDepth = 10,
+            )
         // Fill an 8x8 block with a constant fractional midtone PQ value whose mapped sRGB value
         // lands mid-way between two 8-bit integers, verifying Bayer dithering distributes across both.
         val block = IntArray(64) { packGray(110) }
@@ -353,45 +393,59 @@ class HdrToneMapperTest {
         val distinctReds = outPixels.map { (it ushr 16) and 0xFF }.toSet()
 
         // Ordered dither must produce adjacent quantized levels (at most 1 LSB apart) rather than severe noise
-        assertTrue("Dithered levels must stay within 1 LSB: $distinctReds", distinctReds.max() - distinctReds.min() <= 1)
+        assertTrue(
+            "Dithered levels must stay within 1 LSB: $distinctReds",
+            distinctReds.max() - distinctReds.min() <= 1,
+        )
         assertFalse(distinctReds.isEmpty())
     }
 
     @Test
     fun `standard sRGB-tagged fallback ARGB_8888 and RGBA_F16 bitmaps are not tone-mapped twice`() {
-        val hdr10Info = ColorSpaceInfo(
-            type = ColorSpaceType.HDR10,
-            transferFunction = TransferFunction.PQ,
-            colorGamut = ColorGamut.BT2020,
-            bitDepth = 10
-        )
-        val standardSrgbCs = mockk<AndroidColorSpace> {
-            every { name } returns "sRGB IEC61966-2.1"
-        }
+        val hdr10Info =
+            ColorSpaceInfo(
+                type = ColorSpaceType.HDR10,
+                transferFunction = TransferFunction.PQ,
+                colorGamut = ColorGamut.BT2020,
+                bitDepth = 10,
+            )
+        val standardSrgbCs =
+            mockk<AndroidColorSpace> {
+                every { name } returns "sRGB IEC61966-2.1"
+            }
 
         // 1. ARGB_8888 already converted to sRGB by MediaMetadataRetriever passes through untouched
         //    so shadow code values (e.g. 25/255) are not crushed by a second PQ EOTF pass.
         val sdrPixels = intArrayOf(packGray(25), packGray(128), packGray(240))
-        val srgbArgb = createPixelBackedArgbBitmap(
-            width = 3,
-            height = 1,
-            initialPixels = sdrPixels.clone(),
-            taggedColorSpace = standardSrgbCs
-        )
+        val srgbArgb =
+            createPixelBackedArgbBitmap(
+                width = 3,
+                height = 1,
+                initialPixels = sdrPixels.clone(),
+                taggedColorSpace = standardSrgbCs,
+            )
         val mappedArgb = HdrToneMapper.process(srgbArgb, hdr10Info, isAlreadyToneMapped = false)
         assertSame(srgbArgb, mappedArgb)
 
         // 2. RGBA_F16 tagged standard sRGB quantizes sRGB [0..1] directly with dither instead
         //    of decoding as PQ (which would crush sRGB 0.1 ~ 25/255 down to ~3/255).
-        val srgbF16 = createPixelBackedRgbaF16Bitmap(
-            width = 2,
-            height = 1,
-            rgbaFloats = floatArrayOf(
-                0.1f, 0.1f, 0.1f, 1.0f,
-                0.8f, 0.8f, 0.8f, 1.0f
-            ),
-            taggedColorSpace = standardSrgbCs
-        )
+        val srgbF16 =
+            createPixelBackedRgbaF16Bitmap(
+                width = 2,
+                height = 1,
+                rgbaFloats =
+                    floatArrayOf(
+                        0.1f,
+                        0.1f,
+                        0.1f,
+                        1.0f,
+                        0.8f,
+                        0.8f,
+                        0.8f,
+                        1.0f,
+                    ),
+                taggedColorSpace = standardSrgbCs,
+            )
         val mappedF16 = HdrToneMapper.process(srgbF16, hdr10Info, isAlreadyToneMapped = false)
         assertNotSame(srgbF16, mappedF16)
         val outF16 = IntArray(2)
@@ -404,8 +458,11 @@ class HdrToneMapperTest {
 
     private fun packGray(v: Int): Int = packRgb(v, v, v)
 
-    private fun packRgb(r: Int, g: Int, b: Int): Int =
-        (0xFF shl 24) or ((r and 0xFF) shl 16) or ((g and 0xFF) shl 8) or (b and 0xFF)
+    private fun packRgb(
+        r: Int,
+        g: Int,
+        b: Int,
+    ): Int = (0xFF shl 24) or ((r and 0xFF) shl 16) or ((g and 0xFF) shl 8) or (b and 0xFF)
 
     private fun srgbLuma8(argb: Int): Double {
         val r = (argb ushr 16) and 0xFF
@@ -414,10 +471,14 @@ class HdrToneMapperTest {
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
-    private fun assertEquals(expected: Int, actual: Int, delta: Int) {
+    private fun assertEquals(
+        expected: Int,
+        actual: Int,
+        delta: Int,
+    ) {
         assertTrue(
             "Expected $expected ± $delta, but was $actual",
-            abs(expected - actual) <= delta
+            abs(expected - actual) <= delta,
         )
     }
 
@@ -425,7 +486,7 @@ class HdrToneMapperTest {
         width: Int,
         height: Int,
         initialPixels: IntArray = IntArray(width * height),
-        taggedColorSpace: AndroidColorSpace? = null
+        taggedColorSpace: AndroidColorSpace? = null,
     ): Bitmap {
         val backing = initialPixels.copyOf(width * height)
         return mockk(relaxed = true) {
@@ -450,7 +511,7 @@ class HdrToneMapperTest {
                         (y + row) * width + x,
                         dst,
                         offset + row * stride,
-                        w
+                        w,
                     )
                 }
             }
@@ -470,7 +531,7 @@ class HdrToneMapperTest {
                         offset + row * stride,
                         backing,
                         (y + row) * width + x,
-                        w
+                        w,
                     )
                 }
             }
@@ -481,11 +542,12 @@ class HdrToneMapperTest {
         width: Int,
         height: Int,
         rgbaFloats: FloatArray,
-        taggedColorSpace: AndroidColorSpace? = null
+        taggedColorSpace: AndroidColorSpace? = null,
     ): Bitmap {
-        val shorts = ShortArray(width * height * 4) { idx ->
-            floatToHalfBits(rgbaFloats[idx]).toShort()
-        }
+        val shorts =
+            ShortArray(width * height * 4) { idx ->
+                floatToHalfBits(rgbaFloats[idx]).toShort()
+            }
         return mockk(relaxed = true) {
             every { this@mockk.width } returns width
             every { this@mockk.height } returns height

@@ -66,15 +66,14 @@ private val ModifierPaddingVertical4 = Modifier.padding(vertical = 4.dp)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AboutScreen(
-    onNavigateBack: () -> Unit = {}
-) {
+fun AboutScreen(onNavigateBack: () -> Unit = {}) {
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
     val onboardingManager = remember { OnboardingManager(context) }
-    val updatePreferences = remember {
-        if (BuildConfig.ENABLE_IN_APP_UPDATE) UpdatePreferences(context) else null
-    }
+    val updatePreferences =
+        remember {
+            if (BuildConfig.ENABLE_IN_APP_UPDATE) UpdatePreferences(context) else null
+        }
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -97,20 +96,21 @@ fun AboutScreen(
                         IconButton(onClick = onNavigateBack) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(R.string.go_back)
+                                contentDescription = stringResource(R.string.go_back),
                             )
                         }
                     }
-                }
+                },
             )
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { innerPadding ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp)
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = 16.dp),
         ) {
             // ── Hero ──────────────────────────────────────────────────
             item {
@@ -118,27 +118,27 @@ fun AboutScreen(
                 Row(
                     modifier = ModifierFillMaxWidth,
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(20.dp)
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_launcher_about),
                         contentDescription = stringResource(R.string.app_name),
-                        modifier = ModifierSize72.clip(RoundedCornerShape(16.dp))
+                        modifier = ModifierSize72.clip(RoundedCornerShape(16.dp)),
                     )
                     Column {
                         Text(
                             text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.headlineSmall
+                            style = MaterialTheme.typography.headlineSmall,
                         )
                         Text(
                             text = stringResource(R.string.app_slogan),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
                             text = "${stringResource(R.string.app_version)} ${BuildConfig.VERSION_NAME}",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -150,7 +150,7 @@ fun AboutScreen(
                 Text(
                     text = stringResource(R.string.app_description),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = ModifierHeight20)
             }
@@ -160,68 +160,72 @@ fun AboutScreen(
                 item {
                     Card(
                         modifier = ModifierFillMaxWidth,
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                        )
+                        colors =
+                            CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ),
                     ) {
                         ListItem(
                             headlineContent = { Text(stringResource(R.string.update_check_for_updates)) },
                             supportingContent = {
                                 Text(
-                                    text = stringResource(
-                                        R.string.update_current_version,
-                                        BuildConfig.VERSION_NAME
-                                    ),
+                                    text =
+                                        stringResource(
+                                            R.string.update_current_version,
+                                            BuildConfig.VERSION_NAME,
+                                        ),
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             },
                             leadingContent = {
                                 if (isCheckingUpdate) {
                                     CircularProgressIndicator(
                                         modifier = ModifierSize24,
-                                        strokeWidth = 2.dp
+                                        strokeWidth = 2.dp,
                                     )
                                 } else {
                                     Icon(
                                         imageVector = Icons.Default.SystemUpdate,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
+                                        tint = MaterialTheme.colorScheme.primary,
                                     )
                                 }
                             },
-                            modifier = Modifier.clickable(
-                                enabled = !isCheckingUpdate,
-                                role = Role.Button
-                            ) {
-                                scope.launch {
-                                    isCheckingUpdate = true
-                                    val release = UpdateChecker.fetchLatestRelease()
-                                    isCheckingUpdate = false
+                            modifier =
+                                Modifier.clickable(
+                                    enabled = !isCheckingUpdate,
+                                    role = Role.Button,
+                                ) {
+                                    scope.launch {
+                                        isCheckingUpdate = true
+                                        val release = UpdateChecker.fetchLatestRelease()
+                                        isCheckingUpdate = false
 
-                                    if (release != null &&
-                                        UpdateChecker.isNewerVersion(
-                                            BuildConfig.VERSION_NAME,
-                                            release.versionName
-                                        )
-                                    ) {
-                                        val isIgnored = updatePreferences
-                                            ?.isVersionPermanentlyIgnored(release.tagName) == true
-                                        if (!isIgnored) {
-                                            latestRelease = release
-                                            showUpdateDialog = true
-                                        } else {
-                                            snackbarHostState.showSnackbar(
-                                                msgIgnoredVersionTemplate.format(release.versionName)
+                                        if (release != null &&
+                                            UpdateChecker.isNewerVersion(
+                                                BuildConfig.VERSION_NAME,
+                                                release.versionName,
                                             )
+                                        ) {
+                                            val isIgnored =
+                                                updatePreferences
+                                                    ?.isVersionPermanentlyIgnored(release.tagName) == true
+                                            if (!isIgnored) {
+                                                latestRelease = release
+                                                showUpdateDialog = true
+                                            } else {
+                                                snackbarHostState.showSnackbar(
+                                                    msgIgnoredVersionTemplate.format(release.versionName),
+                                                )
+                                            }
+                                        } else if (release != null) {
+                                            snackbarHostState.showSnackbar(msgAlreadyLatest)
+                                        } else {
+                                            snackbarHostState.showSnackbar(msgCheckFailed)
                                         }
-                                    } else if (release != null) {
-                                        snackbarHostState.showSnackbar(msgAlreadyLatest)
-                                    } else {
-                                        snackbarHostState.showSnackbar(msgCheckFailed)
                                     }
-                                }
-                            }
+                                },
                         )
                     }
                     Spacer(modifier = ModifierHeight12)
@@ -232,9 +236,10 @@ fun AboutScreen(
             item {
                 Card(
                     modifier = ModifierFillMaxWidth,
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    )
+                    colors =
+                        CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
                 ) {
                     Column(modifier = ModifierPaddingVertical4) {
                         ListItem(
@@ -243,19 +248,20 @@ fun AboutScreen(
                                 Text(
                                     text = "Shangjin-Xiao",
                                     color = MaterialTheme.colorScheme.primary,
-                                    textDecoration = TextDecoration.Underline
+                                    textDecoration = TextDecoration.Underline,
                                 )
                             },
                             trailingContent = {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             },
-                            modifier = Modifier.clickable(role = Role.Button) {
-                                uriHandler.openUri("https://github.com/Shangjin-Xiao")
-                            }
+                            modifier =
+                                Modifier.clickable(role = Role.Button) {
+                                    uriHandler.openUri("https://github.com/Shangjin-Xiao")
+                                },
                         )
 
                         HorizontalDivider(modifier = ModifierPaddingHorizontal16)
@@ -266,19 +272,20 @@ fun AboutScreen(
                                 Text(
                                     text = "github.com/Shangjin-Xiao/FrameEcho",
                                     color = MaterialTheme.colorScheme.primary,
-                                    textDecoration = TextDecoration.Underline
+                                    textDecoration = TextDecoration.Underline,
                                 )
                             },
                             trailingContent = {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             },
-                            modifier = Modifier.clickable(role = Role.Button) {
-                                uriHandler.openUri("https://github.com/Shangjin-Xiao/FrameEcho")
-                            }
+                            modifier =
+                                Modifier.clickable(role = Role.Button) {
+                                    uriHandler.openUri("https://github.com/Shangjin-Xiao/FrameEcho")
+                                },
                         )
 
                         HorizontalDivider(modifier = ModifierPaddingHorizontal16)
@@ -289,19 +296,20 @@ fun AboutScreen(
                                 Text(
                                     text = "frameecho.shangjinyun.cn",
                                     color = MaterialTheme.colorScheme.primary,
-                                    textDecoration = TextDecoration.Underline
+                                    textDecoration = TextDecoration.Underline,
                                 )
                             },
                             trailingContent = {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             },
-                            modifier = Modifier.clickable(role = Role.Button) {
-                                uriHandler.openUri("https://frameecho.shangjinyun.cn")
-                            }
+                            modifier =
+                                Modifier.clickable(role = Role.Button) {
+                                    uriHandler.openUri("https://frameecho.shangjinyun.cn")
+                                },
                         )
 
                         HorizontalDivider(modifier = ModifierPaddingHorizontal16)
@@ -312,19 +320,20 @@ fun AboutScreen(
                                 Text(
                                     text = "GitHub Issues",
                                     color = MaterialTheme.colorScheme.primary,
-                                    textDecoration = TextDecoration.Underline
+                                    textDecoration = TextDecoration.Underline,
                                 )
                             },
                             trailingContent = {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             },
-                            modifier = Modifier.clickable(role = Role.Button) {
-                                uriHandler.openUri("https://github.com/Shangjin-Xiao/FrameEcho/issues")
-                            }
+                            modifier =
+                                Modifier.clickable(role = Role.Button) {
+                                    uriHandler.openUri("https://github.com/Shangjin-Xiao/FrameEcho/issues")
+                                },
                         )
                     }
                 }
@@ -335,9 +344,10 @@ fun AboutScreen(
             item {
                 Card(
                     modifier = ModifierFillMaxWidth,
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    )
+                    colors =
+                        CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
                 ) {
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.onboarding_show_guide)) },
@@ -345,15 +355,16 @@ fun AboutScreen(
                             Icon(
                                 imageVector = Icons.Default.School,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = MaterialTheme.colorScheme.primary,
                             )
                         },
-                        modifier = Modifier.clickable(role = Role.Button) {
-                            scope.launch {
-                                onboardingManager.resetOnboarding()
-                            }
-                            onNavigateBack()
-                        }
+                        modifier =
+                            Modifier.clickable(role = Role.Button) {
+                                scope.launch {
+                                    onboardingManager.resetOnboarding()
+                                }
+                                onNavigateBack()
+                            },
                     )
                 }
                 Spacer(modifier = ModifierHeight12)
@@ -363,9 +374,10 @@ fun AboutScreen(
             item {
                 Card(
                     modifier = ModifierFillMaxWidth,
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    )
+                    colors =
+                        CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        ),
                 ) {
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.license)) },
@@ -374,19 +386,20 @@ fun AboutScreen(
                             Icon(
                                 imageVector = Icons.Default.Info,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = MaterialTheme.colorScheme.primary,
                             )
                         },
                         trailingContent = {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
-                        modifier = Modifier.clickable(role = Role.Button) {
-                            uriHandler.openUri("https://github.com/Shangjin-Xiao/FrameEcho/blob/main/LICENSE")
-                        }
+                        modifier =
+                            Modifier.clickable(role = Role.Button) {
+                                uriHandler.openUri("https://github.com/Shangjin-Xiao/FrameEcho/blob/main/LICENSE")
+                            },
                     )
                 }
                 Spacer(modifier = ModifierHeight16)
@@ -409,7 +422,7 @@ fun AboutScreen(
                     scope.launch {
                         updatePreferences?.ignoreVersionPermanently(latestRelease!!.tagName)
                     }
-                }
+                },
             )
         }
     }
