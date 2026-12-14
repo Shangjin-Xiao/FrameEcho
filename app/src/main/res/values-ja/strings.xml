@@ -6,7 +6,6 @@
     <string name="capture_frame">フレームをキャプチャ</string>
     <string name="export_settings">エクスポート設定</string>
     <string name="quality">品質</string>
-    <string name="format">フォーマット</string>
     <string name="motion_duration">モーション期間（秒）</string>
     <string name="preserve_metadata">メタデータを保持</string>
     <string name="remember_quick_settings">クイック設定を記憶する</string>
@@ -62,9 +61,6 @@
     <string name="app_version">バージョン</string>
     <string name="location_custom">カスタムフォルダ…</string>
     <string name="custom_folder_active">カスタムフォルダを使用中</string>
-
-    <!-- Format descriptions -->
-    <string name="format_desc_jpeg">普遍的な互換性、ファイルサイズが小さい</string>
 
     <!-- Quality hints -->
     <string name="quality_hint">値を高くすると品質が向上しますが、ファイルサイズは大きくなります</string>

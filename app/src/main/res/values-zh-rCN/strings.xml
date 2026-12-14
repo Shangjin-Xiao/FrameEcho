@@ -6,7 +6,6 @@
     <string name="capture_frame">截取帧</string>
     <string name="export_settings">导出设置</string>
     <string name="quality">质量</string>
-    <string name="format">格式</string>
     <string name="motion_duration">动态照片时长（秒）</string>
     <string name="preserve_metadata">保留元数据</string>
     <string name="remember_quick_settings">记住播放器开关</string>
@@ -62,9 +61,6 @@
     <string name="app_version">版本</string>
     <string name="location_custom">自定义文件夹…</string>
     <string name="custom_folder_active">正在使用自定义文件夹</string>
-
-    <!-- Format descriptions -->
-    <string name="format_desc_jpeg">通用兼容，文件体积小</string>
 
     <!-- Quality hints -->
     <string name="quality_hint">数值越高画质越好，但文件越大</string>

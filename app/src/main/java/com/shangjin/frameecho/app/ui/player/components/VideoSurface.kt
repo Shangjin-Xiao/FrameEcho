@@ -160,18 +160,18 @@ internal fun BufferingIndicatorOverlay(
 fun VideoSurface(
     exoPlayer: ExoPlayer,
     isExporting: Boolean,
-    showBufferingIndicator: () -> Boolean = { false },
     isSliderDragging: Boolean,
     showCaptureFlash: Boolean,
     onTogglePlayPause: () -> Unit,
     onCancelExport: () -> Unit,
+    modifier: Modifier = Modifier,
+    showBufferingIndicator: () -> Boolean = { false },
     /**
      * Preview frame to show instead of the live surface while scrubbing, or null.
      * A lambda so the (frequently changing) bitmap is only read inside the leaf
      * composable that draws it, rather than recomposing this whole surface.
      */
-    scrubPreview: () -> Bitmap? = { null },
-    modifier: Modifier = Modifier
+    scrubPreview: () -> Bitmap? = { null }
 ) {
     // Zoom and pan state
     var videoScale by remember { mutableFloatStateOf(1f) }
