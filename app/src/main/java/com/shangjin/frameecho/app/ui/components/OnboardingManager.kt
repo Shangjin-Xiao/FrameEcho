@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.first
 
 /** Singleton DataStore instance for onboarding state. */
 private val Context.onboardingDataStore: DataStore<Preferences>
-        by preferencesDataStore(name = "onboarding_prefs")
+    by preferencesDataStore(name = "onboarding_prefs")
 
 /**
  * Manages onboarding state with per-step tracking.
@@ -23,15 +23,16 @@ private val Context.onboardingDataStore: DataStore<Preferences>
  * @param dataStore The DataStore instance to use. Production code should use
  *   the convenience [Context] constructor; tests can inject an in-memory store.
  */
-class OnboardingManager(private val dataStore: DataStore<Preferences>) {
-
+class OnboardingManager(
+    private val dataStore: DataStore<Preferences>,
+) {
     /** Convenience constructor for production use. */
     constructor(context: Context) : this(context.onboardingDataStore)
 
     private fun parseSnapshot(prefs: Preferences): StartupProcessCache.OnboardingSnapshot =
         StartupProcessCache.OnboardingSnapshot(
             seenSteps = prefs[KEY_SEEN_STEPS] ?: emptySet(),
-            legacyCompleted = prefs[LEGACY_KEY_COMPLETED] ?: false
+            legacyCompleted = prefs[LEGACY_KEY_COMPLETED] ?: false,
         )
 
     private suspend fun readSnapshot(): StartupProcessCache.OnboardingSnapshot =
@@ -44,14 +45,18 @@ class OnboardingManager(private val dataStore: DataStore<Preferences>) {
      * If the user completed the legacy onboarding, all legacy steps are
      * considered seen; only genuinely new steps are returned.
      */
-    suspend fun getUnseenStepKeys(allStepKeys: List<String>, legacyStepKeys: Set<String>): List<String> {
+    suspend fun getUnseenStepKeys(
+        allStepKeys: List<String>,
+        legacyStepKeys: Set<String>,
+    ): List<String> {
         val snapshot = readSnapshot()
         // If user completed legacy onboarding, treat all legacy steps as seen
-        val effectivelySeen = if (snapshot.legacyCompleted) {
-            snapshot.seenSteps + legacyStepKeys
-        } else {
-            snapshot.seenSteps
-        }
+        val effectivelySeen =
+            if (snapshot.legacyCompleted) {
+                snapshot.seenSteps + legacyStepKeys
+            } else {
+                snapshot.seenSteps
+            }
         return allStepKeys.filter { it !in effectivelySeen }
     }
 
@@ -60,10 +65,11 @@ class OnboardingManager(private val dataStore: DataStore<Preferences>) {
      */
     suspend fun markStepsSeen(keys: Set<String>) {
         StartupProcessCache.updateOnboardingSnapshot(dataStore) {
-            val updatedPrefs = dataStore.edit { prefs ->
-                val current = prefs[KEY_SEEN_STEPS] ?: emptySet()
-                prefs[KEY_SEEN_STEPS] = current + keys
-            }
+            val updatedPrefs =
+                dataStore.edit { prefs ->
+                    val current = prefs[KEY_SEEN_STEPS] ?: emptySet()
+                    prefs[KEY_SEEN_STEPS] = current + keys
+                }
             parseSnapshot(updatedPrefs)
         }
     }
@@ -80,10 +86,11 @@ class OnboardingManager(private val dataStore: DataStore<Preferences>) {
      */
     suspend fun markOnboardingCompleted() {
         StartupProcessCache.updateOnboardingSnapshot(dataStore) {
-            val updatedPrefs = dataStore.edit { prefs ->
-                @Suppress("DEPRECATION")
-                prefs[LEGACY_KEY_COMPLETED] = true
-            }
+            val updatedPrefs =
+                dataStore.edit { prefs ->
+                    @Suppress("DEPRECATION")
+                    prefs[LEGACY_KEY_COMPLETED] = true
+                }
             parseSnapshot(updatedPrefs)
         }
     }
@@ -93,11 +100,12 @@ class OnboardingManager(private val dataStore: DataStore<Preferences>) {
      */
     suspend fun resetOnboarding() {
         StartupProcessCache.updateOnboardingSnapshot(dataStore) {
-            val updatedPrefs = dataStore.edit { prefs ->
-                prefs[KEY_SEEN_STEPS] = emptySet()
-                @Suppress("DEPRECATION")
-                prefs[LEGACY_KEY_COMPLETED] = false
-            }
+            val updatedPrefs =
+                dataStore.edit { prefs ->
+                    prefs[KEY_SEEN_STEPS] = emptySet()
+                    @Suppress("DEPRECATION")
+                    prefs[LEGACY_KEY_COMPLETED] = false
+                }
             parseSnapshot(updatedPrefs)
         }
     }
@@ -107,6 +115,8 @@ class OnboardingManager(private val dataStore: DataStore<Preferences>) {
 
         // Keep the old key for migration detection
         @Suppress("DEPRECATION")
-        val LEGACY_KEY_COMPLETED = androidx.datastore.preferences.core.booleanPreferencesKey("onboarding_completed")
+        val LEGACY_KEY_COMPLETED =
+            androidx.datastore.preferences.core
+                .booleanPreferencesKey("onboarding_completed")
     }
 }

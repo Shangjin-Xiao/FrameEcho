@@ -13,8 +13,6 @@ import com.shangjin.frameecho.core.model.ExportResult
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
-import java.io.File
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -29,10 +27,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.w3c.dom.Element
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DistributionAndPermissionPolicyTest {
-
     private val testDispatcher = UnconfinedTestDispatcher()
 
     @Before
@@ -49,14 +48,15 @@ class DistributionAndPermissionPolicyTest {
     fun `scoped storage Android Q and above never requests legacy write permission`() {
         var permissionChecked = false
         for (sdk in listOf(Build.VERSION_CODES.Q, Build.VERSION_CODES.TIRAMISU, 36)) {
-            val requiresPermission = shouldRequestLegacyWritePermission(
-                sdkInt = sdk,
-                hasCustomExportTreeUri = false,
-                hasWriteExternalStoragePermission = {
-                    permissionChecked = true
-                    false
-                }
-            )
+            val requiresPermission =
+                shouldRequestLegacyWritePermission(
+                    sdkInt = sdk,
+                    hasCustomExportTreeUri = false,
+                    hasWriteExternalStoragePermission = {
+                        permissionChecked = true
+                        false
+                    },
+                )
             assertFalse("SDK $sdk must not require WRITE_EXTERNAL_STORAGE", requiresPermission)
         }
         assertFalse(permissionChecked)
@@ -72,8 +72,8 @@ class DistributionAndPermissionPolicyTest {
                 hasWriteExternalStoragePermission = {
                     permissionChecked = true
                     false
-                }
-            )
+                },
+            ),
         )
         assertFalse(permissionChecked)
 
@@ -81,15 +81,15 @@ class DistributionAndPermissionPolicyTest {
             shouldRequestLegacyWritePermission(
                 sdkInt = Build.VERSION_CODES.P,
                 hasCustomExportTreeUri = false,
-                hasWriteExternalStoragePermission = { false }
-            )
+                hasWriteExternalStoragePermission = { false },
+            ),
         )
         assertFalse(
             shouldRequestLegacyWritePermission(
                 sdkInt = Build.VERSION_CODES.O,
                 hasCustomExportTreeUri = false,
-                hasWriteExternalStoragePermission = { true }
-            )
+                hasWriteExternalStoragePermission = { true },
+            ),
         )
     }
 
@@ -101,20 +101,21 @@ class DistributionAndPermissionPolicyTest {
         val playRemovals = parseUsesPermissionDeclarations(playManifest)
         val mainPermissions = parseUsesPermissionDeclarations(mainManifest)
 
-        val expectedRemoved = setOf(
-            "android.permission.INTERNET",
-            "android.permission.READ_MEDIA_VIDEO",
-            "android.permission.READ_MEDIA_IMAGES",
-            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
-            "android.permission.READ_EXTERNAL_STORAGE"
-        )
+        val expectedRemoved =
+            setOf(
+                "android.permission.INTERNET",
+                "android.permission.READ_MEDIA_VIDEO",
+                "android.permission.READ_MEDIA_IMAGES",
+                "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+                "android.permission.READ_EXTERNAL_STORAGE",
+            )
 
         expectedRemoved.forEach { permission ->
             assertTrue("$permission should exist in main manifest", permission in mainPermissions)
             assertEquals(
                 "$permission should be removed with tools:node=\"remove\" in play manifest",
                 "remove",
-                playRemovals[permission]?.toolsNode
+                playRemovals[permission]?.toolsNode,
             )
         }
 
@@ -123,71 +124,74 @@ class DistributionAndPermissionPolicyTest {
         assertFalse("android.permission.WRITE_EXTERNAL_STORAGE" in playRemovals)
         assertEquals(
             "28",
-            mainPermissions["android.permission.WRITE_EXTERNAL_STORAGE"]?.maxSdkVersion
+            mainPermissions["android.permission.WRITE_EXTERNAL_STORAGE"]?.maxSdkVersion,
         )
     }
 
     @Test
-    fun `video selection, frame capture, and gallery or SAF motion photo export succeed without media read permissions`() = runTest {
-        val frameExtractor = mockk<FrameExtractor>(relaxed = true)
-        val frameExporter = mockk<FrameExporter>(relaxed = true)
-        val viewModel = PlayerViewModel()
-        viewModel.setDependenciesForTesting(frameExtractor, frameExporter)
+    fun `video selection, frame capture, and gallery or SAF motion photo export succeed without media read permissions`() =
+        runTest {
+            val frameExtractor = mockk<FrameExtractor>(relaxed = true)
+            val frameExporter = mockk<FrameExporter>(relaxed = true)
+            val viewModel = PlayerViewModel()
+            viewModel.setDependenciesForTesting(frameExtractor, frameExporter)
 
-        val videoUri = mockk<Uri>()
-        val safTreeUri = mockk<Uri>()
-        val frameBitmap = mockk<Bitmap>(relaxed = true)
-        val previewBitmap = mockk<Bitmap>(relaxed = true)
-        val capturedFrame = mockk<CapturedFrame>(relaxed = true)
+            val videoUri = mockk<Uri>()
+            val safTreeUri = mockk<Uri>()
+            val frameBitmap = mockk<Bitmap>(relaxed = true)
+            val previewBitmap = mockk<Bitmap>(relaxed = true)
+            val capturedFrame = mockk<CapturedFrame>(relaxed = true)
 
-        val galleryStaticSuccess = ExportResult.Success(
-            outputPath = "content://media/external/images/media/1001",
-            width = 1920,
-            height = 1080,
-            fileSizeBytes = 320_000L,
-            format = ExportFormat.JPEG,
-            isMotionPhoto = false
-        )
-        val safMotionSuccess = ExportResult.Success(
-            outputPath = "content://com.android.externalstorage.documents/tree/primary%3APictures/document/1002",
-            width = 1920,
-            height = 1080,
-            fileSizeBytes = 2_400_000L,
-            format = ExportFormat.JPEG,
-            isMotionPhoto = true
-        )
+            val galleryStaticSuccess =
+                ExportResult.Success(
+                    outputPath = "content://media/external/images/media/1001",
+                    width = 1920,
+                    height = 1080,
+                    fileSizeBytes = 320_000L,
+                    format = ExportFormat.JPEG,
+                    isMotionPhoto = false,
+                )
+            val safMotionSuccess =
+                ExportResult.Success(
+                    outputPath = "content://com.android.externalstorage.documents/tree/primary%3APictures/document/1002",
+                    width = 1920,
+                    height = 1080,
+                    fileSizeBytes = 2_400_000L,
+                    format = ExportFormat.JPEG,
+                    isMotionPhoto = true,
+                )
 
-        coEvery { frameExtractor.extractFrameWithInfo(videoUri, any()) } returns (frameBitmap to capturedFrame)
-        coEvery { frameExtractor.createPreviewThumbnail(frameBitmap, any()) } returns previewBitmap
-        coEvery {
-            frameExporter.exportStaticFrame(frameBitmap, capturedFrame, any(), null)
-        } returns galleryStaticSuccess
-        coEvery {
-            frameExporter.exportMotionPhoto(videoUri, frameBitmap, capturedFrame, any(), safTreeUri)
-        } returns safMotionSuccess
+            coEvery { frameExtractor.extractFrameWithInfo(videoUri, any()) } returns (frameBitmap to capturedFrame)
+            coEvery { frameExtractor.createPreviewThumbnail(frameBitmap, any()) } returns previewBitmap
+            coEvery {
+                frameExporter.exportStaticFrame(frameBitmap, capturedFrame, any(), null)
+            } returns galleryStaticSuccess
+            coEvery {
+                frameExporter.exportMotionPhoto(videoUri, frameBitmap, capturedFrame, any(), safTreeUri)
+            } returns safMotionSuccess
 
-        // 1. Select video via picker / content:// URI and capture static frame to MediaStore gallery
-        viewModel.setVideoUri(videoUri)
-        assertSame(videoUri, viewModel.uiState.value.videoUri)
-        viewModel.captureAndSave(motionPhoto = false)
+            // 1. Select video via picker / content:// URI and capture static frame to MediaStore gallery
+            viewModel.setVideoUri(videoUri)
+            assertSame(videoUri, viewModel.uiState.value.videoUri)
+            viewModel.captureAndSave(motionPhoto = false)
 
-        assertEquals(galleryStaticSuccess, viewModel.uiState.value.exportResult)
-        assertEquals(galleryStaticSuccess, viewModel.uiState.value.lastExportSuccess)
-        coVerify(exactly = 1) {
-            frameExporter.exportStaticFrame(frameBitmap, capturedFrame, any(), null)
+            assertEquals(galleryStaticSuccess, viewModel.uiState.value.exportResult)
+            assertEquals(galleryStaticSuccess, viewModel.uiState.value.lastExportSuccess)
+            coVerify(exactly = 1) {
+                frameExporter.exportStaticFrame(frameBitmap, capturedFrame, any(), null)
+            }
+
+            // 2. Switch to custom SAF export folder and capture Motion Photo
+            viewModel.setCustomExportTreeUri(safTreeUri)
+            viewModel.captureAndSave(motionPhoto = true)
+
+            assertEquals(safMotionSuccess, viewModel.uiState.value.exportResult)
+            assertEquals(safMotionSuccess, viewModel.uiState.value.lastExportSuccess)
+            assertTrue(viewModel.uiState.value.isCapturedMotionPhoto)
+            coVerify(exactly = 1) {
+                frameExporter.exportMotionPhoto(videoUri, frameBitmap, capturedFrame, any(), safTreeUri)
+            }
         }
-
-        // 2. Switch to custom SAF export folder and capture Motion Photo
-        viewModel.setCustomExportTreeUri(safTreeUri)
-        viewModel.captureAndSave(motionPhoto = true)
-
-        assertEquals(safMotionSuccess, viewModel.uiState.value.exportResult)
-        assertEquals(safMotionSuccess, viewModel.uiState.value.lastExportSuccess)
-        assertTrue(viewModel.uiState.value.isCapturedMotionPhoto)
-        coVerify(exactly = 1) {
-            frameExporter.exportMotionPhoto(videoUri, frameBitmap, capturedFrame, any(), safTreeUri)
-        }
-    }
 
     private fun resolveAppFile(relativeToApp: String): File =
         listOf(File(relativeToApp), File("app", relativeToApp))
@@ -196,13 +200,17 @@ class DistributionAndPermissionPolicyTest {
 
     private data class PermissionDeclaration(
         val toolsNode: String,
-        val maxSdkVersion: String
+        val maxSdkVersion: String,
     )
 
     private fun parseUsesPermissionDeclarations(manifestFile: File): Map<String, PermissionDeclaration> {
-        val doc = DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = true
-        }.newDocumentBuilder().parse(manifestFile)
+        val doc =
+            DocumentBuilderFactory
+                .newInstance()
+                .apply {
+                    isNamespaceAware = true
+                }.newDocumentBuilder()
+                .parse(manifestFile)
 
         val nodes = doc.getElementsByTagName("uses-permission")
         val result = linkedMapOf<String, PermissionDeclaration>()
@@ -210,10 +218,11 @@ class DistributionAndPermissionPolicyTest {
             val element = nodes.item(i) as Element
             val name = element.getAttributeNS("http://schemas.android.com/apk/res/android", "name")
             if (name.isNotBlank()) {
-                result[name] = PermissionDeclaration(
-                    toolsNode = element.getAttributeNS("http://schemas.android.com/tools", "node"),
-                    maxSdkVersion = element.getAttributeNS("http://schemas.android.com/apk/res/android", "maxSdkVersion")
-                )
+                result[name] =
+                    PermissionDeclaration(
+                        toolsNode = element.getAttributeNS("http://schemas.android.com/tools", "node"),
+                        maxSdkVersion = element.getAttributeNS("http://schemas.android.com/apk/res/android", "maxSdkVersion"),
+                    )
             }
         }
         return result

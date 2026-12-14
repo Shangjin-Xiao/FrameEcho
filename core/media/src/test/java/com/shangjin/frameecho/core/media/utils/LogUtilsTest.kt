@@ -13,7 +13,6 @@ import org.junit.Before
 import org.junit.Test
 
 class LogUtilsTest {
-
     private lateinit var context: Context
     private lateinit var applicationInfo: ApplicationInfo
 

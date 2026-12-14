@@ -14,13 +14,13 @@ import androidx.compose.ui.Modifier
 fun TooltipWrapper(
     label: String,
     modifier: Modifier = Modifier,
-    content: @Composable () -> Unit
+    content: @Composable () -> Unit,
 ) {
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
         tooltip = { PlainTooltip { Text(label) } },
         state = rememberTooltipState(),
         modifier = modifier,
-        content = content
+        content = content,
     )
 }

@@ -2,8 +2,8 @@ package com.shangjin.frameecho.core.media.colorspace
 
 import android.media.MediaFormat
 import android.os.Build
-import com.shangjin.frameecho.core.media.utils.getIntegerSafe
 import com.shangjin.frameecho.core.media.utils.getByteBufferOrNullSafe
+import com.shangjin.frameecho.core.media.utils.getIntegerSafe
 import com.shangjin.frameecho.core.model.ColorGamut
 import com.shangjin.frameecho.core.model.ColorSpaceInfo
 import com.shangjin.frameecho.core.model.ColorSpaceType
@@ -20,18 +20,16 @@ import com.shangjin.frameecho.core.model.TransferFunction
  * - Dolby Vision (various profiles)
  */
 object ColorSpaceDetector {
-
     // MediaFormat keys for color information
     private const val KEY_COLOR_TRANSFER = "color-transfer"
     private const val KEY_COLOR_STANDARD = "color-standard"
-    private const val KEY_COLOR_RANGE = "color-range"
     private const val KEY_HDR_STATIC_INFO = "hdr-static-info"
     private const val KEY_PROFILE = "profile"
 
     // Color transfer values (from MediaCodecInfo.CodecProfileLevel)
-    private const val COLOR_TRANSFER_SDR = 3     // SRGB
-    private const val COLOR_TRANSFER_ST2084 = 6  // PQ (HDR10, Dolby Vision)
-    private const val COLOR_TRANSFER_HLG = 7     // HLG
+    private const val COLOR_TRANSFER_SDR = 3 // SRGB
+    private const val COLOR_TRANSFER_ST2084 = 6 // PQ (HDR10, Dolby Vision)
+    private const val COLOR_TRANSFER_HLG = 7 // HLG
 
     // Color standard values
     private const val COLOR_STANDARD_BT709 = 1
@@ -81,7 +79,7 @@ object ColorSpaceDetector {
                 // Dolby Vision is always at least 10-bit
                 bitDepth = maxOf(bitDepth, BIT_DEPTH_10),
                 hasStaticHdrMetadata = hasStaticMetadata,
-                hasDynamicHdrMetadata = true
+                hasDynamicHdrMetadata = true,
             )
         }
 
@@ -95,7 +93,7 @@ object ColorSpaceDetector {
                     colorGamut = if (standard == COLOR_STANDARD_BT2020) ColorGamut.BT2020 else ColorGamut.BT709,
                     bitDepth = bitDepth,
                     hasStaticHdrMetadata = hasStaticMetadata,
-                    hasDynamicHdrMetadata = hasDynamicMetadata
+                    hasDynamicHdrMetadata = hasDynamicMetadata,
                 )
             }
             COLOR_TRANSFER_HLG -> {
@@ -105,7 +103,7 @@ object ColorSpaceDetector {
                     colorGamut = if (standard == COLOR_STANDARD_BT2020) ColorGamut.BT2020 else ColorGamut.BT709,
                     bitDepth = bitDepth,
                     hasStaticHdrMetadata = hasStaticMetadata,
-                    hasDynamicHdrMetadata = false
+                    hasDynamicHdrMetadata = false,
                 )
             }
             else -> {
@@ -115,7 +113,7 @@ object ColorSpaceDetector {
                     colorGamut = if (standard == COLOR_STANDARD_BT2020) ColorGamut.BT2020 else ColorGamut.BT709,
                     bitDepth = BIT_DEPTH_8,
                     hasStaticHdrMetadata = false,
-                    hasDynamicHdrMetadata = false
+                    hasDynamicHdrMetadata = false,
                 )
             }
         }
@@ -124,11 +122,10 @@ object ColorSpaceDetector {
     /**
      * Check if the MIME type indicates Dolby Vision.
      */
-    private fun isDolbyVision(mime: String): Boolean {
-        return mime.equals(MIME_DOLBY_VISION, ignoreCase = true) ||
-               mime.equals(MIME_DOLBY_VISION_DVHE, ignoreCase = true) ||
-               mime.equals(MIME_DOLBY_VISION_DVAV, ignoreCase = true)
-    }
+    private fun isDolbyVision(mime: String): Boolean =
+        mime.equals(MIME_DOLBY_VISION, ignoreCase = true) ||
+            mime.equals(MIME_DOLBY_VISION_DVHE, ignoreCase = true) ||
+            mime.equals(MIME_DOLBY_VISION_DVAV, ignoreCase = true)
 
     /**
      * Detect HDR10+ dynamic metadata presence.
@@ -136,11 +133,12 @@ object ColorSpaceDetector {
     private fun detectHdr10Plus(format: MediaFormat): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             // On Android 12+, check for HDR10+ dynamic metadata feature
-            val features = try {
-                format.getFeatureEnabled(FEATURE_HDR10_PLUS)
-            } catch (_: Exception) {
-                false
-            }
+            val features =
+                try {
+                    format.getFeatureEnabled(FEATURE_HDR10_PLUS)
+                } catch (ignored: Exception) {
+                    false
+                }
             if (features) return true
         }
         // Fallback: check for HDR10+ specific keys
@@ -174,5 +172,4 @@ object ColorSpaceDetector {
 
         return BIT_DEPTH_8
     }
-
 }

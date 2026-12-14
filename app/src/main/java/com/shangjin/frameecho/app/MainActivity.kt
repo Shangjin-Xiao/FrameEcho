@@ -15,32 +15,32 @@ import com.shangjin.frameecho.app.intent.InboundVideoIntentProcessor
 import com.shangjin.frameecho.app.intent.InboundVideoResult
 import com.shangjin.frameecho.app.ui.FrameEchoNavHost
 import com.shangjin.frameecho.app.ui.theme.FrameEchoTheme
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Main entry point for FrameEcho.
  */
 class MainActivity : ComponentActivity() {
-
     private val inboundProcessor = InboundVideoIntentProcessor()
-    private val _inboundVideoEvent = MutableStateFlow<InboundVideoEvent?>(null)
-    private val _isResolvingInboundVideo = MutableStateFlow(false)
+    private val inboundVideoEvent = MutableStateFlow<InboundVideoEvent?>(null)
+    private val isResolvingInboundVideo = MutableStateFlow(false)
     private val nextInboundEventId = AtomicLong(1L)
     private var latestValidationEventId: Long = 0L
     private var initialIntentHandled: Boolean = false
     private var handledIntentKey: String? = null
     private var activeValidationJob: Job? = null
 
-    private val newIntentListener = Consumer<Intent> { newIntent ->
-        setIntent(newIntent)
-        dispatchInboundIntent(newIntent)
-    }
+    private val newIntentListener =
+        Consumer<Intent> { newIntent ->
+            setIntent(newIntent)
+            dispatchInboundIntent(newIntent)
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,33 +49,34 @@ class MainActivity : ComponentActivity() {
 
         initialIntentHandled = savedInstanceState?.getBoolean(
             InboundVideoIntentProcessor.STATE_KEY_INITIAL_INTENT_HANDLED,
-            false
+            false,
         ) == true
-        handledIntentKey = savedInstanceState?.getString(
-            InboundVideoIntentProcessor.STATE_KEY_INITIAL_INTENT_KEY
-        )
+        handledIntentKey =
+            savedInstanceState?.getString(
+                InboundVideoIntentProcessor.STATE_KEY_INITIAL_INTENT_KEY,
+            )
         if (inboundProcessor.shouldDispatchInitialIntent(
                 savedInitialIntentHandled = initialIntentHandled,
                 savedHandledIntentKey = handledIntentKey,
-                intent = intent
+                intent = intent,
             )
         ) {
             dispatchInboundIntent(intent)
         }
 
         setContent {
-            val inboundEvent by _inboundVideoEvent.collectAsStateWithLifecycle()
-            val isResolvingInboundVideo by _isResolvingInboundVideo.collectAsStateWithLifecycle()
+            val inboundEvent by inboundVideoEvent.collectAsStateWithLifecycle()
+            val resolvingInboundVideo by isResolvingInboundVideo.collectAsStateWithLifecycle()
             FrameEchoTheme {
                 FrameEchoNavHost(
                     inboundVideoEvent = inboundEvent,
-                    isResolvingInboundVideo = isResolvingInboundVideo,
+                    isResolvingInboundVideo = resolvingInboundVideo,
                     onInboundVideoEventConsumed = { consumedId ->
-                        _inboundVideoEvent.update { current ->
+                        inboundVideoEvent.update { current ->
                             if (current?.id == consumedId) null else current
                         }
                     },
-                    onExitExternalSession = { finish() }
+                    onExitExternalSession = { finish() },
                 )
             }
         }
@@ -85,11 +86,11 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putBoolean(
             InboundVideoIntentProcessor.STATE_KEY_INITIAL_INTENT_HANDLED,
-            initialIntentHandled
+            initialIntentHandled,
         )
         outState.putString(
             InboundVideoIntentProcessor.STATE_KEY_INITIAL_INTENT_KEY,
-            handledIntentKey
+            handledIntentKey,
         )
     }
 
@@ -105,46 +106,50 @@ class MainActivity : ComponentActivity() {
         activeValidationJob?.cancel()
         val eventId = nextInboundEventId.getAndIncrement()
         latestValidationEventId = eventId
-        _isResolvingInboundVideo.value = true
+        isResolvingInboundVideo.value = true
 
-        activeValidationJob = lifecycleScope.launch {
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    inboundProcessor.validateClaimed(applicationContext, claimed)
-                }
-                when (result) {
-                    InboundVideoResult.Ignored -> Unit
-                    is InboundVideoResult.Valid -> {
-                        if (latestValidationEventId == eventId) {
-                            // Persist handled state only after validation completes so process
-                            // death mid-validation retries on recreation. Note: Android restores
-                            // the original launch Intent across process death without transient
-                            // extras, so re-sharing the identical URI/MIME after process kill
-                            // shares the same intent signature.
-                            initialIntentHandled = true
-                            handledIntentKey = inboundProcessor.buildIntentKey(targetIntent)
+        activeValidationJob =
+            lifecycleScope.launch {
+                try {
+                    val result =
+                        withContext(Dispatchers.IO) {
+                            inboundProcessor.validateClaimed(applicationContext, claimed)
                         }
-                        _inboundVideoEvent.value = InboundVideoEvent.OpenVideo(
-                            id = eventId,
-                            uri = result.uri
-                        )
-                    }
-                    is InboundVideoResult.Invalid -> {
-                        if (latestValidationEventId == eventId) {
-                            initialIntentHandled = true
-                            handledIntentKey = inboundProcessor.buildIntentKey(targetIntent)
+                    when (result) {
+                        InboundVideoResult.Ignored -> Unit
+                        is InboundVideoResult.Valid -> {
+                            if (latestValidationEventId == eventId) {
+                                // Persist handled state only after validation completes so process
+                                // death mid-validation retries on recreation. Note: Android restores
+                                // the original launch Intent across process death without transient
+                                // extras, so re-sharing the identical URI/MIME after process kill
+                                // shares the same intent signature.
+                                initialIntentHandled = true
+                                handledIntentKey = inboundProcessor.buildIntentKey(targetIntent)
+                            }
+                            inboundVideoEvent.value =
+                                InboundVideoEvent.OpenVideo(
+                                    id = eventId,
+                                    uri = result.uri,
+                                )
                         }
-                        _inboundVideoEvent.value = InboundVideoEvent.Error(
-                            id = eventId,
-                            error = result.error
-                        )
+                        is InboundVideoResult.Invalid -> {
+                            if (latestValidationEventId == eventId) {
+                                initialIntentHandled = true
+                                handledIntentKey = inboundProcessor.buildIntentKey(targetIntent)
+                            }
+                            inboundVideoEvent.value =
+                                InboundVideoEvent.Error(
+                                    id = eventId,
+                                    error = result.error,
+                                )
+                        }
                     }
-                }
-            } finally {
-                if (latestValidationEventId == eventId) {
-                    _isResolvingInboundVideo.value = false
+                } finally {
+                    if (latestValidationEventId == eventId) {
+                        isResolvingInboundVideo.value = false
+                    }
                 }
             }
-        }
     }
 }

@@ -15,19 +15,18 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
-import com.shangjin.frameecho.core.media.utils.getIntegerOrNullSafe
-import com.shangjin.frameecho.core.media.utils.getIntegerSafe
-import com.shangjin.frameecho.core.media.utils.getStringOrNullSafe
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
-import androidx.annotation.RequiresApi
-import androidx.documentfile.provider.DocumentFile
 import androidx.core.graphics.scale
+import androidx.documentfile.provider.DocumentFile
 import com.shangjin.frameecho.core.media.colorspace.HdrToneMapper
 import com.shangjin.frameecho.core.media.metadata.MetadataWriter
-import com.shangjin.frameecho.core.media.utils.LogUtils
 import com.shangjin.frameecho.core.media.utils.DateTimeUtils
+import com.shangjin.frameecho.core.media.utils.LogUtils
+import com.shangjin.frameecho.core.media.utils.getIntegerOrNullSafe
+import com.shangjin.frameecho.core.media.utils.getIntegerSafe
+import com.shangjin.frameecho.core.media.utils.getStringOrNullSafe
 import com.shangjin.frameecho.core.model.CapturedFrame
 import com.shangjin.frameecho.core.model.ExportConfig
 import com.shangjin.frameecho.core.model.ExportDirectory
@@ -55,14 +54,14 @@ import java.nio.ByteBuffer
  */
 class FrameExporter internal constructor(
     private val context: Context,
-    private val sdkInt: Int
+    private val sdkInt: Int,
 ) {
     constructor(context: Context) : this(context, Build.VERSION.SDK_INT)
 
     private data class StaticSaveOutcome(
         val uri: Uri,
         val fileSizeBytes: Long,
-        val metadataPreserved: Boolean
+        val metadataPreserved: Boolean,
     )
 
     companion object {
@@ -73,10 +72,13 @@ class FrameExporter internal constructor(
         // (LPCM from Sony/Canon cameras, AC-3/E-AC-3, MP3, Opus, FLAC, ...).
         private const val AAC_BIT_RATE_PER_CHANNEL = 96_000
         internal const val CODEC_DEQUEUE_TIMEOUT_US = 10_000L
+
         /** Max consecutive rounds with no codec progress before giving up (~6 s). */
         internal const val MAX_CODEC_IDLE_ROUNDS = 600
+
         /** Bounded frame-aligned carry buffer (16 KB) bridging audio sources to AAC encoder. */
         internal const val PCM_CARRY_BUFFER_BYTES = 16 * 1024
+
         /**
          * Fallback direct read buffer (256 KB) for raw LPCM when neither per-sample size
          * (Android 8 / API 26-27) nor track KEY_MAX_INPUT_SIZE is available.
@@ -94,19 +96,21 @@ class FrameExporter internal constructor(
         internal const val MAX_MUXED_SAMPLES = 6_000
         internal const val MAX_AUDIO_SOURCE_SAMPLES = 6_000
 
-        private val CSD_KEYS = arrayOf(
-            "csd-0",
-            "csd-1",
-            "csd-2",
-            MediaFormat.KEY_HDR_STATIC_INFO
-        )
-        private val OPTIONAL_INT_KEYS = arrayOf(
-            MediaFormat.KEY_FRAME_RATE,
-            MediaFormat.KEY_MAX_INPUT_SIZE,
-            MediaFormat.KEY_COLOR_STANDARD,
-            MediaFormat.KEY_COLOR_TRANSFER,
-            MediaFormat.KEY_COLOR_RANGE
-        )
+        private val CSD_KEYS =
+            arrayOf(
+                "csd-0",
+                "csd-1",
+                "csd-2",
+                MediaFormat.KEY_HDR_STATIC_INFO,
+            )
+        private val OPTIONAL_INT_KEYS =
+            arrayOf(
+                MediaFormat.KEY_FRAME_RATE,
+                MediaFormat.KEY_MAX_INPUT_SIZE,
+                MediaFormat.KEY_COLOR_STANDARD,
+                MediaFormat.KEY_COLOR_TRANSFER,
+                MediaFormat.KEY_COLOR_RANGE,
+            )
         private val VALID_ROTATIONS = intArrayOf(0, 90, 180, 270)
     }
 
@@ -127,7 +131,7 @@ class FrameExporter internal constructor(
     private fun ensureSoftwareBitmap(bitmap: Bitmap): Bitmap {
         if (bitmap.config == Bitmap.Config.HARDWARE) {
             return bitmap.copy(Bitmap.Config.ARGB_8888, false)
-                ?: throw IllegalStateException("Failed to convert hardware bitmap to software bitmap")
+                ?: error("Failed to convert hardware bitmap to software bitmap")
         }
         return bitmap
     }
@@ -139,102 +143,106 @@ class FrameExporter internal constructor(
         bitmap: Bitmap,
         frame: CapturedFrame,
         config: ExportConfig,
-        customExportTreeUri: Uri? = null
-    ): ExportResult = withContext(Dispatchers.IO) {
-        var softBitmap: Bitmap? = null
-        var processedBitmap: Bitmap? = null
-        var finalBitmap: Bitmap? = null
-        var outputUri: Uri? = null
-        val coroutineContext = currentCoroutineContext()
-        val checkCancellation: () -> Unit = { coroutineContext.ensureActive() }
-        try {
-            checkCancellation()
-            // Ensure we have a software bitmap (HARDWARE bitmaps can't be compressed)
-            softBitmap = ensureSoftwareBitmap(bitmap)
+        customExportTreeUri: Uri? = null,
+    ): ExportResult =
+        withContext(Dispatchers.IO) {
+            var softBitmap: Bitmap? = null
+            var processedBitmap: Bitmap? = null
+            var finalBitmap: Bitmap? = null
+            var outputUri: Uri? = null
+            val coroutineContext = currentCoroutineContext()
+            val checkCancellation: () -> Unit = { coroutineContext.ensureActive() }
+            try {
+                checkCancellation()
+                // Ensure we have a software bitmap (HARDWARE bitmaps can't be compressed)
+                softBitmap = ensureSoftwareBitmap(bitmap)
 
-            checkCancellation()
-            // Apply HDR tone mapping if needed (passes straight through when already GPU tone-mapped)
-            processedBitmap = HdrToneMapper.process(
-                bitmap = softBitmap,
-                colorSpaceInfo = frame.colorSpace,
-                isAlreadyToneMapped = frame.isToneMapped
-            )
+                checkCancellation()
+                // Apply HDR tone mapping if needed (passes straight through when already GPU tone-mapped)
+                processedBitmap =
+                    HdrToneMapper.process(
+                        bitmap = softBitmap,
+                        colorSpaceInfo = frame.colorSpace,
+                        isAlreadyToneMapped = frame.isToneMapped,
+                    )
 
-            checkCancellation()
-            // Scale if needed
-            finalBitmap = scaleBitmap(processedBitmap, config.maxResolution)
+                checkCancellation()
+                // Scale if needed
+                finalBitmap = scaleBitmap(processedBitmap, config.maxResolution)
 
-            val resultWidth = finalBitmap.width
-            val resultHeight = finalBitmap.height
+                val resultWidth = finalBitmap.width
+                val resultHeight = finalBitmap.height
 
-            // Generate output file
-            val fileName = generateFileName(frame, config)
+                // Generate output file
+                val fileName = generateFileName(frame, config)
 
-            checkCancellation()
-            // Prebuild standard EXIF APP1 segment from a 28-byte minimal JPEG stub before opening
-            // the destination stream so JPEG static frames are written once with zero rewrite IPC.
-            val prebuiltApp1Segment = if (config.preserveMetadata && config.format == ExportFormat.JPEG) {
-                buildJpegExifApp1Segment(frame.metadata, resultWidth, resultHeight)
-            } else {
-                null
-            }
+                checkCancellation()
+                // Prebuild standard EXIF APP1 segment from a 28-byte minimal JPEG stub before opening
+                // the destination stream so JPEG static frames are written once with zero rewrite IPC.
+                val prebuiltApp1Segment =
+                    if (config.preserveMetadata && config.format == ExportFormat.JPEG) {
+                        buildJpegExifApp1Segment(frame.metadata, resultWidth, resultHeight)
+                    } else {
+                        null
+                    }
 
-            checkCancellation()
-            // Save to MediaStore or custom directory (scoped storage compatible)
-            val dateTakenMs = frame.metadata.dateTime?.let { DateTimeUtils.parseToMillis(it) }
-            val saveOutcome = if (customExportTreeUri != null) {
-                saveStaticToCustomDirectory(
-                    bitmap = finalBitmap,
-                    fileName = fileName,
-                    config = config,
-                    treeUri = customExportTreeUri,
-                    metadata = frame.metadata,
-                    prebuiltApp1Segment = prebuiltApp1Segment,
-                    checkCancellation = checkCancellation
+                checkCancellation()
+                // Save to MediaStore or custom directory (scoped storage compatible)
+                val dateTakenMs = frame.metadata.dateTime?.let { DateTimeUtils.parseToMillis(it) }
+                val saveOutcome =
+                    if (customExportTreeUri != null) {
+                        saveStaticToCustomDirectory(
+                            bitmap = finalBitmap,
+                            fileName = fileName,
+                            config = config,
+                            treeUri = customExportTreeUri,
+                            metadata = frame.metadata,
+                            prebuiltApp1Segment = prebuiltApp1Segment,
+                            checkCancellation = checkCancellation,
+                        )
+                    } else {
+                        saveStaticToMediaStore(
+                            bitmap = finalBitmap,
+                            fileName = fileName,
+                            config = config,
+                            dateTakenMs = dateTakenMs,
+                            metadata = frame.metadata,
+                            prebuiltApp1Segment = prebuiltApp1Segment,
+                            checkCancellation = checkCancellation,
+                        )
+                    }
+                outputUri = saveOutcome.uri
+
+                ExportResult.Success(
+                    outputPath = saveOutcome.uri.toString(),
+                    width = resultWidth,
+                    height = resultHeight,
+                    fileSizeBytes = saveOutcome.fileSizeBytes,
+                    format = config.format,
+                    isMotionPhoto = false,
+                    metadataPreserved = saveOutcome.metadataPreserved,
                 )
-            } else {
-                saveStaticToMediaStore(
-                    bitmap = finalBitmap,
-                    fileName = fileName,
-                    config = config,
-                    dateTakenMs = dateTakenMs,
-                    metadata = frame.metadata,
-                    prebuiltApp1Segment = prebuiltApp1Segment,
-                    checkCancellation = checkCancellation
-                )
-            }
-            outputUri = saveOutcome.uri
-
-            ExportResult.Success(
-                outputPath = saveOutcome.uri.toString(),
-                width = resultWidth,
-                height = resultHeight,
-                fileSizeBytes = saveOutcome.fileSizeBytes,
-                format = config.format,
-                isMotionPhoto = false,
-                metadataPreserved = saveOutcome.metadataPreserved
-            )
-        } catch (e: CancellationException) {
-            outputUri?.let { cleanupFailedOutput(it) }
-            throw e
-        } catch (e: OutOfMemoryError) {
-            ExportResult.Error("Image too large to process. Try reducing resolution or using JPEG format.", e)
-        } catch (e: SecurityException) {
-            ExportResult.Error("Storage permission denied. Please grant storage access.", e)
-        } catch (e: Exception) {
-            ExportResult.Error("Export failed: ${e.message ?: e.javaClass.simpleName}", e)
-        } finally {
-            if (finalBitmap !== processedBitmap && finalBitmap !== bitmap) {
-                finalBitmap?.recycle()
-            }
-            if (processedBitmap !== bitmap && processedBitmap !== softBitmap) {
-                processedBitmap?.recycle()
-            }
-            if (softBitmap !== bitmap) {
-                softBitmap?.recycle()
+            } catch (e: CancellationException) {
+                outputUri?.let { cleanupFailedOutput(it) }
+                throw e
+            } catch (e: OutOfMemoryError) {
+                ExportResult.Error("Image too large to process. Try reducing resolution or using JPEG format.", e)
+            } catch (e: SecurityException) {
+                ExportResult.Error("Storage permission denied. Please grant storage access.", e)
+            } catch (e: Exception) {
+                ExportResult.Error("Export failed: ${e.message ?: e.javaClass.simpleName}", e)
+            } finally {
+                if (finalBitmap !== processedBitmap && finalBitmap !== bitmap) {
+                    finalBitmap?.recycle()
+                }
+                if (processedBitmap !== bitmap && processedBitmap !== softBitmap) {
+                    processedBitmap?.recycle()
+                }
+                if (softBitmap !== bitmap) {
+                    softBitmap?.recycle()
+                }
             }
         }
-    }
 
     /**
      * Export a motion photo (static image + embedded video clip).
@@ -249,132 +257,138 @@ class FrameExporter internal constructor(
         bitmap: Bitmap,
         frame: CapturedFrame,
         config: ExportConfig,
-        customExportTreeUri: Uri? = null
-    ): ExportResult = withContext(Dispatchers.IO) {
-        var softBitmap: Bitmap? = null
-        var processedBitmap: Bitmap? = null
-        var finalBitmap: Bitmap? = null
-        var outputUri: Uri? = null
-        try {
-            val effectiveConfig = config
-            softBitmap = ensureSoftwareBitmap(bitmap)
-
-            processedBitmap = HdrToneMapper.process(
-                bitmap = softBitmap,
-                colorSpaceInfo = frame.colorSpace,
-                isAlreadyToneMapped = frame.isToneMapped
-            )
-
-            finalBitmap = scaleBitmap(processedBitmap, config.maxResolution)
-
-            val resultWidth = finalBitmap.width
-            val resultHeight = finalBitmap.height
-
-            val fileName = generateFileName(frame, effectiveConfig, isMotion = true)
-
-            // Motion photo container requires JPEG primary image
-            val jpegBytes = compressBitmapToBytes(finalBitmap, Bitmap.CompressFormat.JPEG, config.quality)
-
-            // Step 1: Write EXIF metadata to JPEG bytes FIRST (before XMP injection).
-            // ExifInterface.saveAttributes() rewrites the entire JPEG — doing this on
-            // a plain JPEG avoids any risk of corrupting the XMP we inject later.
-            val (exifJpegBytes, metadataPreserved) = if (config.preserveMetadata) {
-                writeExifToJpegBytes(jpegBytes, frame.metadata)
-            } else {
-                Pair(jpegBytes, false)
-            }
-
-            val beforeDurationUs = (config.motionDurationBeforeS * 1_000_000).toLong()
-            val afterDurationUs = (config.motionDurationAfterS * 1_000_000).toLong()
-
-            // Step 2: Extract the video clip around the selected frame into a temp MP4.
-            // The clip always starts from the nearest keyframe to ensure valid playback.
-            val clipResult = extractVideoClip(
-                videoUri = videoUri,
-                centerTimestampUs = frame.timestampUs,
-                beforeDurationUs = beforeDurationUs,
-                afterDurationUs = afterDurationUs,
-                muteAudio = config.muteAudio,
-                videoDurationUs = frame.metadata.durationMs * 1000L,
-                rotation = frame.metadata.rotation
-            )
-            val videoClipFile = clipResult.file
-
+        customExportTreeUri: Uri? = null,
+    ): ExportResult =
+        withContext(Dispatchers.IO) {
+            var softBitmap: Bitmap? = null
+            var processedBitmap: Bitmap? = null
+            var finalBitmap: Bitmap? = null
+            var outputUri: Uri? = null
             try {
-                // Validate video clip
-                if (!videoClipFile.exists() ||
-                    videoClipFile.length() == 0L ||
-                    clipResult.videoSamplesWritten == 0
-                ) {
-                    return@withContext ExportResult.Error(
-                        "Failed to extract video clip. The video format may not be supported for motion photo export."
+                val effectiveConfig = config
+                softBitmap = ensureSoftwareBitmap(bitmap)
+
+                processedBitmap =
+                    HdrToneMapper.process(
+                        bitmap = softBitmap,
+                        colorSpaceInfo = frame.colorSpace,
+                        isAlreadyToneMapped = frame.isToneMapped,
                     )
-                }
 
-                // Compute presentation timestamp = offset of the captured frame
-                // within the clip, measured from the actual keyframe start.
-                // Reject clips starting after the captured moment rather than
-                // clamping a negative offset to zero (which would misalign still and video).
-                val capturedTimestampUs = maxOf(0L, frame.timestampUs)
-                if (clipResult.actualStartUs > capturedTimestampUs) {
-                    return@withContext ExportResult.Error(
-                        "Failed to extract video clip containing the captured frame."
+                finalBitmap = scaleBitmap(processedBitmap, config.maxResolution)
+
+                val resultWidth = finalBitmap.width
+                val resultHeight = finalBitmap.height
+
+                val fileName = generateFileName(frame, effectiveConfig, isMotion = true)
+
+                // Motion photo container requires JPEG primary image
+                val jpegBytes = compressBitmapToBytes(finalBitmap, Bitmap.CompressFormat.JPEG, config.quality)
+
+                // Step 1: Write EXIF metadata to JPEG bytes FIRST (before XMP injection).
+                // ExifInterface.saveAttributes() rewrites the entire JPEG — doing this on
+                // a plain JPEG avoids any risk of corrupting the XMP we inject later.
+                val (exifJpegBytes, metadataPreserved) =
+                    if (config.preserveMetadata) {
+                        writeExifToJpegBytes(jpegBytes, frame.metadata)
+                    } else {
+                        Pair(jpegBytes, false)
+                    }
+
+                val beforeDurationUs = (config.motionDurationBeforeS * 1_000_000).toLong()
+                val afterDurationUs = (config.motionDurationAfterS * 1_000_000).toLong()
+
+                // Step 2: Extract the video clip around the selected frame into a temp MP4.
+                // The clip always starts from the nearest keyframe to ensure valid playback.
+                val clipResult =
+                    extractVideoClip(
+                        videoUri = videoUri,
+                        centerTimestampUs = frame.timestampUs,
+                        beforeDurationUs = beforeDurationUs,
+                        afterDurationUs = afterDurationUs,
+                        muteAudio = config.muteAudio,
+                        videoDurationUs = frame.metadata.durationMs * 1000L,
+                        rotation = frame.metadata.rotation,
                     )
+                val videoClipFile = clipResult.file
+
+                try {
+                    // Validate video clip
+                    if (!videoClipFile.exists() ||
+                        videoClipFile.length() == 0L ||
+                        clipResult.videoSamplesWritten == 0
+                    ) {
+                        return@withContext ExportResult.Error(
+                            "Failed to extract video clip. The video format may not be supported for motion photo export.",
+                        )
+                    }
+
+                    // Compute presentation timestamp = offset of the captured frame
+                    // within the clip, measured from the actual keyframe start.
+                    // Reject clips starting after the captured moment rather than
+                    // clamping a negative offset to zero (which would misalign still and video).
+                    val capturedTimestampUs = maxOf(0L, frame.timestampUs)
+                    if (clipResult.actualStartUs > capturedTimestampUs) {
+                        return@withContext ExportResult.Error(
+                            "Failed to extract video clip containing the captured frame.",
+                        )
+                    }
+                    val presentationTimestampUs = capturedTimestampUs - clipResult.actualStartUs
+
+                    // Step 3: Inject XMP metadata into the EXIF-enriched JPEG.
+                    // This is done AFTER ExifInterface so the XMP is never disturbed.
+                    val xmpJpegBytes =
+                        injectMotionPhotoXmp(
+                            jpegBytes = exifJpegBytes,
+                            videoLength = videoClipFile.length(),
+                            presentationTimestampUs = presentationTimestampUs,
+                        )
+
+                    // Step 4: Write combined JPEG+video to storage
+                    val dateTakenMs = frame.metadata.dateTime?.let { DateTimeUtils.parseToMillis(it) }
+                    val savedUri =
+                        if (customExportTreeUri != null) {
+                            saveMotionPhotoToCustomDirectory(xmpJpegBytes, videoClipFile, fileName, customExportTreeUri)
+                        } else {
+                            saveMotionPhotoToMediaStore(xmpJpegBytes, videoClipFile, fileName, effectiveConfig, dateTakenMs)
+                        }
+                    outputUri = savedUri
+
+                    ExportResult.Success(
+                        outputPath = savedUri.toString(),
+                        width = resultWidth,
+                        height = resultHeight,
+                        fileSizeBytes = getFileSize(savedUri),
+                        format = effectiveConfig.format,
+                        isMotionPhoto = true,
+                        metadataPreserved = metadataPreserved,
+                        requestedFormat = null,
+                        audioDropped = !config.muteAudio && clipResult.hasAudioTrack && !clipResult.audioIncluded,
+                    )
+                } finally {
+                    videoClipFile.delete()
                 }
-                val presentationTimestampUs = capturedTimestampUs - clipResult.actualStartUs
-
-                // Step 3: Inject XMP metadata into the EXIF-enriched JPEG.
-                // This is done AFTER ExifInterface so the XMP is never disturbed.
-                val xmpJpegBytes = injectMotionPhotoXmp(
-                    jpegBytes = exifJpegBytes,
-                    videoLength = videoClipFile.length(),
-                    presentationTimestampUs = presentationTimestampUs
-                )
-
-                // Step 4: Write combined JPEG+video to storage
-                val dateTakenMs = frame.metadata.dateTime?.let { DateTimeUtils.parseToMillis(it) }
-                val savedUri = if (customExportTreeUri != null) {
-                    saveMotionPhotoToCustomDirectory(xmpJpegBytes, videoClipFile, fileName, customExportTreeUri)
-                } else {
-                    saveMotionPhotoToMediaStore(xmpJpegBytes, videoClipFile, fileName, effectiveConfig, dateTakenMs)
-                }
-                outputUri = savedUri
-
-                ExportResult.Success(
-                    outputPath = savedUri.toString(),
-                    width = resultWidth,
-                    height = resultHeight,
-                    fileSizeBytes = getFileSize(savedUri),
-                    format = effectiveConfig.format,
-                    isMotionPhoto = true,
-                    metadataPreserved = metadataPreserved,
-                    requestedFormat = null,
-                    audioDropped = !config.muteAudio && clipResult.hasAudioTrack && !clipResult.audioIncluded
-                )
+            } catch (e: CancellationException) {
+                outputUri?.let { cleanupFailedOutput(it) }
+                throw e
+            } catch (e: OutOfMemoryError) {
+                ExportResult.Error("Image too large to process. Try reducing resolution or using JPEG format.", e)
+            } catch (e: SecurityException) {
+                ExportResult.Error("Storage permission denied. Please grant storage access.", e)
+            } catch (e: Exception) {
+                ExportResult.Error("Motion photo export failed: ${e.message ?: e.javaClass.simpleName}", e)
             } finally {
-                videoClipFile.delete()
-            }
-        } catch (e: CancellationException) {
-            outputUri?.let { cleanupFailedOutput(it) }
-            throw e
-        } catch (e: OutOfMemoryError) {
-            ExportResult.Error("Image too large to process. Try reducing resolution or using JPEG format.", e)
-        } catch (e: SecurityException) {
-            ExportResult.Error("Storage permission denied. Please grant storage access.", e)
-        } catch (e: Exception) {
-            ExportResult.Error("Motion photo export failed: ${e.message ?: e.javaClass.simpleName}", e)
-        } finally {
-            if (finalBitmap !== processedBitmap && finalBitmap !== bitmap) {
-                finalBitmap?.recycle()
-            }
-            if (processedBitmap !== bitmap && processedBitmap !== softBitmap) {
-                processedBitmap?.recycle()
-            }
-            if (softBitmap !== bitmap) {
-                softBitmap?.recycle()
+                if (finalBitmap !== processedBitmap && finalBitmap !== bitmap) {
+                    finalBitmap?.recycle()
+                }
+                if (processedBitmap !== bitmap && processedBitmap !== softBitmap) {
+                    processedBitmap?.recycle()
+                }
+                if (softBitmap !== bitmap) {
+                    softBitmap?.recycle()
+                }
             }
         }
-    }
 
     /**
      * Compress a bitmap to a JPEG/PNG/WebP byte array.
@@ -382,15 +396,16 @@ class FrameExporter internal constructor(
     private fun compressBitmapToBytes(
         bitmap: Bitmap,
         format: Bitmap.CompressFormat,
-        quality: Int
+        quality: Int,
     ): ByteArray {
         // Pre-allocate based on estimated compressed size to avoid repeated array copies.
         // JPEG ~1 byte/pixel at high quality; PNG ~2 bytes/pixel; fallback to ~1 byte/pixel.
         // Use Long arithmetic to avoid Int overflow on very large bitmaps.
-        val estimatedSize = when (format) {
-            Bitmap.CompressFormat.PNG -> (bitmap.width.toLong() * bitmap.height * 2).coerceIn(8192L, Int.MAX_VALUE.toLong()).toInt()
-            else -> (bitmap.width.toLong() * bitmap.height).coerceIn(8192L, Int.MAX_VALUE.toLong()).toInt()
-        }
+        val estimatedSize =
+            when (format) {
+                Bitmap.CompressFormat.PNG -> (bitmap.width.toLong() * bitmap.height * 2).coerceIn(8192L, Int.MAX_VALUE.toLong()).toInt()
+                else -> (bitmap.width.toLong() * bitmap.height).coerceIn(8192L, Int.MAX_VALUE.toLong()).toInt()
+            }
         val baos = ByteArrayOutputStream(estimatedSize.coerceAtLeast(8192))
         if (!bitmap.compress(format, quality, baos)) {
             throw java.io.IOException("Failed to compress bitmap to byte array")
@@ -412,20 +427,20 @@ class FrameExporter internal constructor(
         val actualStartUs: Long,
         val videoSamplesWritten: Int,
         val audioIncluded: Boolean,
-        val hasAudioTrack: Boolean = false
+        val hasAudioTrack: Boolean = false,
     )
 
     /** One encoded AAC packet ready for [MediaMuxer.writeSampleData]. */
     internal class EncodedAudioPacket(
         val data: ByteArray,
         val presentationTimeUs: Long,
-        val flags: Int
+        val flags: Int,
     )
 
     /** AAC-encoded audio held in memory until the muxer has started. */
     internal class EncodedAudio(
         val format: MediaFormat,
-        val packets: List<EncodedAudioPacket>
+        val packets: List<EncodedAudioPacket>,
     )
 
     /**
@@ -442,7 +457,7 @@ class FrameExporter internal constructor(
         afterDurationUs: Long,
         muteAudio: Boolean = false,
         videoDurationUs: Long = -1L,
-        rotation: Int = 0
+        rotation: Int = 0,
     ): VideoClipResult {
         // Defense-in-depth: Clamp durations to prevent unbounded extraction
         val maxDurationUs = (ExportConfig.MAX_MOTION_DURATION_S * 1_000_000).toLong()
@@ -452,64 +467,34 @@ class FrameExporter internal constructor(
         // Reuse caller-provided duration when available to avoid creating
         // an extra MediaMetadataRetriever just for the duration query.
         val durationUs = if (videoDurationUs > 0L) videoDurationUs else getVideoDurationUs(videoUri)
-        val clampedCenterUs = if (durationUs > 0L) {
-            centerTimestampUs.coerceIn(0L, (durationUs - 1L).coerceAtLeast(0L))
-        } else {
-            maxOf(0L, centerTimestampUs)
-        }
+        val clampedCenterUs =
+            if (durationUs > 0L) {
+                centerTimestampUs.coerceIn(0L, (durationUs - 1L).coerceAtLeast(0L))
+            } else {
+                maxOf(0L, centerTimestampUs)
+            }
         val startUs = maxOf(0L, clampedCenterUs - safeBeforeDurationUs)
-        val endUs = if (durationUs > 0L) {
-            minOf(durationUs, clampedCenterUs + safeAfterDurationUs)
-        } else {
-            clampedCenterUs + safeAfterDurationUs
-        }
+        val endUs =
+            if (durationUs > 0L) {
+                minOf(durationUs, clampedCenterUs + safeAfterDurationUs)
+            } else {
+                clampedCenterUs + safeAfterDurationUs
+            }
         val safeEndUs = maxOf(startUs + 1L, endUs)
         val maxStartUsInclusive = maxOf(startUs, clampedCenterUs)
 
         var firstBudgetException: RemuxBudgetExceededException? = null
-        val previousSyncResult = try {
-            extractVideoClipOnceInternal(
-                videoUri = videoUri,
-                startUs = startUs,
-                endUs = safeEndUs,
-                muteAudio = muteAudio,
-                seekMode = MediaExtractor.SEEK_TO_PREVIOUS_SYNC,
-                rotation = rotation,
-                seekTargetUs = startUs,
-                maxStartUsInclusive = maxStartUsInclusive
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: RemuxBudgetExceededException) {
-            firstBudgetException = e
-            LogUtils.w(
-                context,
-                "FrameExporter",
-                "PREVIOUS_SYNC exceeded remux budget, will retry later keyframe if available",
-                e
-            )
-            null
-        } catch (e: Exception) {
-            LogUtils.w(context, "FrameExporter", "PREVIOUS_SYNC extraction failed, will retry", e)
-            null
-        }
-
-        if (previousSyncResult != null && previousSyncResult.videoSamplesWritten > 0) {
-            return previousSyncResult
-        }
-        previousSyncResult?.file?.delete()
-
-        if (firstBudgetException == null) {
-            val closestSyncResult = try {
+        val previousSyncResult =
+            try {
                 extractVideoClipOnceInternal(
                     videoUri = videoUri,
                     startUs = startUs,
                     endUs = safeEndUs,
                     muteAudio = muteAudio,
-                    seekMode = MediaExtractor.SEEK_TO_CLOSEST_SYNC,
+                    seekMode = MediaExtractor.SEEK_TO_PREVIOUS_SYNC,
                     rotation = rotation,
                     seekTargetUs = startUs,
-                    maxStartUsInclusive = maxStartUsInclusive
+                    maxStartUsInclusive = maxStartUsInclusive,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -518,11 +503,45 @@ class FrameExporter internal constructor(
                 LogUtils.w(
                     context,
                     "FrameExporter",
-                    "CLOSEST_SYNC exceeded remux budget, will retry later keyframe if available",
-                    e
+                    "PREVIOUS_SYNC exceeded remux budget, will retry later keyframe if available",
+                    e,
                 )
                 null
+            } catch (e: Exception) {
+                LogUtils.w(context, "FrameExporter", "PREVIOUS_SYNC extraction failed, will retry", e)
+                null
             }
+
+        if (previousSyncResult != null && previousSyncResult.videoSamplesWritten > 0) {
+            return previousSyncResult
+        }
+        previousSyncResult?.file?.delete()
+
+        if (firstBudgetException == null) {
+            val closestSyncResult =
+                try {
+                    extractVideoClipOnceInternal(
+                        videoUri = videoUri,
+                        startUs = startUs,
+                        endUs = safeEndUs,
+                        muteAudio = muteAudio,
+                        seekMode = MediaExtractor.SEEK_TO_CLOSEST_SYNC,
+                        rotation = rotation,
+                        seekTargetUs = startUs,
+                        maxStartUsInclusive = maxStartUsInclusive,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: RemuxBudgetExceededException) {
+                    firstBudgetException = e
+                    LogUtils.w(
+                        context,
+                        "FrameExporter",
+                        "CLOSEST_SYNC exceeded remux budget, will retry later keyframe if available",
+                        e,
+                    )
+                    null
+                }
 
             if (closestSyncResult != null) {
                 if (closestSyncResult.videoSamplesWritten > 0) {
@@ -539,42 +558,43 @@ class FrameExporter internal constructor(
             throw latestBudgetException
         }
 
-        val nextSyncResult = try {
-            extractVideoClipOnceInternal(
-                videoUri = videoUri,
-                startUs = startUs,
-                endUs = safeEndUs,
-                muteAudio = muteAudio,
-                seekMode = MediaExtractor.SEEK_TO_NEXT_SYNC,
-                rotation = rotation,
-                seekTargetUs = latestFailedStartUs + 1L,
-                maxStartUsInclusive = maxStartUsInclusive,
-                minStartUsExclusive = latestFailedStartUs
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: RemuxBudgetExceededException) {
-            latestBudgetException = e
-            latestFailedStartUs = maxOf(latestFailedStartUs, e.clipStartUs)
-            if (latestFailedStartUs >= maxStartUsInclusive) {
+        val nextSyncResult =
+            try {
+                extractVideoClipOnceInternal(
+                    videoUri = videoUri,
+                    startUs = startUs,
+                    endUs = safeEndUs,
+                    muteAudio = muteAudio,
+                    seekMode = MediaExtractor.SEEK_TO_NEXT_SYNC,
+                    rotation = rotation,
+                    seekTargetUs = latestFailedStartUs + 1L,
+                    maxStartUsInclusive = maxStartUsInclusive,
+                    minStartUsExclusive = latestFailedStartUs,
+                )
+            } catch (e: CancellationException) {
                 throw e
+            } catch (e: RemuxBudgetExceededException) {
+                latestBudgetException = e
+                latestFailedStartUs = maxOf(latestFailedStartUs, e.clipStartUs)
+                if (latestFailedStartUs >= maxStartUsInclusive) {
+                    throw e
+                }
+                LogUtils.w(
+                    context,
+                    "FrameExporter",
+                    "NEXT_SYNC exceeded remux budget, retrying last sync before captured frame",
+                    e,
+                )
+                null
+            } catch (e: Exception) {
+                LogUtils.w(
+                    context,
+                    "FrameExporter",
+                    "NEXT_SYNC retry failed, retrying last sync before captured frame",
+                    e,
+                )
+                null
             }
-            LogUtils.w(
-                context,
-                "FrameExporter",
-                "NEXT_SYNC exceeded remux budget, retrying last sync before captured frame",
-                e
-            )
-            null
-        } catch (e: Exception) {
-            LogUtils.w(
-                context,
-                "FrameExporter",
-                "NEXT_SYNC retry failed, retrying last sync before captured frame",
-                e
-            )
-            null
-        }
 
         if (nextSyncResult != null && nextSyncResult.videoSamplesWritten > 0) {
             return nextSyncResult
@@ -591,7 +611,7 @@ class FrameExporter internal constructor(
                 rotation = rotation,
                 seekTargetUs = maxStartUsInclusive,
                 maxStartUsInclusive = maxStartUsInclusive,
-                minStartUsExclusive = latestFailedStartUs
+                minStartUsExclusive = latestFailedStartUs,
             )
         } catch (e: CancellationException) {
             throw e
@@ -612,16 +632,23 @@ class FrameExporter internal constructor(
      * the issue while preserving playback compatibility.
      */
     internal fun createCleanVideoFormat(original: MediaFormat): MediaFormat {
-        val mime = original.getString(MediaFormat.KEY_MIME)
-            ?: throw java.io.IOException("Video track has no MIME type")
-        val width = try { original.getInteger(MediaFormat.KEY_WIDTH) } catch (e: Exception) {
-            LogUtils.w(context, "FrameExporter", "Failed to get KEY_WIDTH, falling back to 1920", e)
-            1920
-        }
-        val height = try { original.getInteger(MediaFormat.KEY_HEIGHT) } catch (e: Exception) {
-            LogUtils.w(context, "FrameExporter", "Failed to get KEY_HEIGHT, falling back to 1080", e)
-            1080
-        }
+        val mime =
+            original.getString(MediaFormat.KEY_MIME)
+                ?: throw java.io.IOException("Video track has no MIME type")
+        val width =
+            try {
+                original.getInteger(MediaFormat.KEY_WIDTH)
+            } catch (e: Exception) {
+                LogUtils.w(context, "FrameExporter", "Failed to get KEY_WIDTH, falling back to 1920", e)
+                1920
+            }
+        val height =
+            try {
+                original.getInteger(MediaFormat.KEY_HEIGHT)
+            } catch (e: Exception) {
+                LogUtils.w(context, "FrameExporter", "Failed to get KEY_HEIGHT, falling back to 1080", e)
+                1080
+            }
 
         val clean = MediaFormat.createVideoFormat(mime, width, height)
 
@@ -633,11 +660,12 @@ class FrameExporter internal constructor(
                 if (sdkInt >= Build.VERSION_CODES.Q && !original.containsKey(csdKey)) {
                     continue
                 }
-                val csd = try {
-                    original.getByteBuffer(csdKey)
-                } catch (e: Exception) {
-                    null
-                }
+                val csd =
+                    try {
+                        original.getByteBuffer(csdKey)
+                    } catch (ignored: Exception) {
+                        null
+                    }
                 if (csd != null) {
                     csd.rewind()
                     clean.setByteBuffer(csdKey, csd)
@@ -650,7 +678,12 @@ class FrameExporter internal constructor(
         // Optional but helpful keys — copy only if present
         for (key in OPTIONAL_INT_KEYS) {
             try {
-                val intVal = try { if (sdkInt >= Build.VERSION_CODES.Q && !original.containsKey(key)) null else original.getInteger(key) } catch (_: Exception) { null }
+                val intVal =
+                    try {
+                        if (sdkInt >= Build.VERSION_CODES.Q && !original.containsKey(key)) null else original.getInteger(key)
+                    } catch (ignored: Exception) {
+                        null
+                    }
                 if (intVal != null) {
                     if (key == MediaFormat.KEY_MAX_INPUT_SIZE) {
                         if (intVal > 0) {
@@ -667,7 +700,12 @@ class FrameExporter internal constructor(
 
         // Duration
         try {
-            val duration = try { if (sdkInt >= Build.VERSION_CODES.Q && !original.containsKey(MediaFormat.KEY_DURATION)) null else original.getLong(MediaFormat.KEY_DURATION) } catch (_: Exception) { null }
+            val duration =
+                try {
+                    if (sdkInt >= Build.VERSION_CODES.Q && !original.containsKey(MediaFormat.KEY_DURATION)) null else original.getLong(MediaFormat.KEY_DURATION)
+                } catch (ignored: Exception) {
+                    null
+                }
             if (duration != null) {
                 clean.setLong(MediaFormat.KEY_DURATION, duration)
             }
@@ -681,7 +719,7 @@ class FrameExporter internal constructor(
     internal class RemuxBudgetExceededException(
         val clipStartUs: Long,
         message: String,
-        cause: Throwable? = null
+        cause: Throwable? = null,
     ) : java.io.IOException(message, cause)
 
     /**
@@ -712,7 +750,7 @@ class FrameExporter internal constructor(
     private fun allocateGrownDirectBuffer(
         previousCapacity: Int,
         minCapacity: Int,
-        maxCapacity: Int
+        maxCapacity: Int,
     ): ByteBuffer {
         val grown = (previousCapacity.toLong() * 4L).coerceAtMost(maxCapacity.toLong()).toInt()
         val targetCapacity = maxOf(minCapacity, grown).coerceAtMost(maxCapacity)
@@ -724,16 +762,16 @@ class FrameExporter internal constructor(
         startUs: Long,
         endUs: Long,
         maxStartUsInclusive: Long = endUs,
-        minStartUsExclusive: Long? = null
+        minStartUsExclusive: Long? = null,
     ): Long {
         if (startUs < 0L || endUs < startUs || maxStartUsInclusive < startUs) {
             throw java.io.IOException(
-                "Invalid motion clip range [start=$startUs, maxStart=$maxStartUsInclusive, end=$endUs]"
+                "Invalid motion clip range [start=$startUs, maxStart=$maxStartUsInclusive, end=$endUs]",
             )
         }
         if (seekedPosition < 0L) {
             throw java.io.IOException(
-                "No video sync sample available for motion clip (seeked=$seekedPosition, start=$startUs, end=$endUs)"
+                "No video sync sample available for motion clip (seeked=$seekedPosition, start=$startUs, end=$endUs)",
             )
         }
         val actualStartUs = seekedPosition
@@ -746,65 +784,67 @@ class FrameExporter internal constructor(
         ) {
             throw java.io.IOException(
                 "Keyframe seek span out of bounds " +
-                    "(seeked=$seekedPosition, start=$startUs, maxStart=$maxStartUsInclusive, end=$endUs)"
+                    "(seeked=$seekedPosition, start=$startUs, maxStart=$maxStartUsInclusive, end=$endUs)",
             )
         }
         if (minStartUsExclusive != null && actualStartUs <= minStartUsExclusive) {
             throw java.io.IOException(
-                "Keyframe retry did not advance past budget-exceeded start ($actualStartUs <= $minStartUsExclusive)"
+                "Keyframe retry did not advance past budget-exceeded start ($actualStartUs <= $minStartUsExclusive)",
             )
         }
         return actualStartUs
     }
 
     @SuppressLint("NewApi")
-    private fun getExtractorSampleSizeHint(extractor: MediaExtractor): Long {
-        return if (sdkInt >= Build.VERSION_CODES.P) {
+    private fun getExtractorSampleSizeHint(extractor: MediaExtractor): Long =
+        if (sdkInt >= Build.VERSION_CODES.P) {
             extractor.sampleSize
         } else {
             -1L
         }
-    }
 
     internal fun ensureBoundedSampleBuffer(
         currentBuffer: ByteBuffer,
         sampleSizeHint: Long,
         remainingBudgetBytes: Long,
         totalSamplesSoFar: Int,
-        clipStartUs: Long
+        clipStartUs: Long,
     ): ByteBuffer {
         if (totalSamplesSoFar >= MAX_MUXED_SAMPLES || remainingBudgetBytes <= 0L) {
             throw RemuxBudgetExceededException(
                 clipStartUs = clipStartUs,
-                message = "Motion clip exceeded remux budget before sample read " +
-                    "(remainingBytes=$remainingBudgetBytes, samples=$totalSamplesSoFar/$MAX_MUXED_SAMPLES)"
+                message =
+                    "Motion clip exceeded remux budget before sample read " +
+                        "(remainingBytes=$remainingBudgetBytes, samples=$totalSamplesSoFar/$MAX_MUXED_SAMPLES)",
             )
         }
         if (sampleSizeHint > MAX_SAMPLE_BUFFER_BYTES) {
             throw RemuxBudgetExceededException(
                 clipStartUs = clipStartUs,
-                message = "Sample size ($sampleSizeHint) exceeds maximum sample buffer ($MAX_SAMPLE_BUFFER_BYTES bytes)"
+                message = "Sample size ($sampleSizeHint) exceeds maximum sample buffer ($MAX_SAMPLE_BUFFER_BYTES bytes)",
             )
         }
         if (sampleSizeHint > remainingBudgetBytes) {
             throw RemuxBudgetExceededException(
                 clipStartUs = clipStartUs,
-                message = "Sample size ($sampleSizeHint) exceeds remaining remux byte budget ($remainingBudgetBytes)"
+                message = "Sample size ($sampleSizeHint) exceeds remaining remux byte budget ($remainingBudgetBytes)",
             )
         }
-        val maxReadBytes = minOf(
-            MAX_SAMPLE_BUFFER_BYTES.toLong(),
-            remainingBudgetBytes
-        ).toInt()
-        val baseBuffer = if (sampleSizeHint > currentBuffer.capacity()) {
-            allocateGrownDirectBuffer(
-                previousCapacity = currentBuffer.capacity(),
-                minCapacity = sampleSizeHint.toInt(),
-                maxCapacity = maxReadBytes
-            )
-        } else {
-            currentBuffer
-        }
+        val maxReadBytes =
+            minOf(
+                MAX_SAMPLE_BUFFER_BYTES.toLong(),
+                remainingBudgetBytes,
+            ).toInt()
+        val baseBuffer =
+            if (sampleSizeHint > currentBuffer.capacity()) {
+                allocateGrownDirectBuffer(
+                    previousCapacity = currentBuffer.capacity(),
+                    minCapacity = sampleSizeHint.toInt(),
+                    maxCapacity = maxReadBytes,
+                )
+            } else {
+                currentBuffer
+            }
         baseBuffer.clear()
         return if (maxReadBytes < baseBuffer.capacity()) {
             baseBuffer.limit(maxReadBytes)
@@ -817,7 +857,7 @@ class FrameExporter internal constructor(
     private fun seekAndValidateAudioTrack(
         extractor: MediaExtractor,
         clipStartUs: Long,
-        endUs: Long
+        endUs: Long,
     ): Boolean {
         extractor.seekTo(clipStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
         var trackIndex = extractor.sampleTrackIndex
@@ -842,7 +882,7 @@ class FrameExporter internal constructor(
                 LogUtils.w(
                     context,
                     "FrameExporter",
-                    "Audio seek landed out of clip bounds (seeked=$seekedTimeUs, clipStart=$clipStartUs, end=$endUs), skipping audio"
+                    "Audio seek landed out of clip bounds (seeked=$seekedTimeUs, clipStart=$clipStartUs, end=$endUs), skipping audio",
                 )
                 return false
             }
@@ -850,18 +890,17 @@ class FrameExporter internal constructor(
         return true
     }
 
-    private fun openSharedAssetFileDescriptor(videoUri: Uri): AssetFileDescriptor? {
-        return try {
+    private fun openSharedAssetFileDescriptor(videoUri: Uri): AssetFileDescriptor? =
+        try {
             context.contentResolver.openAssetFileDescriptor(videoUri, "r")
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
             null
         }
-    }
 
     private fun configureExtractorDataSource(
         extractor: MediaExtractor,
         videoUri: Uri,
-        sharedAfd: AssetFileDescriptor?
+        sharedAfd: AssetFileDescriptor?,
     ) {
         if (sharedAfd != null) {
             try {
@@ -872,7 +911,7 @@ class FrameExporter internal constructor(
                     extractor.setDataSource(
                         sharedAfd.fileDescriptor,
                         sharedAfd.startOffset,
-                        declaredLength
+                        declaredLength,
                     )
                 }
                 return
@@ -881,7 +920,7 @@ class FrameExporter internal constructor(
                     context,
                     "FrameExporter",
                     "Failed to set extractor data source from shared descriptor, falling back to URI",
-                    e
+                    e,
                 )
             }
         }
@@ -894,19 +933,21 @@ class FrameExporter internal constructor(
         endUs: Long,
         muteAudio: Boolean,
         seekMode: Int,
-        rotation: Int = 0
-    ): VideoClipResult = extractVideoClipOnceInternal(
-        videoUri = videoUri,
-        startUs = startUs,
-        endUs = endUs,
-        muteAudio = muteAudio,
-        seekMode = seekMode,
-        rotation = rotation,
-        seekTargetUs = startUs,
-        maxStartUsInclusive = endUs,
-        minStartUsExclusive = null
-    )
+        rotation: Int = 0,
+    ): VideoClipResult =
+        extractVideoClipOnceInternal(
+            videoUri = videoUri,
+            startUs = startUs,
+            endUs = endUs,
+            muteAudio = muteAudio,
+            seekMode = seekMode,
+            rotation = rotation,
+            seekTargetUs = startUs,
+            maxStartUsInclusive = endUs,
+            minStartUsExclusive = null,
+        )
 
+    @Suppress("NestedBlockDepth", "LoopWithTooManyJumpStatements")
     private suspend fun extractVideoClipOnceInternal(
         videoUri: Uri,
         startUs: Long,
@@ -916,7 +957,7 @@ class FrameExporter internal constructor(
         rotation: Int = 0,
         seekTargetUs: Long = startUs,
         maxStartUsInclusive: Long = endUs,
-        minStartUsExclusive: Long? = null
+        minStartUsExclusive: Long? = null,
     ): VideoClipResult {
         var tempFile: java.io.File? = null
         var success = false
@@ -947,30 +988,33 @@ class FrameExporter internal constructor(
                         videoFormat = format
                         val trackMaxInputSize = format.getIntegerOrNullSafe(MediaFormat.KEY_MAX_INPUT_SIZE)
                         if (trackMaxInputSize != null && trackMaxInputSize > 0) {
-                            videoHintMaxInputSize = trackMaxInputSize.coerceIn(
-                                DEFAULT_SAMPLE_BUFFER_BYTES,
-                                MAX_SAMPLE_BUFFER_BYTES
-                            )
+                            videoHintMaxInputSize =
+                                trackMaxInputSize.coerceIn(
+                                    DEFAULT_SAMPLE_BUFFER_BYTES,
+                                    MAX_SAMPLE_BUFFER_BYTES,
+                                )
                         }
                     } else if (mime.startsWith("audio/") && !muteAudio && audioTrackIndex == -1) {
                         audioTrackIndex = i
                         audioFormat = format
                         val trackMaxInputSize = format.getIntegerOrNullSafe(MediaFormat.KEY_MAX_INPUT_SIZE)
                         if (trackMaxInputSize != null && trackMaxInputSize > 0) {
-                            audioHintMaxInputSize = trackMaxInputSize.coerceIn(
-                                DEFAULT_SAMPLE_BUFFER_BYTES,
-                                MAX_SAMPLE_BUFFER_BYTES
-                            )
+                            audioHintMaxInputSize =
+                                trackMaxInputSize.coerceIn(
+                                    DEFAULT_SAMPLE_BUFFER_BYTES,
+                                    MAX_SAMPLE_BUFFER_BYTES,
+                                )
                         }
                     }
                 }
 
-                val selectedVideoFormat = videoFormat ?: throw java.io.IOException(
-                    "No video track found (total tracks: ${extractor.trackCount})"
-                )
+                val selectedVideoFormat =
+                    videoFormat ?: throw java.io.IOException(
+                        "No video track found (total tracks: ${extractor.trackCount})",
+                    )
                 if (videoTrackIndex == -1) {
                     throw java.io.IOException(
-                        "No video track found (total tracks: ${extractor.trackCount})"
+                        "No video track found (total tracks: ${extractor.trackCount})",
                     )
                 }
 
@@ -981,13 +1025,14 @@ class FrameExporter internal constructor(
                 // video extractor and keep its selection & cursor intact for Phase 1 copying.
                 extractor.selectTrack(videoTrackIndex)
                 extractor.seekTo(seekTargetUs, seekMode)
-                actualStartUs = resolveAndValidateClipStartUs(
-                    seekedPosition = extractor.sampleTime,
-                    startUs = startUs,
-                    endUs = endUs,
-                    maxStartUsInclusive = maxStartUsInclusive,
-                    minStartUsExclusive = minStartUsExclusive
-                )
+                actualStartUs =
+                    resolveAndValidateClipStartUs(
+                        seekedPosition = extractor.sampleTime,
+                        startUs = startUs,
+                        endUs = endUs,
+                        maxStartUsInclusive = maxStartUsInclusive,
+                        minStartUsExclusive = minStartUsExclusive,
+                    )
                 var videoCursorPositioned = true
 
                 // --- Audio preparation ---
@@ -998,54 +1043,59 @@ class FrameExporter internal constructor(
                 // primary video cursor stays untouched.
                 val audioMime = audioFormat?.getStringOrNullSafe(MediaFormat.KEY_MIME)
                 var encodedAudio: EncodedAudio? = null
-                var canMuxCompatibleAudio = audioFormat != null &&
-                    audioTrackIndex >= 0 &&
-                    isMuxerCompatibleAudioMime(audioMime)
+                var canMuxCompatibleAudio =
+                    audioFormat != null &&
+                        audioTrackIndex >= 0 &&
+                        isMuxerCompatibleAudioMime(audioMime)
 
                 if (audioFormat != null && audioTrackIndex >= 0 && !canMuxCompatibleAudio) {
                     val audioExtractor = extractorFactory()
-                    encodedAudio = try {
-                        configureExtractorDataSource(audioExtractor, videoUri, sharedAfd)
-                        if (audioTrackIndex >= audioExtractor.trackCount) {
-                            throw java.io.IOException(
-                                "Audio track index $audioTrackIndex out of bounds (${audioExtractor.trackCount})"
-                            )
-                        }
-                        audioExtractor.selectTrack(audioTrackIndex)
-                        transcodeAudioToAac(audioExtractor, audioFormat, actualStartUs, endUs)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: RemuxBudgetExceededException) {
-                        throw e
-                    } catch (e: Exception) {
-                        LogUtils.w(
-                            context,
-                            "FrameExporter",
-                            "Audio transcode failed ($audioMime), exporting without audio",
-                            e
-                        )
-                        null
-                    } finally {
+                    encodedAudio =
                         try {
-                            audioExtractor.release()
+                            configureExtractorDataSource(audioExtractor, videoUri, sharedAfd)
+                            if (audioTrackIndex >= audioExtractor.trackCount) {
+                                throw java.io.IOException(
+                                    "Audio track index $audioTrackIndex out of bounds (${audioExtractor.trackCount})",
+                                )
+                            }
+                            audioExtractor.selectTrack(audioTrackIndex)
+                            transcodeAudioToAac(audioExtractor, audioFormat, actualStartUs, endUs)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: RemuxBudgetExceededException) {
+                            throw e
                         } catch (e: Exception) {
-                            LogUtils.w(context, "FrameExporter", "Failed to release audio extractor", e)
+                            LogUtils.w(
+                                context,
+                                "FrameExporter",
+                                "Audio transcode failed ($audioMime), exporting without audio",
+                                e,
+                            )
+                            null
+                        } finally {
+                            try {
+                                audioExtractor.release()
+                            } catch (e: Exception) {
+                                LogUtils.w(context, "FrameExporter", "Failed to release audio extractor", e)
+                            }
                         }
-                    }
                     encodedAudio?.let { sanitizeTrackMaxInputSize(it.format) }
                 }
 
-                val initialBufferCapacity = minOf(
-                    (if (canMuxCompatibleAudio) {
-                        maxOf(videoHintMaxInputSize, audioHintMaxInputSize)
-                    } else {
-                        videoHintMaxInputSize
-                    }).coerceIn(
-                        DEFAULT_SAMPLE_BUFFER_BYTES,
-                        MAX_SAMPLE_BUFFER_BYTES
-                    ).toLong(),
-                    MAX_MUXED_CLIP_BYTES
-                ).toInt()
+                val initialBufferCapacity =
+                    minOf(
+                        (
+                            if (canMuxCompatibleAudio) {
+                                maxOf(videoHintMaxInputSize, audioHintMaxInputSize)
+                            } else {
+                                videoHintMaxInputSize
+                            }
+                        ).coerceIn(
+                            DEFAULT_SAMPLE_BUFFER_BYTES,
+                            MAX_SAMPLE_BUFFER_BYTES,
+                        ).toLong(),
+                        MAX_MUXED_CLIP_BYTES,
+                    ).toInt()
                 var buffer: ByteBuffer? = ByteBuffer.allocateDirect(initialBufferCapacity)
                 val bufferInfo = bufferInfoFactory()
                 var muxableVideoFormat: MediaFormat = selectedVideoFormat
@@ -1064,41 +1114,42 @@ class FrameExporter internal constructor(
                             if (totalMuxedBytes > MAX_MUXED_CLIP_BYTES || totalMuxedSamples > MAX_MUXED_SAMPLES) {
                                 throw RemuxBudgetExceededException(
                                     clipStartUs = actualStartUs,
-                                    message = "Motion clip exceeded remux budget " +
-                                        "(bytes=$totalMuxedBytes/$MAX_MUXED_CLIP_BYTES, samples=$totalMuxedSamples/$MAX_MUXED_SAMPLES)"
+                                    message =
+                                        "Motion clip exceeded remux budget " +
+                                            "(bytes=$totalMuxedBytes/$MAX_MUXED_CLIP_BYTES, samples=$totalMuxedSamples/$MAX_MUXED_SAMPLES)",
                                 )
                             }
                         }
 
                         fun buildSampleBufferExceededException(
                             remainingBudgetBytes: Long,
-                            cause: Throwable? = null
-                        ): RemuxBudgetExceededException {
-                            return if (remainingBudgetBytes < MAX_SAMPLE_BUFFER_BYTES) {
+                            cause: Throwable? = null,
+                        ): RemuxBudgetExceededException =
+                            if (remainingBudgetBytes < MAX_SAMPLE_BUFFER_BYTES) {
                                 RemuxBudgetExceededException(
                                     clipStartUs = actualStartUs,
                                     message = "Sample exceeds remaining remux byte budget ($remainingBudgetBytes)",
-                                    cause = cause
+                                    cause = cause,
                                 )
                             } else {
                                 RemuxBudgetExceededException(
                                     clipStartUs = actualStartUs,
                                     message = "Sample exceeds maximum sample buffer ($MAX_SAMPLE_BUFFER_BYTES bytes)",
-                                    cause = cause
+                                    cause = cause,
                                 )
                             }
-                        }
 
                         fun readSampleIntoBoundedBuffer(
                             sourceExtractor: MediaExtractor,
-                            skipTrackOnOversizeSample: Boolean
+                            skipTrackOnOversizeSample: Boolean,
                         ): Pair<Int, ByteBuffer?> {
                             val remainingBudgetBytes = MAX_MUXED_CLIP_BYTES - totalMuxedBytes
                             if (totalMuxedSamples >= MAX_MUXED_SAMPLES || remainingBudgetBytes <= 0L) {
                                 throw RemuxBudgetExceededException(
                                     clipStartUs = actualStartUs,
-                                    message = "Motion clip exceeded remux budget before sample read " +
-                                        "(remainingBytes=$remainingBudgetBytes, samples=$totalMuxedSamples/$MAX_MUXED_SAMPLES)"
+                                    message =
+                                        "Motion clip exceeded remux budget before sample read " +
+                                            "(remainingBytes=$remainingBudgetBytes, samples=$totalMuxedSamples/$MAX_MUXED_SAMPLES)",
                                 )
                             }
                             val sampleSizeHint = getExtractorSampleSizeHint(sourceExtractor)
@@ -1107,41 +1158,44 @@ class FrameExporter internal constructor(
                                     LogUtils.w(
                                         context,
                                         "FrameExporter",
-                                        "Audio sample size ($sampleSizeHint bytes) exceeds limit ($MAX_SAMPLE_BUFFER_BYTES bytes), skipping audio track"
+                                        "Audio sample size ($sampleSizeHint bytes) exceeds limit ($MAX_SAMPLE_BUFFER_BYTES bytes), skipping audio track",
                                     )
                                     return -2 to null
                                 }
                                 throw RemuxBudgetExceededException(
                                     clipStartUs = actualStartUs,
-                                    message = "Sample size ($sampleSizeHint) exceeds maximum sample buffer ($MAX_SAMPLE_BUFFER_BYTES bytes)"
+                                    message = "Sample size ($sampleSizeHint) exceeds maximum sample buffer ($MAX_SAMPLE_BUFFER_BYTES bytes)",
                                 )
                             }
                             if (sampleSizeHint > remainingBudgetBytes) {
                                 throw RemuxBudgetExceededException(
                                     clipStartUs = actualStartUs,
-                                    message = "Sample size ($sampleSizeHint) exceeds remaining remux byte budget ($remainingBudgetBytes)"
+                                    message = "Sample size ($sampleSizeHint) exceeds remaining remux byte budget ($remainingBudgetBytes)",
                                 )
                             }
-                            val maxAllowedBytes = minOf(
-                                MAX_SAMPLE_BUFFER_BYTES.toLong(),
-                                remainingBudgetBytes
-                            ).toInt()
+                            val maxAllowedBytes =
+                                minOf(
+                                    MAX_SAMPLE_BUFFER_BYTES.toLong(),
+                                    remainingBudgetBytes,
+                                ).toInt()
                             val existingCapacity = requireNotNull(buffer).capacity()
                             if (sampleSizeHint > 0L && sampleSizeHint > existingCapacity) {
                                 buffer = null
-                                buffer = allocateGrownDirectBuffer(
-                                    previousCapacity = existingCapacity,
-                                    minCapacity = sampleSizeHint.toInt(),
-                                    maxCapacity = maxAllowedBytes
-                                )
+                                buffer =
+                                    allocateGrownDirectBuffer(
+                                        previousCapacity = existingCapacity,
+                                        minCapacity = sampleSizeHint.toInt(),
+                                        maxCapacity = maxAllowedBytes,
+                                    )
                             }
-                            var readBuffer = ensureBoundedSampleBuffer(
-                                currentBuffer = requireNotNull(buffer),
-                                sampleSizeHint = sampleSizeHint,
-                                remainingBudgetBytes = remainingBudgetBytes,
-                                totalSamplesSoFar = totalMuxedSamples,
-                                clipStartUs = actualStartUs
-                            )
+                            var readBuffer =
+                                ensureBoundedSampleBuffer(
+                                    currentBuffer = requireNotNull(buffer),
+                                    sampleSizeHint = sampleSizeHint,
+                                    remainingBudgetBytes = remainingBudgetBytes,
+                                    totalSamplesSoFar = totalMuxedSamples,
+                                    clipStartUs = actualStartUs,
+                                )
                             var readBytes: Int
                             while (true) {
                                 try {
@@ -1151,30 +1205,32 @@ class FrameExporter internal constructor(
                                     val cap = readBuffer.capacity()
                                     if (sampleSizeHint < 0L && cap < maxAllowedBytes) {
                                         buffer = null
-                                        val grown = allocateGrownDirectBuffer(
-                                            previousCapacity = cap,
-                                            minCapacity = cap + 1,
-                                            maxCapacity = maxAllowedBytes
-                                        )
+                                        val grown =
+                                            allocateGrownDirectBuffer(
+                                                previousCapacity = cap,
+                                                minCapacity = cap + 1,
+                                                maxCapacity = maxAllowedBytes,
+                                            )
                                         buffer = grown
-                                        readBuffer = if (maxAllowedBytes < grown.capacity()) {
-                                            grown.limit(maxAllowedBytes)
-                                            grown.slice()
-                                        } else {
-                                            grown
-                                        }
+                                        readBuffer =
+                                            if (maxAllowedBytes < grown.capacity()) {
+                                                grown.limit(maxAllowedBytes)
+                                                grown.slice()
+                                            } else {
+                                                grown
+                                            }
                                     } else if (skipTrackOnOversizeSample && remainingBudgetBytes >= MAX_SAMPLE_BUFFER_BYTES) {
                                         LogUtils.w(
                                             context,
                                             "FrameExporter",
                                             "Audio sample exceeds maximum sample buffer ($MAX_SAMPLE_BUFFER_BYTES bytes), skipping audio track",
-                                            e
+                                            e,
                                         )
                                         return -2 to null
                                     } else {
                                         throw buildSampleBufferExceededException(
                                             remainingBudgetBytes = remainingBudgetBytes,
-                                            cause = e
+                                            cause = e,
                                         )
                                     }
                                 }
@@ -1185,7 +1241,7 @@ class FrameExporter internal constructor(
                             ) {
                                 throw RemuxBudgetExceededException(
                                     clipStartUs = actualStartUs,
-                                    message = "Sample read exceeded remaining remux byte budget ($remainingBudgetBytes)"
+                                    message = "Sample read exceeded remaining remux byte budget ($remainingBudgetBytes)",
                                 )
                             }
                             if (readBytes > readBuffer.capacity()) {
@@ -1193,12 +1249,12 @@ class FrameExporter internal constructor(
                                     LogUtils.w(
                                         context,
                                         "FrameExporter",
-                                        "Audio sample size ($readBytes bytes) exceeds buffer capacity (${readBuffer.capacity()} bytes), skipping audio track"
+                                        "Audio sample size ($readBytes bytes) exceeds buffer capacity (${readBuffer.capacity()} bytes), skipping audio track",
                                     )
                                     return -2 to null
                                 }
                                 throw buildSampleBufferExceededException(
-                                    remainingBudgetBytes = remainingBudgetBytes
+                                    remainingBudgetBytes = remainingBudgetBytes,
                                 )
                             }
                             return readBytes to readBuffer
@@ -1215,50 +1271,54 @@ class FrameExporter internal constructor(
                         var muxerStarted = false
                         try {
                             muxer = muxerFactory(currentTempFile.absolutePath)
-                            val muxerVideoTrack: Int = try {
-                                muxer.addTrack(muxableVideoFormat)
-                            } catch (e: Exception) {
-                                LogUtils.w(
-                                    context,
-                                    "FrameExporter",
-                                    "addTrack failed with original format (${selectedVideoFormat.getStringOrNullSafe(MediaFormat.KEY_MIME)}), using clean format",
-                                    e
-                                )
+                            val muxerVideoTrack: Int =
                                 try {
-                                    muxer.release()
-                                } catch (releaseException: Exception) {
-                                    LogUtils.w(context, "FrameExporter", "Failed to release failed muxer", releaseException)
+                                    muxer.addTrack(muxableVideoFormat)
+                                } catch (e: Exception) {
+                                    LogUtils.w(
+                                        context,
+                                        "FrameExporter",
+                                        "addTrack failed with original format (${selectedVideoFormat.getStringOrNullSafe(MediaFormat.KEY_MIME)}), using clean format",
+                                        e,
+                                    )
+                                    try {
+                                        muxer.release()
+                                    } catch (releaseException: Exception) {
+                                        LogUtils.w(context, "FrameExporter", "Failed to release failed muxer", releaseException)
+                                    }
+                                    muxer = null
+                                    currentTempFile.delete()
+                                    currentTempFile = java.io.File.createTempFile("motion_clip_", ".mp4", context.cacheDir)
+                                    tempFile = currentTempFile
+                                    val cleanMuxer = muxerFactory(currentTempFile.absolutePath)
+                                    muxer = cleanMuxer
+                                    muxableVideoFormat = createCleanVideoFormat(selectedVideoFormat)
+                                    cleanMuxer.addTrack(muxableVideoFormat)
                                 }
-                                muxer = null
-                                currentTempFile.delete()
-                                currentTempFile = java.io.File.createTempFile("motion_clip_", ".mp4", context.cacheDir)
-                                tempFile = currentTempFile
-                                val cleanMuxer = muxerFactory(currentTempFile.absolutePath)
-                                muxer = cleanMuxer
-                                muxableVideoFormat = createCleanVideoFormat(selectedVideoFormat)
-                                cleanMuxer.addTrack(muxableVideoFormat)
-                            }
 
                             val activeMuxer = muxer
                             if (rotation in VALID_ROTATIONS) {
                                 activeMuxer.setOrientationHint(rotation)
                             }
 
-                            val muxerAudioTrack = when {
-                                encodedAudio != null -> try {
-                                    activeMuxer.addTrack(encodedAudio.format)
-                                } catch (e: Exception) {
-                                    LogUtils.w(context, "FrameExporter", "addTrack failed for transcoded AAC, skipping audio", e)
-                                    -1
+                            val muxerAudioTrack =
+                                when {
+                                    encodedAudio != null ->
+                                        try {
+                                            activeMuxer.addTrack(encodedAudio.format)
+                                        } catch (e: Exception) {
+                                            LogUtils.w(context, "FrameExporter", "addTrack failed for transcoded AAC, skipping audio", e)
+                                            -1
+                                        }
+                                    audioFormat != null && canMuxCompatibleAudio ->
+                                        try {
+                                            activeMuxer.addTrack(audioFormat)
+                                        } catch (e: Exception) {
+                                            LogUtils.w(context, "FrameExporter", "addTrack failed for audio, skipping audio", e)
+                                            -1
+                                        }
+                                    else -> -1
                                 }
-                                audioFormat != null && canMuxCompatibleAudio -> try {
-                                    activeMuxer.addTrack(audioFormat)
-                                } catch (e: Exception) {
-                                    LogUtils.w(context, "FrameExporter", "addTrack failed for audio, skipping audio", e)
-                                    -1
-                                }
-                                else -> -1
-                            }
 
                             activeMuxer.start()
                             muxerStarted = true
@@ -1267,13 +1327,14 @@ class FrameExporter internal constructor(
                             if (!videoCursorPositioned) {
                                 extractor.selectTrack(videoTrackIndex)
                                 extractor.seekTo(seekTargetUs, seekMode)
-                                actualStartUs = resolveAndValidateClipStartUs(
-                                    seekedPosition = extractor.sampleTime,
-                                    startUs = startUs,
-                                    endUs = endUs,
-                                    maxStartUsInclusive = maxStartUsInclusive,
-                                    minStartUsExclusive = minStartUsExclusive
-                                )
+                                actualStartUs =
+                                    resolveAndValidateClipStartUs(
+                                        seekedPosition = extractor.sampleTime,
+                                        startUs = startUs,
+                                        endUs = endUs,
+                                        maxStartUsInclusive = maxStartUsInclusive,
+                                        minStartUsExclusive = minStartUsExclusive,
+                                    )
                                 videoCursorPositioned = true
                             }
 
@@ -1288,10 +1349,11 @@ class FrameExporter internal constructor(
                                 val sampleTime = extractor.sampleTime
                                 if (sampleTime < 0 || sampleTime > endUs) break
 
-                                val (sampleSize, readBuffer) = readSampleIntoBoundedBuffer(
-                                    sourceExtractor = extractor,
-                                    skipTrackOnOversizeSample = false
-                                )
+                                val (sampleSize, readBuffer) =
+                                    readSampleIntoBoundedBuffer(
+                                        sourceExtractor = extractor,
+                                        skipTrackOnOversizeSample = false,
+                                    )
                                 if (sampleSize < 0) break
 
                                 recordMuxedSampleOrThrow(sampleSize)
@@ -1324,7 +1386,7 @@ class FrameExporter internal constructor(
                                         activeMuxer.writeSampleData(
                                             muxerAudioTrack,
                                             ByteBuffer.wrap(packet.data),
-                                            bufferInfo
+                                            bufferInfo,
                                         )
                                         audioSamplesWritten++
                                     }
@@ -1346,15 +1408,17 @@ class FrameExporter internal constructor(
                                             if (actualStartUs - sampleTime > MAX_AUDIO_SEEK_LOOKBACK_US) {
                                                 throw RemuxBudgetExceededException(
                                                     clipStartUs = actualStartUs,
-                                                    message = "Audio sample timestamp moved before bounded lookback " +
-                                                        "(sampleTime=$sampleTime, clipStart=$actualStartUs)"
+                                                    message =
+                                                        "Audio sample timestamp moved before bounded lookback " +
+                                                            "(sampleTime=$sampleTime, clipStart=$actualStartUs)",
                                                 )
                                             }
                                             if (++audioSourceSamples > MAX_AUDIO_SOURCE_SAMPLES) {
                                                 throw RemuxBudgetExceededException(
                                                     clipStartUs = actualStartUs,
-                                                    message = "Audio remux exceeded source sample budget " +
-                                                        "($audioSourceSamples/$MAX_AUDIO_SOURCE_SAMPLES)"
+                                                    message =
+                                                        "Audio remux exceeded source sample budget " +
+                                                            "($audioSourceSamples/$MAX_AUDIO_SOURCE_SAMPLES)",
                                                 )
                                             }
                                             if (sampleTime < actualStartUs) {
@@ -1362,10 +1426,11 @@ class FrameExporter internal constructor(
                                                 continue
                                             }
 
-                                            val (sampleSize, readBuffer) = readSampleIntoBoundedBuffer(
-                                                sourceExtractor = extractor,
-                                                skipTrackOnOversizeSample = true
-                                            )
+                                            val (sampleSize, readBuffer) =
+                                                readSampleIntoBoundedBuffer(
+                                                    sourceExtractor = extractor,
+                                                    skipTrackOnOversizeSample = true,
+                                                )
                                             if (sampleSize == -2) {
                                                 retryWithoutAudio = true
                                                 break
@@ -1395,20 +1460,29 @@ class FrameExporter internal constructor(
                             if (retryWithoutAudio) {
                                 if (muxerStarted) {
                                     muxerStarted = false
-                                    try { activeMuxer.stop() } catch (_: Exception) { }
+                                    try {
+                                        activeMuxer.stop()
+                                    } catch (e: Exception) {
+                                        LogUtils.w(context, "FrameExporter", "Failed to stop muxer before retrying without audio", e)
+                                    }
                                 }
                             } else if (muxerStarted && videoSamplesWritten > 0) {
                                 muxerStarted = false
                                 activeMuxer.stop()
                             } else if (muxerStarted) {
                                 muxerStarted = false
-                                try { activeMuxer.stop() } catch (_: Exception) { }
+                                try {
+                                    activeMuxer.stop()
+                                } catch (e: Exception) {
+                                    LogUtils.w(context, "FrameExporter", "Failed to stop muxer with no video samples", e)
+                                }
                             }
                         } finally {
                             if (muxerStarted) {
                                 try {
                                     muxer?.stop()
-                                } catch (_: Exception) {
+                                } catch (e: Exception) {
+                                    LogUtils.w(context, "FrameExporter", "Failed to stop muxer during cleanup", e)
                                 }
                             }
                             try {
@@ -1452,7 +1526,7 @@ class FrameExporter internal constructor(
                 actualStartUs = actualStartUs,
                 videoSamplesWritten = videoSamplesWritten,
                 audioIncluded = audioSamplesWritten > 0,
-                hasAudioTrack = audioTrackIndex >= 0
+                hasAudioTrack = audioTrackIndex >= 0,
             )
         } finally {
             if (!success) {
@@ -1461,14 +1535,18 @@ class FrameExporter internal constructor(
         }
     }
 
-    private fun createAudioDecoderAdapter(mime: String, audioFormat: MediaFormat): AudioCodecAdapter? {
+    private fun createAudioDecoderAdapter(
+        mime: String,
+        audioFormat: MediaFormat,
+    ): AudioCodecAdapter? {
         sanitizeTrackMaxInputSize(audioFormat)
-        val decoder = try {
-            MediaCodec.createDecoderByType(mime)
-        } catch (e: Exception) {
-            LogUtils.w(context, "FrameExporter", "No decoder for $mime, skipping audio", e)
-            return null
-        }
+        val decoder =
+            try {
+                MediaCodec.createDecoderByType(mime)
+            } catch (e: Exception) {
+                LogUtils.w(context, "FrameExporter", "No decoder for $mime, skipping audio", e)
+                return null
+            }
         try {
             decoder.configure(audioFormat, null, null, 0)
             decoder.start()
@@ -1484,25 +1562,31 @@ class FrameExporter internal constructor(
         return MediaCodecAdapter(decoder, context, "audio decoder")
     }
 
-    private fun createAacEncoderAdapter(sampleRate: Int, channelCount: Int): AudioCodecAdapter? {
-        val aacFormat = MediaFormat.createAudioFormat(
-            MediaFormat.MIMETYPE_AUDIO_AAC,
-            sampleRate,
-            channelCount
-        ).apply {
-            setInteger(
-                MediaFormat.KEY_AAC_PROFILE,
-                MediaCodecInfo.CodecProfileLevel.AACObjectLC
-            )
-            setInteger(MediaFormat.KEY_BIT_RATE, AAC_BIT_RATE_PER_CHANNEL * channelCount)
-        }
+    private fun createAacEncoderAdapter(
+        sampleRate: Int,
+        channelCount: Int,
+    ): AudioCodecAdapter? {
+        val aacFormat =
+            MediaFormat
+                .createAudioFormat(
+                    MediaFormat.MIMETYPE_AUDIO_AAC,
+                    sampleRate,
+                    channelCount,
+                ).apply {
+                    setInteger(
+                        MediaFormat.KEY_AAC_PROFILE,
+                        MediaCodecInfo.CodecProfileLevel.AACObjectLC,
+                    )
+                    setInteger(MediaFormat.KEY_BIT_RATE, AAC_BIT_RATE_PER_CHANNEL * channelCount)
+                }
 
-        val encoder = try {
-            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-        } catch (e: Exception) {
-            LogUtils.w(context, "FrameExporter", "No AAC encoder available, skipping audio", e)
-            return null
-        }
+        val encoder =
+            try {
+                MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            } catch (e: Exception) {
+                LogUtils.w(context, "FrameExporter", "No AAC encoder available, skipping audio", e)
+                return null
+            }
         try {
             encoder.configure(aacFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             encoder.start()
@@ -1534,7 +1618,7 @@ class FrameExporter internal constructor(
         extractor: MediaExtractor,
         audioFormat: MediaFormat,
         clipStartUs: Long,
-        endUs: Long
+        endUs: Long,
     ): EncodedAudio? {
         val mime = audioFormat.getStringOrNullSafe(MediaFormat.KEY_MIME) ?: return null
         if (mime == MediaFormat.MIMETYPE_AUDIO_RAW) {
@@ -1544,7 +1628,7 @@ class FrameExporter internal constructor(
                 LogUtils.w(
                     context,
                     "FrameExporter",
-                    "Unsupported PCM layout (rate=$sampleRate, ch=$channelCount), skipping audio"
+                    "Unsupported PCM layout (rate=$sampleRate, ch=$channelCount), skipping audio",
                 )
                 return null
             }
@@ -1562,7 +1646,7 @@ class FrameExporter internal constructor(
                     endUs = endUs,
                     sampleRate = sampleRate,
                     channelCount = channelCount,
-                    maxInputSizeHint = maxInputSizeHint
+                    maxInputSizeHint = maxInputSizeHint,
                 )
             }
         }
@@ -1579,7 +1663,7 @@ class FrameExporter internal constructor(
             clipStartUs = clipStartUs,
             endUs = endUs,
             initialSampleRate = initialSampleRate,
-            initialChannelCount = initialChannelCount
+            initialChannelCount = initialChannelCount,
         )
     }
 
@@ -1593,13 +1677,13 @@ class FrameExporter internal constructor(
         endUs: Long,
         sampleRate: Int,
         channelCount: Int,
-        maxInputSizeHint: Int? = null
+        maxInputSizeHint: Int? = null,
     ): EncodedAudio? {
         if (sampleRate <= 0 || channelCount !in 1..2) {
             LogUtils.w(
                 context,
                 "FrameExporter",
-                "Unsupported PCM layout (rate=$sampleRate, ch=$channelCount), skipping audio"
+                "Unsupported PCM layout (rate=$sampleRate, ch=$channelCount), skipping audio",
             )
             return null
         }
@@ -1613,21 +1697,24 @@ class FrameExporter internal constructor(
             LogUtils.w(
                 context,
                 "FrameExporter",
-                "PCM stream size exceeded limit ($firstHint > $MAX_PCM_BUFFER_BYTES), skipping audio"
+                "PCM stream size exceeded limit ($firstHint > $MAX_PCM_BUFFER_BYTES), skipping audio",
             )
             return null
         }
 
         val bytesPerFrame = 2 * channelCount
         val carry = PcmCarryBuffer(bytesPerFrame, PCM_CARRY_BUFFER_BYTES)
-        val initialReadCapacity = when {
-            firstHint > 0L -> firstHint
-                .coerceIn(PCM_CARRY_BUFFER_BYTES.toLong(), MAX_PCM_BUFFER_BYTES.toLong())
-                .toInt()
-            maxInputSizeHint != null && maxInputSizeHint > 0 -> maxInputSizeHint
-                .coerceIn(PCM_CARRY_BUFFER_BYTES, DEFAULT_SAMPLE_BUFFER_BYTES)
-            else -> FALLBACK_LPCM_READ_BUFFER_BYTES
-        }
+        val initialReadCapacity =
+            when {
+                firstHint > 0L ->
+                    firstHint
+                        .coerceIn(PCM_CARRY_BUFFER_BYTES.toLong(), MAX_PCM_BUFFER_BYTES.toLong())
+                        .toInt()
+                maxInputSizeHint != null && maxInputSizeHint > 0 ->
+                    maxInputSizeHint
+                        .coerceIn(PCM_CARRY_BUFFER_BYTES, DEFAULT_SAMPLE_BUFFER_BYTES)
+                else -> FALLBACK_LPCM_READ_BUFFER_BYTES
+            }
         var pcmReadBuffer: ByteBuffer? = ByteBuffer.allocateDirect(initialReadCapacity)
         var pendingPcmBuffer: ByteBuffer? = null
 
@@ -1664,15 +1751,17 @@ class FrameExporter internal constructor(
                         if (clipStartUs - sampleTime > MAX_AUDIO_SEEK_LOOKBACK_US) {
                             throw RemuxBudgetExceededException(
                                 clipStartUs = clipStartUs,
-                                message = "PCM sample timestamp moved before bounded lookback " +
-                                    "(sampleTime=$sampleTime, clipStart=$clipStartUs)"
+                                message =
+                                    "PCM sample timestamp moved before bounded lookback " +
+                                        "(sampleTime=$sampleTime, clipStart=$clipStartUs)",
                             )
                         }
                         if (++audioSourceSamples > MAX_AUDIO_SOURCE_SAMPLES) {
                             throw RemuxBudgetExceededException(
                                 clipStartUs = clipStartUs,
-                                message = "Audio pre-transcode exceeded source sample budget " +
-                                    "($audioSourceSamples/$MAX_AUDIO_SOURCE_SAMPLES)"
+                                message =
+                                    "Audio pre-transcode exceeded source sample budget " +
+                                        "($audioSourceSamples/$MAX_AUDIO_SOURCE_SAMPLES)",
                             )
                         }
                         val hint = source.sampleSizeHint
@@ -1682,7 +1771,7 @@ class FrameExporter internal constructor(
                             LogUtils.w(
                                 context,
                                 "FrameExporter",
-                                "PCM stream size exceeded limit (${totalPcmBytes + hint} > $MAX_PCM_BUFFER_BYTES), skipping audio"
+                                "PCM stream size exceeded limit (${totalPcmBytes + hint} > $MAX_PCM_BUFFER_BYTES), skipping audio",
                             )
                             return null
                         }
@@ -1690,11 +1779,12 @@ class FrameExporter internal constructor(
                         if (hint > existingCapacity) {
                             pcmReadBuffer = null
                             pendingPcmBuffer = null
-                            pcmReadBuffer = allocateGrownDirectBuffer(
-                                previousCapacity = existingCapacity,
-                                minCapacity = hint.toInt(),
-                                maxCapacity = MAX_PCM_BUFFER_BYTES
-                            )
+                            pcmReadBuffer =
+                                allocateGrownDirectBuffer(
+                                    previousCapacity = existingCapacity,
+                                    minCapacity = hint.toInt(),
+                                    maxCapacity = MAX_PCM_BUFFER_BYTES,
+                                )
                         }
                         var sampleSize: Int
                         while (true) {
@@ -1702,18 +1792,31 @@ class FrameExporter internal constructor(
                             try {
                                 sampleSize = source.readSampleData(requireNotNull(pcmReadBuffer))
                                 break
-                            } catch (e: Exception) {
+                            } catch (e: IllegalArgumentException) {
                                 val cap = requireNotNull(pcmReadBuffer).capacity()
-                                if ((e is IllegalArgumentException || e is java.nio.BufferOverflowException) &&
-                                    cap < MAX_PCM_BUFFER_BYTES
-                                ) {
+                                if (cap < MAX_PCM_BUFFER_BYTES) {
                                     pcmReadBuffer = null
                                     pendingPcmBuffer = null
-                                    pcmReadBuffer = allocateGrownDirectBuffer(
-                                        previousCapacity = cap,
-                                        minCapacity = cap + 1,
-                                        maxCapacity = MAX_PCM_BUFFER_BYTES
-                                    )
+                                    pcmReadBuffer =
+                                        allocateGrownDirectBuffer(
+                                            previousCapacity = cap,
+                                            minCapacity = cap + 1,
+                                            maxCapacity = MAX_PCM_BUFFER_BYTES,
+                                        )
+                                } else {
+                                    throw e
+                                }
+                            } catch (e: java.nio.BufferOverflowException) {
+                                val cap = requireNotNull(pcmReadBuffer).capacity()
+                                if (cap < MAX_PCM_BUFFER_BYTES) {
+                                    pcmReadBuffer = null
+                                    pendingPcmBuffer = null
+                                    pcmReadBuffer =
+                                        allocateGrownDirectBuffer(
+                                            previousCapacity = cap,
+                                            minCapacity = cap + 1,
+                                            maxCapacity = MAX_PCM_BUFFER_BYTES,
+                                        )
                                 } else {
                                     throw e
                                 }
@@ -1733,7 +1836,7 @@ class FrameExporter internal constructor(
                                 LogUtils.w(
                                     context,
                                     "FrameExporter",
-                                    "PCM stream size exceeded limit (${totalPcmBytes + sampleSize} > $MAX_PCM_BUFFER_BYTES), skipping audio"
+                                    "PCM stream size exceeded limit (${totalPcmBytes + sampleSize} > $MAX_PCM_BUFFER_BYTES), skipping audio",
                                 )
                                 return null
                             }
@@ -1779,7 +1882,7 @@ class FrameExporter internal constructor(
                                 onEosQueued = {
                                     encoderInputDone = true
                                     encoderInputsQueued++
-                                }
+                                },
                             )
                         ) {
                             progressed = true
@@ -1801,14 +1904,14 @@ class FrameExporter internal constructor(
 
                 // 3. Drain encoded AAC packets non-blockingly
                 if (activeEncoder != null && !encoderOutputDone) {
-                        if (drainAacEncoderOutput(
+                    if (drainAacEncoderOutput(
                             encoder = activeEncoder,
                             info = encoderInfo,
                             timeoutUs = 0L,
                             packets = packets,
                             clipStartUs = clipStartUs,
                             onFormatChanged = { encoderOutputFormat = it },
-                            onOutputDone = { encoderOutputDone = true }
+                            onOutputDone = { encoderOutputDone = true },
                         )
                     ) {
                         progressed = true
@@ -1820,47 +1923,48 @@ class FrameExporter internal constructor(
                     val availableBytes = carry.size + (pendingPcmBuffer?.remaining() ?: 0)
                     val shouldQueueData = availableBytes >= bytesPerFrame
                     val shouldQueueEos = !shouldQueueData && sourceDone && pendingPcmBuffer == null
-                    progressed = if (!encoderInputDone && encoderInputsQueued == 0L && (shouldQueueData || shouldQueueEos)) {
-                        feedAacEncoderInput(
-                            encoder = activeEncoder,
-                            timeoutUs = CODEC_DEQUEUE_TIMEOUT_US,
-                            carry = carry,
-                            pendingSource = pendingPcmBuffer,
-                            shouldQueueData = shouldQueueData,
-                            basePtsUs = basePtsUs,
-                            sampleRate = sampleRate,
-                            framesFed = framesFed,
-                            onFramesQueued = { queuedFrames ->
-                                framesFed += queuedFrames
-                                encoderInputsQueued++
-                            },
-                            onEosQueued = {
-                                encoderInputDone = true
-                                encoderInputsQueued++
-                            }
-                        ).also {
-                            pendingPcmBuffer?.let { pending ->
-                                if (!pending.hasRemaining()) {
-                                    pendingPcmBuffer = null
-                                } else if (carry.freeCapacity > 0) {
-                                    carry.appendFrom(pending)
+                    progressed =
+                        if (!encoderInputDone && encoderInputsQueued == 0L && (shouldQueueData || shouldQueueEos)) {
+                            feedAacEncoderInput(
+                                encoder = activeEncoder,
+                                timeoutUs = CODEC_DEQUEUE_TIMEOUT_US,
+                                carry = carry,
+                                pendingSource = pendingPcmBuffer,
+                                shouldQueueData = shouldQueueData,
+                                basePtsUs = basePtsUs,
+                                sampleRate = sampleRate,
+                                framesFed = framesFed,
+                                onFramesQueued = { queuedFrames ->
+                                    framesFed += queuedFrames
+                                    encoderInputsQueued++
+                                },
+                                onEosQueued = {
+                                    encoderInputDone = true
+                                    encoderInputsQueued++
+                                },
+                            ).also {
+                                pendingPcmBuffer?.let { pending ->
                                     if (!pending.hasRemaining()) {
                                         pendingPcmBuffer = null
+                                    } else if (carry.freeCapacity > 0) {
+                                        carry.appendFrom(pending)
+                                        if (!pending.hasRemaining()) {
+                                            pendingPcmBuffer = null
+                                        }
                                     }
                                 }
                             }
+                        } else {
+                            drainAacEncoderOutput(
+                                encoder = activeEncoder,
+                                info = encoderInfo,
+                                timeoutUs = CODEC_DEQUEUE_TIMEOUT_US,
+                                packets = packets,
+                                clipStartUs = clipStartUs,
+                                onFormatChanged = { encoderOutputFormat = it },
+                                onOutputDone = { encoderOutputDone = true },
+                            )
                         }
-                    } else {
-                        drainAacEncoderOutput(
-                            encoder = activeEncoder,
-                            info = encoderInfo,
-                            timeoutUs = CODEC_DEQUEUE_TIMEOUT_US,
-                            packets = packets,
-                            clipStartUs = clipStartUs,
-                            onFormatChanged = { encoderOutputFormat = it },
-                            onOutputDone = { encoderOutputDone = true }
-                        )
-                    }
                 }
 
                 idleRounds = if (progressed) 0 else idleRounds + 1
@@ -1897,7 +2001,7 @@ class FrameExporter internal constructor(
         clipStartUs: Long,
         endUs: Long,
         initialSampleRate: Int,
-        initialChannelCount: Int
+        initialChannelCount: Int,
     ): EncodedAudio? {
         sanitizeTrackMaxInputSize(audioFormat)
         val decoder = decoderFactory(mime, audioFormat) ?: return null
@@ -1963,7 +2067,7 @@ class FrameExporter internal constructor(
                             LogUtils.w(
                                 context,
                                 "FrameExporter",
-                                "Decoder produced non-16-bit PCM ($encoding), skipping audio"
+                                "Decoder produced non-16-bit PCM ($encoding), skipping audio",
                             )
                             return true to true
                         }
@@ -1975,14 +2079,15 @@ class FrameExporter internal constructor(
                             LogUtils.w(
                                 context,
                                 "FrameExporter",
-                                "Mid-stream audio format change ($lockedSampleRate/${lockedChannelCount}ch -> $sampleRate/${channelCount}ch), skipping audio"
+                                "Mid-stream audio format change ($lockedSampleRate/${lockedChannelCount}ch -> $sampleRate/${channelCount}ch), skipping audio",
                             )
                             return true to true
                         }
                         true to false
                     }
                     @Suppress("DEPRECATION")
-                    MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> true to false
+                    MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED,
+                    -> true to false
                     MediaCodec.INFO_TRY_AGAIN_LATER -> false to false
                     else -> {
                         val isEndOfStream =
@@ -1998,7 +2103,7 @@ class FrameExporter internal constructor(
                                     LogUtils.w(
                                         context,
                                         "FrameExporter",
-                                        "Decoded PCM stream size exceeded limit ($totalPcmBytes > $MAX_PCM_BUFFER_BYTES), skipping audio"
+                                        "Decoded PCM stream size exceeded limit ($totalPcmBytes > $MAX_PCM_BUFFER_BYTES), skipping audio",
                                     )
                                     return true to true
                                 }
@@ -2008,7 +2113,7 @@ class FrameExporter internal constructor(
                                         LogUtils.w(
                                             context,
                                             "FrameExporter",
-                                            "Decoded audio unusable (rate=$sampleRate, ch=$channelCount), skipping audio"
+                                            "Decoded audio unusable (rate=$sampleRate, ch=$channelCount), skipping audio",
                                         )
                                         return true to true
                                     }
@@ -2017,8 +2122,9 @@ class FrameExporter internal constructor(
                                     lockedChannelCount = channelCount
                                     bytesPerFrame = 2 * channelCount
                                     carry = PcmCarryBuffer(bytesPerFrame, PCM_CARRY_BUFFER_BYTES)
-                                    basePtsUs = (decoderInfo.presentationTimeUs - clipStartUs)
-                                        .coerceAtLeast(0L)
+                                    basePtsUs =
+                                        (decoderInfo.presentationTimeUs - clipStartUs)
+                                            .coerceAtLeast(0L)
                                     val startedEncoder = aacEncoderFactory(sampleRate, channelCount)
                                     if (startedEncoder == null) {
                                         decoder.releaseOutputBuffer(outputIndex)
@@ -2052,7 +2158,11 @@ class FrameExporter internal constructor(
                 val inputBuffer = decoder.getInputBuffer(inputIndex)
                 if (source.sampleTrackIndex < 0 || sampleTime < 0L || sampleTime > endUs) {
                     decoder.queueInputBuffer(
-                        inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                        inputIndex,
+                        0,
+                        0,
+                        0L,
+                        MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                     )
                     decoderInputDone = true
                     decoderInputsQueued++
@@ -2062,15 +2172,17 @@ class FrameExporter internal constructor(
                     if (clipStartUs - sampleTime > MAX_AUDIO_SEEK_LOOKBACK_US) {
                         throw RemuxBudgetExceededException(
                             clipStartUs = clipStartUs,
-                            message = "Compressed audio sample timestamp moved before bounded lookback " +
-                                "(sampleTime=$sampleTime, clipStart=$clipStartUs)"
+                            message =
+                                "Compressed audio sample timestamp moved before bounded lookback " +
+                                    "(sampleTime=$sampleTime, clipStart=$clipStartUs)",
                         )
                     }
                     if (++audioSourceSamples > MAX_AUDIO_SOURCE_SAMPLES) {
                         throw RemuxBudgetExceededException(
                             clipStartUs = clipStartUs,
-                            message = "Audio decoder exceeded source sample budget " +
-                                "($audioSourceSamples/$MAX_AUDIO_SOURCE_SAMPLES)"
+                            message =
+                                "Audio decoder exceeded source sample budget " +
+                                    "($audioSourceSamples/$MAX_AUDIO_SOURCE_SAMPLES)",
                         )
                     }
                     val sampleSizeHint = source.sampleSizeHint
@@ -2083,7 +2195,11 @@ class FrameExporter internal constructor(
                     val sampleSize = source.readSampleData(inputBuffer)
                     if (sampleSize < 0) {
                         decoder.queueInputBuffer(
-                            inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            inputIndex,
+                            0,
+                            0,
+                            0L,
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                         )
                         decoderInputDone = true
                         decoderInputsQueued++
@@ -2110,9 +2226,10 @@ class FrameExporter internal constructor(
                 }
 
                 // 2. Pull decoded PCM from decoder (0L non-blocking) when carry has space
-                val canPullDecoder = !decoderOutputDone &&
-                    pendingDecoderOutputIndex < 0 &&
-                    (carry == null || carry!!.freeCapacity >= bytesPerFrame)
+                val canPullDecoder =
+                    !decoderOutputDone &&
+                        pendingDecoderOutputIndex < 0 &&
+                        (carry == null || carry!!.freeCapacity >= bytesPerFrame)
                 if (canPullDecoder) {
                     val (stepProgressed, abort) = handleDecoderDequeue(0L)
                     if (abort) return null
@@ -2144,7 +2261,7 @@ class FrameExporter internal constructor(
                                 onEosQueued = {
                                     encoderInputDone = true
                                     encoderInputsQueued++
-                                }
+                                },
                             )
                         ) {
                             progressed = true
@@ -2165,7 +2282,7 @@ class FrameExporter internal constructor(
                             packets = packets,
                             clipStartUs = clipStartUs,
                             onFormatChanged = { encoderOutputFormat = it },
-                            onOutputDone = { encoderOutputDone = true }
+                            onOutputDone = { encoderOutputDone = true },
                         )
                     ) {
                         progressed = true
@@ -2178,9 +2295,10 @@ class FrameExporter internal constructor(
                     val availableBytes =
                         (waitCarry?.size ?: 0) + (pendingDecoderBuffer?.remaining() ?: 0)
                     val hasFramesForEncoder = bytesPerFrame > 0 && availableBytes >= bytesPerFrame
-                    val shouldQueueEos = !hasFramesForEncoder &&
-                        decoderOutputDone &&
-                        pendingDecoderOutputIndex < 0
+                    val shouldQueueEos =
+                        !hasFramesForEncoder &&
+                            decoderOutputDone &&
+                            pendingDecoderOutputIndex < 0
 
                     if (!decoderInputDone && decoderInputsQueued == 0L) {
                         progressed = feedDecoderInput(CODEC_DEQUEUE_TIMEOUT_US)
@@ -2190,39 +2308,41 @@ class FrameExporter internal constructor(
                         encoderInputsQueued == 0L &&
                         (hasFramesForEncoder || shouldQueueEos)
                     ) {
-                        progressed = feedAacEncoderInput(
-                            encoder = currentEncoder,
-                            timeoutUs = CODEC_DEQUEUE_TIMEOUT_US,
-                            carry = waitCarry,
-                            pendingSource = pendingDecoderBuffer,
-                            shouldQueueData = hasFramesForEncoder,
-                            basePtsUs = basePtsUs,
-                            sampleRate = lockedSampleRate,
-                            framesFed = framesFed,
-                            onFramesQueued = { queuedFrames ->
-                                framesFed += queuedFrames
-                                encoderInputsQueued++
-                            },
-                            onEosQueued = {
-                                encoderInputDone = true
-                                encoderInputsQueued++
-                            }
-                        )
+                        progressed =
+                            feedAacEncoderInput(
+                                encoder = currentEncoder,
+                                timeoutUs = CODEC_DEQUEUE_TIMEOUT_US,
+                                carry = waitCarry,
+                                pendingSource = pendingDecoderBuffer,
+                                shouldQueueData = hasFramesForEncoder,
+                                basePtsUs = basePtsUs,
+                                sampleRate = lockedSampleRate,
+                                framesFed = framesFed,
+                                onFramesQueued = { queuedFrames ->
+                                    framesFed += queuedFrames
+                                    encoderInputsQueued++
+                                },
+                                onEosQueued = {
+                                    encoderInputDone = true
+                                    encoderInputsQueued++
+                                },
+                            )
                         releasePendingDecoderIfConsumed()
                     } else if (!decoderOutputDone && !hasFramesForEncoder && pendingDecoderOutputIndex < 0) {
                         val (stepProgressed, abort) = handleDecoderDequeue(CODEC_DEQUEUE_TIMEOUT_US)
                         if (abort) return null
                         progressed = stepProgressed
                     } else if (currentEncoder != null && !encoderOutputDone) {
-                        progressed = drainAacEncoderOutput(
-                            encoder = currentEncoder,
-                            info = encoderInfo,
-                            timeoutUs = CODEC_DEQUEUE_TIMEOUT_US,
-                            packets = packets,
-                            clipStartUs = clipStartUs,
-                            onFormatChanged = { encoderOutputFormat = it },
-                            onOutputDone = { encoderOutputDone = true }
-                        )
+                        progressed =
+                            drainAacEncoderOutput(
+                                encoder = currentEncoder,
+                                info = encoderInfo,
+                                timeoutUs = CODEC_DEQUEUE_TIMEOUT_US,
+                                packets = packets,
+                                clipStartUs = clipStartUs,
+                                onFormatChanged = { encoderOutputFormat = it },
+                                onOutputDone = { encoderOutputDone = true },
+                            )
                     }
                 }
 
@@ -2236,7 +2356,7 @@ class FrameExporter internal constructor(
                 LogUtils.w(
                     context,
                     "FrameExporter",
-                    "Decoded audio unusable (rate=$sampleRate, ch=$channelCount), skipping audio"
+                    "Decoded audio unusable (rate=$sampleRate, ch=$channelCount), skipping audio",
                 )
                 return null
             }
@@ -2250,7 +2370,8 @@ class FrameExporter internal constructor(
             if (pendingDecoderOutputIndex >= 0) {
                 try {
                     decoder.releaseOutputBuffer(pendingDecoderOutputIndex)
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    LogUtils.w(context, "FrameExporter", "Failed to release pending decoder output buffer", e)
                 }
             }
             decoder.stopAndRelease()
@@ -2268,7 +2389,7 @@ class FrameExporter internal constructor(
         sampleRate: Int,
         framesFed: Long,
         onFramesQueued: (Long) -> Unit,
-        onEosQueued: () -> Unit
+        onEosQueued: () -> Unit,
     ): Boolean {
         val inputIndex = encoder.dequeueInputBuffer(timeoutUs)
         if (inputIndex < 0) return false
@@ -2280,7 +2401,7 @@ class FrameExporter internal constructor(
                 0,
                 0,
                 nextPtsUs,
-                MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                MediaCodec.BUFFER_FLAG_END_OF_STREAM,
             )
             onEosQueued()
         } else {
@@ -2301,15 +2422,16 @@ class FrameExporter internal constructor(
         packets: MutableList<EncodedAudioPacket>,
         clipStartUs: Long,
         onFormatChanged: (MediaFormat) -> Unit,
-        onOutputDone: () -> Unit
-    ): Boolean {
-        return when (val outputIndex = encoder.dequeueOutputBuffer(info, timeoutUs)) {
+        onOutputDone: () -> Unit,
+    ): Boolean =
+        when (val outputIndex = encoder.dequeueOutputBuffer(info, timeoutUs)) {
             MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                 onFormatChanged(encoder.outputFormat)
                 true
             }
             @Suppress("DEPRECATION")
-            MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> true
+            MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED,
+            -> true
             MediaCodec.INFO_TRY_AGAIN_LATER -> false
             else -> {
                 // Codec-config packets are delivered to the muxer via the
@@ -2321,8 +2443,9 @@ class FrameExporter internal constructor(
                             encoder.releaseOutputBuffer(outputIndex)
                             throw RemuxBudgetExceededException(
                                 clipStartUs = clipStartUs,
-                                message = "AAC encoder exceeded packet budget " +
-                                    "(${packets.size + 1}/$MAX_MUXED_SAMPLES)"
+                                message =
+                                    "AAC encoder exceeded packet budget " +
+                                        "(${packets.size + 1}/$MAX_MUXED_SAMPLES)",
                             )
                         }
                         val data = ByteArray(info.size)
@@ -2333,8 +2456,8 @@ class FrameExporter internal constructor(
                             EncodedAudioPacket(
                                 data = data,
                                 presentationTimeUs = info.presentationTimeUs,
-                                flags = info.flags
-                            )
+                                flags = info.flags,
+                            ),
                         )
                     }
                 }
@@ -2345,7 +2468,7 @@ class FrameExporter internal constructor(
                 true
             }
         }
-    }
+
     /**
      * Retrieve the video duration in microseconds, or -1 if unavailable.
      */
@@ -2353,9 +2476,11 @@ class FrameExporter internal constructor(
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, videoUri)
-            val durationMs = retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_DURATION
-            )?.toLongOrNull() ?: return -1L
+            val durationMs =
+                retriever
+                    .extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_DURATION,
+                    )?.toLongOrNull() ?: return -1L
             durationMs * 1000L
         } catch (e: Exception) {
             LogUtils.w(context, "FrameExporter", "Failed to retrieve video duration", e)
@@ -2378,7 +2503,7 @@ class FrameExporter internal constructor(
     internal fun injectMotionPhotoXmp(
         jpegBytes: ByteArray,
         videoLength: Long,
-        presentationTimestampUs: Long
+        presentationTimestampUs: Long,
     ): ByteArray {
         val serializer = android.util.Xml.newSerializer()
         val writer = java.io.StringWriter()
@@ -2449,19 +2574,20 @@ class FrameExporter internal constructor(
         val segmentData = xmpHeader + xmpBytes
         val segmentLength = segmentData.size + 2 // +2 for the length field itself
 
-        if (segmentLength > 0xFFFF) {
-            throw IllegalArgumentException("XMP segment too large: $segmentLength bytes (max 65535)")
+        require(segmentLength <= 0xFFFF) {
+            "XMP segment too large: $segmentLength bytes (max 65535)"
         }
 
         // Build the new JPEG: SOI + APP1(XMP) + rest of original JPEG (after SOI)
         val result = ByteArrayOutputStream(jpegBytes.size + segmentLength + 4)
 
         // Validate JPEG SOI marker
-        if (jpegBytes.size < 2 ||
-            (jpegBytes[0].toInt() and 0xFF) != 0xFF ||
-            (jpegBytes[1].toInt() and 0xFF) != 0xD8
+        require(
+            jpegBytes.size >= 2 &&
+                (jpegBytes[0].toInt() and 0xFF) == 0xFF &&
+                (jpegBytes[1].toInt() and 0xFF) == 0xD8,
         ) {
-            throw IllegalArgumentException("Invalid JPEG data: Missing SOI marker")
+            "Invalid JPEG data: Missing SOI marker"
         }
 
         // SOI marker
@@ -2489,28 +2615,31 @@ class FrameExporter internal constructor(
         videoFile: java.io.File,
         fileName: String,
         config: ExportConfig,
-        dateTakenMs: Long? = null
+        dateTakenMs: Long? = null,
     ): Uri {
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-            put(MediaStore.Images.Media.MIME_TYPE, ExportFormat.JPEG.mimeType)
-            dateTakenMs?.let { put(MediaStore.Images.Media.DATE_TAKEN, it) }
-            if (sdkInt >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, config.exportDirectory.relativePath)
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-            } else {
-                put(MediaStore.Images.Media.DATA, resolveLegacyOutputFile(fileName, config.exportDirectory).absolutePath)
+        val values =
+            ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, ExportFormat.JPEG.mimeType)
+                dateTakenMs?.let { put(MediaStore.Images.Media.DATE_TAKEN, it) }
+                if (sdkInt >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, config.exportDirectory.relativePath)
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                } else {
+                    put(MediaStore.Images.Media.DATA, resolveLegacyOutputFile(fileName, config.exportDirectory).absolutePath)
+                }
             }
-        }
 
-        val uri = context.contentResolver.insert(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            values
-        ) ?: throw java.io.IOException("Failed to create MediaStore entry — storage may be full or unavailable")
+        val uri =
+            context.contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                values,
+            ) ?: throw java.io.IOException("Failed to create MediaStore entry — storage may be full or unavailable")
 
         try {
-            val outputStream = context.contentResolver.openOutputStream(uri)
-                ?: throw java.io.IOException("Failed to open output stream for MediaStore entry")
+            val outputStream =
+                context.contentResolver.openOutputStream(uri)
+                    ?: throw java.io.IOException("Failed to open output stream for MediaStore entry")
             outputStream.use { os ->
                 os.write(jpegBytes)
 
@@ -2529,7 +2658,11 @@ class FrameExporter internal constructor(
 
             return uri
         } catch (e: Exception) {
-            try { context.contentResolver.delete(uri, null, null) } catch (deleteException: Exception) { LogUtils.w(context, "FrameExporter", "Failed to delete URI after export failure", deleteException) }
+            try {
+                context.contentResolver.delete(uri, null, null)
+            } catch (deleteException: Exception) {
+                LogUtils.w(context, "FrameExporter", "Failed to delete URI after export failure", deleteException)
+            }
             throw e
         }
     }
@@ -2546,30 +2679,33 @@ class FrameExporter internal constructor(
         dateTakenMs: Long? = null,
         metadata: VideoMetadata? = null,
         prebuiltApp1Segment: ByteArray? = null,
-        checkCancellation: () -> Unit = {}
+        checkCancellation: () -> Unit = {},
     ): StaticSaveOutcome {
         checkCancellation()
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-            put(MediaStore.Images.Media.MIME_TYPE, config.format.mimeType)
-            dateTakenMs?.let { put(MediaStore.Images.Media.DATE_TAKEN, it) }
-            if (sdkInt >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, config.exportDirectory.relativePath)
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-            } else {
-                put(MediaStore.Images.Media.DATA, resolveLegacyOutputFile(fileName, config.exportDirectory).absolutePath)
+        val values =
+            ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, config.format.mimeType)
+                dateTakenMs?.let { put(MediaStore.Images.Media.DATE_TAKEN, it) }
+                if (sdkInt >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, config.exportDirectory.relativePath)
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                } else {
+                    put(MediaStore.Images.Media.DATA, resolveLegacyOutputFile(fileName, config.exportDirectory).absolutePath)
+                }
             }
-        }
 
-        val uri = context.contentResolver.insert(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            values
-        ) ?: throw java.io.IOException("Failed to create MediaStore entry — storage may be full or unavailable")
+        val uri =
+            context.contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                values,
+            ) ?: throw java.io.IOException("Failed to create MediaStore entry — storage may be full or unavailable")
 
         try {
             checkCancellation()
-            val outputStream = context.contentResolver.openOutputStream(uri)
-                ?: throw java.io.IOException("Failed to open output stream for MediaStore entry")
+            val outputStream =
+                context.contentResolver.openOutputStream(uri)
+                    ?: throw java.io.IOException("Failed to open output stream for MediaStore entry")
             val splicingStream = JpegApp1SplicingOutputStream(outputStream, prebuiltApp1Segment)
             splicingStream.use {
                 checkCancellation()
@@ -2603,10 +2739,14 @@ class FrameExporter internal constructor(
             return StaticSaveOutcome(
                 uri = uri,
                 fileSizeBytes = finalFileSize,
-                metadataPreserved = metadataPreserved
+                metadataPreserved = metadataPreserved,
             )
         } catch (e: Exception) {
-            try { context.contentResolver.delete(uri, null, null) } catch (deleteException: Exception) { LogUtils.w(context, "FrameExporter", "Failed to delete URI after export failure", deleteException) }
+            try {
+                context.contentResolver.delete(uri, null, null)
+            } catch (deleteException: Exception) {
+                LogUtils.w(context, "FrameExporter", "Failed to delete URI after export failure", deleteException)
+            }
             throw e
         }
     }
@@ -2620,15 +2760,16 @@ class FrameExporter internal constructor(
         bitmap: Bitmap,
         fileName: String,
         config: ExportConfig,
-        treeUri: Uri
-    ): Uri = saveStaticToCustomDirectory(
-        bitmap = bitmap,
-        fileName = fileName,
-        config = config,
-        treeUri = treeUri,
-        metadata = null,
-        prebuiltApp1Segment = null
-    ).uri
+        treeUri: Uri,
+    ): Uri =
+        saveStaticToCustomDirectory(
+            bitmap = bitmap,
+            fileName = fileName,
+            config = config,
+            treeUri = treeUri,
+            metadata = null,
+            prebuiltApp1Segment = null,
+        ).uri
 
     private fun saveStaticToCustomDirectory(
         bitmap: Bitmap,
@@ -2637,18 +2778,21 @@ class FrameExporter internal constructor(
         treeUri: Uri,
         metadata: VideoMetadata?,
         prebuiltApp1Segment: ByteArray?,
-        checkCancellation: () -> Unit = {}
+        checkCancellation: () -> Unit = {},
     ): StaticSaveOutcome {
         checkCancellation()
-        val tree = DocumentFile.fromTreeUri(context, treeUri)
-            ?: throw java.io.IOException("Failed to access custom directory — permission may have been revoked")
-        val docFile = tree.createFile(config.format.mimeType, fileName)
-            ?: throw java.io.IOException("Failed to create file in custom directory")
+        val tree =
+            DocumentFile.fromTreeUri(context, treeUri)
+                ?: throw java.io.IOException("Failed to access custom directory — permission may have been revoked")
+        val docFile =
+            tree.createFile(config.format.mimeType, fileName)
+                ?: throw java.io.IOException("Failed to create file in custom directory")
         val uri = validateCustomDocumentUri(docFile.uri, treeUri)
         try {
             checkCancellation()
-            val outputStream = context.contentResolver.openOutputStream(uri)
-                ?: throw java.io.IOException("Failed to open output stream for custom directory")
+            val outputStream =
+                context.contentResolver.openOutputStream(uri)
+                    ?: throw java.io.IOException("Failed to open output stream for custom directory")
             val splicingStream = JpegApp1SplicingOutputStream(outputStream, prebuiltApp1Segment)
             splicingStream.use {
                 checkCancellation()
@@ -2675,10 +2819,14 @@ class FrameExporter internal constructor(
             return StaticSaveOutcome(
                 uri = uri,
                 fileSizeBytes = finalFileSize,
-                metadataPreserved = metadataPreserved
+                metadataPreserved = metadataPreserved,
             )
         } catch (e: Exception) {
-            try { DocumentsContract.deleteDocument(context.contentResolver, uri) } catch (deleteException: Exception) { LogUtils.w(context, "FrameExporter", "Failed to delete file after export failure", deleteException) }
+            try {
+                DocumentsContract.deleteDocument(context.contentResolver, uri)
+            } catch (deleteException: Exception) {
+                LogUtils.w(context, "FrameExporter", "Failed to delete file after export failure", deleteException)
+            }
             throw e
         }
     }
@@ -2690,16 +2838,19 @@ class FrameExporter internal constructor(
         jpegBytes: ByteArray,
         videoFile: java.io.File,
         fileName: String,
-        treeUri: Uri
+        treeUri: Uri,
     ): Uri {
-        val tree = DocumentFile.fromTreeUri(context, treeUri)
-            ?: throw java.io.IOException("Failed to access custom directory — permission may have been revoked")
-        val docFile = tree.createFile(ExportFormat.JPEG.mimeType, fileName)
-            ?: throw java.io.IOException("Failed to create file in custom directory")
+        val tree =
+            DocumentFile.fromTreeUri(context, treeUri)
+                ?: throw java.io.IOException("Failed to access custom directory — permission may have been revoked")
+        val docFile =
+            tree.createFile(ExportFormat.JPEG.mimeType, fileName)
+                ?: throw java.io.IOException("Failed to create file in custom directory")
         val uri = validateCustomDocumentUri(docFile.uri, treeUri)
         try {
-            val outputStream = context.contentResolver.openOutputStream(uri)
-                ?: throw java.io.IOException("Failed to open output stream for custom directory")
+            val outputStream =
+                context.contentResolver.openOutputStream(uri)
+                    ?: throw java.io.IOException("Failed to open output stream for custom directory")
             outputStream.use { os ->
                 os.write(jpegBytes)
                 if (videoFile.exists() && videoFile.length() > 0) {
@@ -2710,12 +2861,19 @@ class FrameExporter internal constructor(
             }
             return uri
         } catch (e: Exception) {
-            try { DocumentsContract.deleteDocument(context.contentResolver, uri) } catch (deleteException: Exception) { LogUtils.w(context, "FrameExporter", "Failed to delete file after export failure", deleteException) }
+            try {
+                DocumentsContract.deleteDocument(context.contentResolver, uri)
+            } catch (deleteException: Exception) {
+                LogUtils.w(context, "FrameExporter", "Failed to delete file after export failure", deleteException)
+            }
             throw e
         }
     }
 
-    private fun validateCustomDocumentUri(uri: Uri, treeUri: Uri): Uri {
+    private fun validateCustomDocumentUri(
+        uri: Uri,
+        treeUri: Uri,
+    ): Uri {
         // A provider can return an arbitrary URI from createDocument, including file://.
         // Validate before opening it or attempting cleanup with the app's permissions.
         if (uri.scheme != ContentResolver.SCHEME_CONTENT ||
@@ -2732,8 +2890,11 @@ class FrameExporter internal constructor(
     /**
      * Write metadata to an image stored via MediaStore or SAF.
      */
-    private fun writeMetadataToUri(uri: Uri, metadata: VideoMetadata): Boolean {
-        return try {
+    private fun writeMetadataToUri(
+        uri: Uri,
+        metadata: VideoMetadata,
+    ): Boolean =
+        try {
             context.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
                 val exif = androidx.exifinterface.media.ExifInterface(pfd.fileDescriptor)
                 MetadataWriter.writeExifData(exif, metadata)
@@ -2744,7 +2905,6 @@ class FrameExporter internal constructor(
             LogUtils.w(context, "FrameExporter", "Failed to write metadata to URI", e)
             false
         }
-    }
 
     /**
      * Prebuild a complete JPEG EXIF APP1 segment (starting with 0xFF 0xE1) using AndroidX
@@ -2753,7 +2913,7 @@ class FrameExporter internal constructor(
     internal fun buildJpegExifApp1Segment(
         metadata: VideoMetadata,
         width: Int,
-        height: Int
+        height: Int,
     ): ByteArray? {
         var stubFile: java.io.File? = null
         return try {
@@ -2775,29 +2935,45 @@ class FrameExporter internal constructor(
      * Create a 28-byte minimal valid JPEG containing SOI (2B), SOF0 with target dimensions (13B),
      * minimal SOS + 1 scan byte (11B), and EOI (2B).
      */
-    internal fun createMinimalJpegStub(width: Int, height: Int): ByteArray {
+    internal fun createMinimalJpegStub(
+        width: Int,
+        height: Int,
+    ): ByteArray {
         val w = width.coerceIn(1, 0xFFFF)
         val h = height.coerceIn(1, 0xFFFF)
         return byteArrayOf(
             // SOI (2 bytes)
-            0xFF.toByte(), 0xD8.toByte(),
+            0xFF.toByte(),
+            0xD8.toByte(),
             // SOF0 (13 bytes): marker + length(11) + precision(8) + height + width + 1 component
-            0xFF.toByte(), 0xC0.toByte(),
-            0x00, 0x0B,
+            0xFF.toByte(),
+            0xC0.toByte(),
+            0x00,
+            0x0B,
             0x08,
-            ((h shr 8) and 0xFF).toByte(), (h and 0xFF).toByte(),
-            ((w shr 8) and 0xFF).toByte(), (w and 0xFF).toByte(),
+            ((h shr 8) and 0xFF).toByte(),
+            (h and 0xFF).toByte(),
+            ((w shr 8) and 0xFF).toByte(),
+            (w and 0xFF).toByte(),
             0x01,
-            0x01, 0x11, 0x00,
+            0x01,
+            0x11,
+            0x00,
             // Minimal SOS (11 bytes): marker + length(8) + 1 component + spectral(0..63) + 1 scan byte
-            0xFF.toByte(), 0xDA.toByte(),
-            0x00, 0x08,
+            0xFF.toByte(),
+            0xDA.toByte(),
+            0x00,
+            0x08,
             0x01,
-            0x01, 0x00,
-            0x00, 0x3F, 0x00,
+            0x01,
+            0x00,
+            0x00,
+            0x3F,
+            0x00,
             0x00,
             // EOI (2 bytes)
-            0xFF.toByte(), 0xD9.toByte()
+            0xFF.toByte(),
+            0xD9.toByte(),
         )
     }
 
@@ -2831,7 +3007,10 @@ class FrameExporter internal constructor(
      * the JPEG structure. If called on the final combined file (JPEG + appended MP4), the
      * appended video data would be stripped, breaking the motion photo.
      */
-    private fun writeExifToJpegBytes(jpegBytes: ByteArray, metadata: VideoMetadata): Pair<ByteArray, Boolean> {
+    private fun writeExifToJpegBytes(
+        jpegBytes: ByteArray,
+        metadata: VideoMetadata,
+    ): Pair<ByteArray, Boolean> {
         val tempFile = java.io.File.createTempFile("exif_", ".jpg", context.cacheDir)
         try {
             tempFile.writeBytes(jpegBytes)
@@ -2850,7 +3029,10 @@ class FrameExporter internal constructor(
     /**
      * Scale bitmap if max resolution is specified.
      */
-    private fun scaleBitmap(bitmap: Bitmap, maxResolution: Int?): Bitmap {
+    private fun scaleBitmap(
+        bitmap: Bitmap,
+        maxResolution: Int?,
+    ): Bitmap {
         if (maxResolution == null) return bitmap
 
         val maxDim = maxOf(bitmap.width, bitmap.height)
@@ -2869,66 +3051,68 @@ class FrameExporter internal constructor(
     private fun generateFileName(
         frame: CapturedFrame,
         config: ExportConfig,
-        isMotion: Boolean = false
+        isMotion: Boolean = false,
     ): String {
         val extension = if (isMotion) ExportFormat.JPEG.extension else config.format.extension
         val timestamp = System.currentTimeMillis()
         val timeStr = frame.timestampUs / 1000 // Convert to ms
 
         config.customFileName?.takeIf { it.isNotBlank() }?.let { custom ->
-            val baseName = sanitizeFileName(custom).substringBeforeLast('.')
-                .ifBlank { DEFAULT_CUSTOM_FILENAME }
-            return "${baseName}_${timestamp}_${timeStr}.${extension}"
+            val baseName =
+                sanitizeFileName(custom)
+                    .substringBeforeLast('.')
+                    .ifBlank { DEFAULT_CUSTOM_FILENAME }
+            return "${baseName}_${timestamp}_$timeStr.$extension"
         }
 
         val prefix = if (isMotion) "MVIMG" else "IMG"
-        return "${prefix}_${timestamp}_${timeStr}.${extension}"
+        return "${prefix}_${timestamp}_$timeStr.$extension"
     }
 
-    internal fun sanitizeFileName(fileName: String): String {
-        return fileName
+    internal fun sanitizeFileName(fileName: String): String =
+        fileName
             .replace(Regex("[\\p{Cc}\\p{Cn}\\p{Cf}]"), "_") // Strip control, unassigned, and format characters (including BIDI/RTL overrides)
-            .replace(Regex("[\\\\/:*?\"<>|]"), "_")          // Replace illegal filesystem characters
-            .replace(Regex("\\.\\.+"), "_")                  // Prevent path traversal sequences
-            .replace(Regex("_+"), "_")                      // Collapse multiple underscores
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_") // Replace illegal filesystem characters
+            .replace(Regex("\\.\\.+"), "_") // Prevent path traversal sequences
+            .replace(Regex("_+"), "_") // Collapse multiple underscores
             .trim { it == '_' || it == '.' || it.isWhitespace() }
             .ifBlank { DEFAULT_CUSTOM_FILENAME }
-    }
 
     /**
      * Get file size from a content URI.
      */
-    private fun getFileSize(uri: Uri): Long {
-        return try {
+    private fun getFileSize(uri: Uri): Long =
+        try {
             context.contentResolver.openFileDescriptor(uri, "r")?.use {
                 it.statSize
             } ?: 0L
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
             0L
         }
-    }
 
     /**
      * Resolve output path for pre-Android 10 devices where RELATIVE_PATH is unavailable.
      */
     private fun resolveLegacyOutputFile(
         fileName: String,
-        exportDirectory: ExportDirectory
+        exportDirectory: ExportDirectory,
     ): java.io.File {
         val relativePath = exportDirectory.relativePath
         val rootSegment = relativePath.substringBefore('/')
         val childSegment = relativePath.substringAfter('/', "")
-        val publicDirectory = when (rootSegment.uppercase()) {
-            "DCIM" -> Environment.DIRECTORY_DCIM
-            "MOVIES" -> Environment.DIRECTORY_MOVIES
-            else -> Environment.DIRECTORY_PICTURES
-        }
+        val publicDirectory =
+            when (rootSegment.uppercase()) {
+                "DCIM" -> Environment.DIRECTORY_DCIM
+                "MOVIES" -> Environment.DIRECTORY_MOVIES
+                else -> Environment.DIRECTORY_PICTURES
+            }
         val baseDir = Environment.getExternalStoragePublicDirectory(publicDirectory)
-        val targetDir = if (childSegment.isNotBlank()) {
-            java.io.File(baseDir, childSegment)
-        } else {
-            baseDir
-        }
+        val targetDir =
+            if (childSegment.isNotBlank()) {
+                java.io.File(baseDir, childSegment)
+            } else {
+                baseDir
+            }
         if (!targetDir.exists() && !targetDir.mkdirs()) {
             throw java.io.IOException("Failed to create output directory: ${targetDir.absolutePath}")
         }
@@ -2956,9 +3140,8 @@ class FrameExporter internal constructor(
  */
 internal class JpegApp1SplicingOutputStream(
     private val delegate: OutputStream,
-    private val app1Segment: ByteArray?
+    private val app1Segment: ByteArray?,
 ) : OutputStream() {
-
     companion object {
         private const val STATE_AWAIT_FIRST_BYTE = 0
         private const val STATE_AWAIT_SECOND_BYTE = 1
@@ -3022,7 +3205,11 @@ internal class JpegApp1SplicingOutputStream(
         write(b, 0, b.size)
     }
 
-    override fun write(b: ByteArray, off: Int, len: Int) {
+    override fun write(
+        b: ByteArray,
+        off: Int,
+        len: Int,
+    ) {
         if ((off or len or (b.size - (len + off)) or (off + len)) < 0) {
             throw IndexOutOfBoundsException("off=$off, len=$len, size=${b.size}")
         }
@@ -3084,7 +3271,11 @@ internal class JpegApp1SplicingOutputStream(
         }
     }
 
-    private fun writeChunk(b: ByteArray, off: Int, len: Int) {
+    private fun writeChunk(
+        b: ByteArray,
+        off: Int,
+        len: Int,
+    ) {
         if (off == 0 && len == b.size) {
             delegate.write(b)
         } else {
@@ -3112,12 +3303,11 @@ internal class JpegApp1SplicingOutputStream(
     }
 }
 
+@Suppress("UnusedParameter")
 internal fun ExportFormat.toCompressFormat(
     quality: Int,
-    sdkInt: Int = Build.VERSION.SDK_INT
-): Bitmap.CompressFormat {
-    return Bitmap.CompressFormat.JPEG
-}
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): Bitmap.CompressFormat = Bitmap.CompressFormat.JPEG
 
 /**
  * Convert MediaExtractor sample flags to MediaCodec buffer flags.
@@ -3139,16 +3329,20 @@ private fun convertSampleToCodecFlags(sampleFlags: Int): Int {
  * into an MP4 container. Only AAC, AMR-NB and AMR-WB are supported; anything
  * else (LPCM, AC-3/E-AC-3, MP3, Opus, FLAC, ...) must be transcoded to AAC.
  */
-internal fun isMuxerCompatibleAudioMime(mime: String?): Boolean = when (mime) {
-    MediaFormat.MIMETYPE_AUDIO_AAC,
-    MediaFormat.MIMETYPE_AUDIO_AMR_NB,
-    MediaFormat.MIMETYPE_AUDIO_AMR_WB -> true
-    else -> false
-}
+internal fun isMuxerCompatibleAudioMime(mime: String?): Boolean =
+    when (mime) {
+        MediaFormat.MIMETYPE_AUDIO_AAC,
+        MediaFormat.MIMETYPE_AUDIO_AMR_NB,
+        MediaFormat.MIMETYPE_AUDIO_AMR_WB,
+        -> true
+        else -> false
+    }
 
 /** Convert a count of per-channel PCM frames to microseconds. */
-internal fun pcmFramesToUs(frames: Long, sampleRate: Int): Long =
-    if (sampleRate > 0) frames * 1_000_000L / sampleRate else 0L
+internal fun pcmFramesToUs(
+    frames: Long,
+    sampleRate: Int,
+): Long = if (sampleRate > 0) frames * 1_000_000L / sampleRate else 0L
 
 /**
  * Bounded frame-aligned carry buffer (capacity <= [FrameExporter.PCM_CARRY_BUFFER_BYTES])
@@ -3157,7 +3351,7 @@ internal fun pcmFramesToUs(frames: Long, sampleRate: Int): Long =
  */
 internal class PcmCarryBuffer(
     val bytesPerFrame: Int,
-    val capacity: Int = FrameExporter.PCM_CARRY_BUFFER_BYTES
+    val capacity: Int = FrameExporter.PCM_CARRY_BUFFER_BYTES,
 ) {
     init {
         require(bytesPerFrame > 0) { "bytesPerFrame must be positive: $bytesPerFrame" }
@@ -3226,7 +3420,10 @@ internal class PcmCarryBuffer(
      * @return number of aligned bytes written into [dst], or 0 if [dst] cannot fit one frame
      *         or fewer than [bytesPerFrame] total bytes are available.
      */
-    fun fillEncoderBuffer(src: ByteBuffer?, dst: ByteBuffer): Int {
+    fun fillEncoderBuffer(
+        src: ByteBuffer?,
+        dst: ByteBuffer,
+    ): Int {
         dst.clear()
         val maxAlignedDst = dst.remaining() - (dst.remaining() % bytesPerFrame)
         if (maxAlignedDst <= 0) return 0
@@ -3269,13 +3466,15 @@ internal interface AudioSampleSource {
     val sampleTrackIndex: Int
     val sampleTimeUs: Long
     val sampleSizeHint: Long
+
     fun readSampleData(buffer: ByteBuffer): Int
+
     fun advance(): Boolean
 }
 
 internal class MediaExtractorAudioSampleSource(
     private val extractor: MediaExtractor,
-    private val sdkInt: Int = Build.VERSION.SDK_INT
+    private val sdkInt: Int = Build.VERSION.SDK_INT,
 ) : AudioSampleSource {
     override val sampleTrackIndex: Int
         get() = extractor.sampleTrackIndex
@@ -3294,19 +3493,35 @@ internal class MediaExtractorAudioSampleSource(
 
 internal interface AudioCodecAdapter {
     val outputFormat: MediaFormat
+
     fun dequeueInputBuffer(timeoutUs: Long): Int
+
     fun getInputBuffer(index: Int): ByteBuffer?
-    fun queueInputBuffer(index: Int, offset: Int, size: Int, presentationTimeUs: Long, flags: Int)
-    fun dequeueOutputBuffer(info: CodecOutputInfo, timeoutUs: Long): Int
+
+    fun queueInputBuffer(
+        index: Int,
+        offset: Int,
+        size: Int,
+        presentationTimeUs: Long,
+        flags: Int,
+    )
+
+    fun dequeueOutputBuffer(
+        info: CodecOutputInfo,
+        timeoutUs: Long,
+    ): Int
+
     fun getOutputBuffer(index: Int): ByteBuffer?
+
     fun releaseOutputBuffer(index: Int)
+
     fun stopAndRelease()
 }
 
 private class MediaCodecAdapter(
     private val codec: MediaCodec,
     private val context: Context,
-    private val label: String
+    private val label: String,
 ) : AudioCodecAdapter {
     private val nativeBufferInfo = MediaCodec.BufferInfo()
 
@@ -3322,12 +3537,15 @@ private class MediaCodecAdapter(
         offset: Int,
         size: Int,
         presentationTimeUs: Long,
-        flags: Int
+        flags: Int,
     ) {
         codec.queueInputBuffer(index, offset, size, presentationTimeUs, flags)
     }
 
-    override fun dequeueOutputBuffer(info: CodecOutputInfo, timeoutUs: Long): Int {
+    override fun dequeueOutputBuffer(
+        info: CodecOutputInfo,
+        timeoutUs: Long,
+    ): Int {
         val index = codec.dequeueOutputBuffer(nativeBufferInfo, timeoutUs)
         if (index >= 0) {
             info.offset = nativeBufferInfo.offset

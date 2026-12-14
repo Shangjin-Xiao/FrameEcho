@@ -40,5 +40,5 @@ data class VideoMetadata(
     /** Duration in milliseconds */
     val durationMs: Long = 0,
     /** Source file name */
-    val sourceFileName: String? = null
+    val sourceFileName: String? = null,
 )

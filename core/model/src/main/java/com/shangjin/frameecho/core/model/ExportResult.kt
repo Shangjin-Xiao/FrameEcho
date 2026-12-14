@@ -24,7 +24,7 @@ sealed class ExportResult {
          * did not enable mute — e.g. the source audio codec could neither be
          * embedded nor transcoded. Lets the UI warn instead of succeeding silently.
          */
-        val audioDropped: Boolean = false
+        val audioDropped: Boolean = false,
     ) : ExportResult() {
         /** Whether the actual format differs from what the user requested. */
         val formatFallbackOccurred: Boolean
@@ -33,6 +33,6 @@ sealed class ExportResult {
 
     data class Error(
         val message: String,
-        val cause: Throwable? = null
+        val cause: Throwable? = null,
     ) : ExportResult()
 }

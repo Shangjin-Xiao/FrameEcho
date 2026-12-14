@@ -10,7 +10,6 @@ import org.junit.Test
  * Tests for MetadataExtractor.
  */
 class MetadataExtractorTest {
-
     @Test
     fun `parseLocation with valid positive coordinates`() {
         val (lat, lon) = MetadataExtractor.parseLocation("+34.0522-118.2437/")

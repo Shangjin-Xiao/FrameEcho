@@ -5,7 +5,6 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CaptureActionBridgeTest {
-
     @Test
     fun invokeWhenUnboundIsSafeNoOp() {
         val bridge = CaptureActionBridge()

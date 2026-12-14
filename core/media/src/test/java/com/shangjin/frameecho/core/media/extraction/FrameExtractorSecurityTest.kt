@@ -17,7 +17,6 @@ import org.junit.Before
 import org.junit.Test
 
 class FrameExtractorSecurityTest {
-
     private lateinit var context: Context
     private lateinit var applicationInfo: ApplicationInfo
 
@@ -40,48 +39,50 @@ class FrameExtractorSecurityTest {
     }
 
     @Test
-    fun `extractFrame logs full exception when debuggable`() = runBlocking {
-        // Set debug flag
-        applicationInfo.flags = ApplicationInfo.FLAG_DEBUGGABLE
+    fun `extractFrame logs full exception when debuggable`() =
+        runBlocking {
+            // Set debug flag
+            applicationInfo.flags = ApplicationInfo.FLAG_DEBUGGABLE
 
-        val frameExtractor = FrameExtractor(context)
-        val uri = mockk<Uri>()
-        val exception = RuntimeException("Sensitive info: /user/name/video.mp4")
+            val frameExtractor = FrameExtractor(context)
+            val uri = mockk<Uri>()
+            val exception = RuntimeException("Sensitive info: /user/name/video.mp4")
 
-        every { anyConstructed<MediaMetadataRetriever>().setDataSource(any<Context>(), any<Uri>()) } throws exception
-        every { anyConstructed<MediaMetadataRetriever>().release() } returns Unit
+            every { anyConstructed<MediaMetadataRetriever>().setDataSource(any<Context>(), any<Uri>()) } throws exception
+            every { anyConstructed<MediaMetadataRetriever>().release() } returns Unit
 
-        // Mock Log.e to return 0
-        every { Log.e(any(), any(), any()) } returns 0
+            // Mock Log.e to return 0
+            every { Log.e(any(), any(), any()) } returns 0
 
-        frameExtractor.extractFrame(uri, 0L)
+            frameExtractor.extractFrame(uri, 0L)
 
-        // Verify full exception is logged
-        verify { Log.e("FrameExtractor", "Failed to extract frame at 0", exception) }
-    }
+            // Verify full exception is logged
+            verify { Log.e("FrameExtractor", "Failed to extract frame at 0", exception) }
+        }
 
     @Test
-    fun `extractFrame logs sanitized message when not debuggable`() = runBlocking {
-        // Clear debug flag
-        applicationInfo.flags = 0
+    fun `extractFrame logs sanitized message when not debuggable`() =
+        runBlocking {
+            // Clear debug flag
+            applicationInfo.flags = 0
 
-        val frameExtractor = FrameExtractor(context)
-        val uri = mockk<Uri>()
-        val exception = RuntimeException("Sensitive info: /user/name/video.mp4")
+            val frameExtractor = FrameExtractor(context)
+            val uri = mockk<Uri>()
+            val exception = RuntimeException("Sensitive info: /user/name/video.mp4")
 
-        every { anyConstructed<MediaMetadataRetriever>().setDataSource(any<Context>(), any<Uri>()) } throws exception
-        every { anyConstructed<MediaMetadataRetriever>().release() } returns Unit
+            every { anyConstructed<MediaMetadataRetriever>().setDataSource(any<Context>(), any<Uri>()) } throws exception
+            every { anyConstructed<MediaMetadataRetriever>().release() } returns Unit
 
-        // Mock Log.e
-        every { Log.e(any(), any()) } returns 0
-        every { Log.e(any(), any(), any()) } returns 0
+            // Mock Log.e
+            every { Log.e(any(), any()) } returns 0
+            every { Log.e(any(), any(), any()) } returns 0
 
-        frameExtractor.extractFrame(uri, 0L)
+            frameExtractor.extractFrame(uri, 0L)
 
-        // Verify sanitized log is called
-        verify { Log.e("FrameExtractor", "Failed to extract frame at 0: RuntimeException") }
+            // Verify sanitized log is called
+            verify { Log.e("FrameExtractor", "Failed to extract frame at 0: RuntimeException") }
 
-        // Verify full exception is NOT logged
-        verify(exactly = 0) { Log.e("FrameExtractor", any(), exception) }
-    }
+            // Verify full exception is NOT logged
+            verify(exactly = 0) { Log.e("FrameExtractor", any(), exception) }
+        }
 }

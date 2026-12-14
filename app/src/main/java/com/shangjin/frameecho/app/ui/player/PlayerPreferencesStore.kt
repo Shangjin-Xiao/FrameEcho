@@ -20,12 +20,12 @@ internal data class PersistedPlayerSettings(
     val quality: Int = 100,
     val customFileName: String? = null,
     val exportDirectory: String? = null,
-    val customExportTreeUri: String? = null
+    val customExportTreeUri: String? = null,
 )
 
 /** Singleton DataStore instance for player quick settings. */
 private val Context.playerPrefsDataStore: DataStore<Preferences>
-        by preferencesDataStore(name = "player_quick_settings")
+    by preferencesDataStore(name = "player_quick_settings")
 
 /**
  * Persistence for player quick toggles using Jetpack DataStore.
@@ -37,13 +37,13 @@ private val Context.playerPrefsDataStore: DataStore<Preferences>
  * @param dataStore The DataStore instance to use. Production code should use
  *   the convenience [Context] constructor; tests can inject an in-memory store.
  */
-internal class PlayerPreferencesStore(private val dataStore: DataStore<Preferences>) {
-
+internal class PlayerPreferencesStore(
+    private val dataStore: DataStore<Preferences>,
+) {
     /** Convenience constructor for production use. */
     constructor(context: Context) : this(context.playerPrefsDataStore)
 
-    fun peekCached(): PersistedPlayerSettings? =
-        StartupProcessCache.getPlayerSettings(dataStore)
+    fun peekCached(): PersistedPlayerSettings? = StartupProcessCache.getPlayerSettings(dataStore)
 
     suspend fun load(): PersistedPlayerSettings =
         StartupProcessCache.getOrLoadPlayerSettings(dataStore) {
@@ -52,9 +52,10 @@ internal class PlayerPreferencesStore(private val dataStore: DataStore<Preferenc
 
     suspend fun setRememberQuickSettings(enabled: Boolean) {
         StartupProcessCache.updatePlayerSettings(dataStore) {
-            val updated = dataStore.edit { prefs ->
-                prefs[KEY_REMEMBER_QUICK_SETTINGS] = enabled
-            }
+            val updated =
+                dataStore.edit { prefs ->
+                    prefs[KEY_REMEMBER_QUICK_SETTINGS] = enabled
+                }
             parsePreferences(updated)
         }
     }
@@ -67,19 +68,32 @@ internal class PlayerPreferencesStore(private val dataStore: DataStore<Preferenc
         quality: Int = 100,
         customFileName: String? = null,
         exportDirectory: String? = null,
-        customExportTreeUri: String? = null
+        customExportTreeUri: String? = null,
     ) {
         StartupProcessCache.updatePlayerSettings(dataStore) {
-            val updated = dataStore.edit { prefs ->
-                prefs[KEY_IS_MUTED] = isMuted
-                prefs[KEY_MOTION_PHOTO] = motionPhoto
-                prefs[KEY_PRESERVE_METADATA] = preserveMetadata
-                if (format != null) prefs[KEY_FORMAT] = format
-                prefs[KEY_QUALITY] = quality
-                if (customFileName != null) prefs[KEY_CUSTOM_FILE_NAME] = customFileName else prefs.remove(KEY_CUSTOM_FILE_NAME)
-                if (exportDirectory != null) prefs[KEY_EXPORT_DIRECTORY] = exportDirectory
-                if (customExportTreeUri != null) prefs[KEY_CUSTOM_TREE_URI] = customExportTreeUri else prefs.remove(KEY_CUSTOM_TREE_URI)
-            }
+            val updated =
+                dataStore.edit { prefs ->
+                    prefs[KEY_IS_MUTED] = isMuted
+                    prefs[KEY_MOTION_PHOTO] = motionPhoto
+                    prefs[KEY_PRESERVE_METADATA] = preserveMetadata
+                    if (format != null) prefs[KEY_FORMAT] = format
+                    prefs[KEY_QUALITY] = quality
+                    if (customFileName !=
+                        null
+                    ) {
+                        prefs[KEY_CUSTOM_FILE_NAME] = customFileName
+                    } else {
+                        prefs.remove(KEY_CUSTOM_FILE_NAME)
+                    }
+                    if (exportDirectory != null) prefs[KEY_EXPORT_DIRECTORY] = exportDirectory
+                    if (customExportTreeUri !=
+                        null
+                    ) {
+                        prefs[KEY_CUSTOM_TREE_URI] = customExportTreeUri
+                    } else {
+                        prefs.remove(KEY_CUSTOM_TREE_URI)
+                    }
+                }
             parsePreferences(updated)
         }
     }
@@ -94,7 +108,7 @@ internal class PlayerPreferencesStore(private val dataStore: DataStore<Preferenc
             quality = prefs[KEY_QUALITY] ?: 100,
             customFileName = prefs[KEY_CUSTOM_FILE_NAME],
             exportDirectory = prefs[KEY_EXPORT_DIRECTORY],
-            customExportTreeUri = prefs[KEY_CUSTOM_TREE_URI]
+            customExportTreeUri = prefs[KEY_CUSTOM_TREE_URI],
         )
 
     private companion object {

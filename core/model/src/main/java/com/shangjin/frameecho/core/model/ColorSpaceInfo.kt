@@ -11,7 +11,7 @@ data class ColorSpaceInfo(
     /** Whether the source has HDR static metadata (SMPTE ST 2086) */
     val hasStaticHdrMetadata: Boolean = false,
     /** Whether the source has HDR dynamic metadata (e.g., Dolby Vision RPU) */
-    val hasDynamicHdrMetadata: Boolean = false
+    val hasDynamicHdrMetadata: Boolean = false,
 ) {
     val isHdr: Boolean
         get() = type != ColorSpaceType.SDR
@@ -25,7 +25,7 @@ enum class ColorSpaceType {
     HDR10,
     HDR10_PLUS,
     HLG,
-    DOLBY_VISION
+    DOLBY_VISION,
 }
 
 /**
@@ -34,17 +34,17 @@ enum class ColorSpaceType {
 enum class TransferFunction {
     SRGB,
     LINEAR,
-    PQ,       // Perceptual Quantizer (SMPTE ST 2084) — HDR10, Dolby Vision
-    HLG,      // Hybrid Log-Gamma (ARIB STD-B67)
-    GAMMA_2_2
+    PQ, // Perceptual Quantizer (SMPTE ST 2084) — HDR10, Dolby Vision
+    HLG, // Hybrid Log-Gamma (ARIB STD-B67)
+    GAMMA_2_2,
 }
 
 /**
  * Color gamut / primaries.
  */
 enum class ColorGamut {
-    BT709,     // Standard sRGB / Rec. 709
-    BT2020,    // Wide color gamut for HDR
-    DCI_P3,    // Display P3
-    DISPLAY_P3
+    BT709, // Standard sRGB / Rec. 709
+    BT2020, // Wide color gamut for HDR
+    DCI_P3, // Display P3
+    DISPLAY_P3,
 }

@@ -22,26 +22,26 @@ fun PendingExternalVideoDialog(
     isExportStillRunning: Boolean,
     onSwitchNow: () -> Unit,
     onSwitchAfterExport: () -> Unit,
-    onKeepCurrent: () -> Unit
+    onKeepCurrent: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onKeepCurrent,
         title = {
             Text(
                 text = stringResource(R.string.external_video_export_busy_title),
-                style = MaterialTheme.typography.headlineSmall
+                style = MaterialTheme.typography.headlineSmall,
             )
         },
         text = {
             Text(
                 text = stringResource(R.string.external_video_export_busy_message),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         },
         confirmButton = {
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (isExportStillRunning) {
                     TextButton(onClick = onSwitchAfterExport) {
@@ -57,6 +57,6 @@ fun PendingExternalVideoDialog(
             TextButton(onClick = onKeepCurrent) {
                 Text(stringResource(R.string.external_video_keep_current))
             }
-        }
+        },
     )
 }

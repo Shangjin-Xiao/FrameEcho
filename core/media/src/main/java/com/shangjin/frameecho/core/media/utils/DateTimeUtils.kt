@@ -35,8 +35,10 @@ object DateTimeUtils {
     private val FMT_SPACE_SEP_LOCAL = DateTimeFormatter.ofPattern("yyyy MM dd", Locale.US)
 
     private val FORMATTERS_OFFSET_COMPACT = listOf(FMT_COMPACT_MILLIS_OFFSET)
-    private val FORMATTERS_OFFSET_ISO_MILLIS = listOf(FMT_ISO_MILLIS_OFFSET_NO_COLON, DateTimeFormatter.ISO_OFFSET_DATE_TIME)
-    private val FORMATTERS_OFFSET_ISO_STANDARD = listOf(DateTimeFormatter.ISO_OFFSET_DATE_TIME, FMT_ISO_SECONDS_X, FMT_ISO_OFFSET_NO_COLON)
+    private val FORMATTERS_OFFSET_ISO_MILLIS =
+        listOf(FMT_ISO_MILLIS_OFFSET_NO_COLON, DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+    private val FORMATTERS_OFFSET_ISO_STANDARD =
+        listOf(DateTimeFormatter.ISO_OFFSET_DATE_TIME, FMT_ISO_SECONDS_X, FMT_ISO_OFFSET_NO_COLON)
 
     private val FORMATTERS_LOCAL_ISO_MILLIS = listOf(FMT_ISO_MILLIS_LOCAL)
     private val FORMATTERS_LOCAL_ISO_STANDARD = listOf(FMT_ISO_LOCAL)
@@ -67,9 +69,10 @@ object DateTimeUtils {
     fun convertToExif(isoDate: String): String? {
         if (isoDate.isBlank()) return null
         return when (val parsed = parseDateTime(isoDate)) {
-            is ParsedDateTime.Offset -> EXIF_OUT_FORMATTER.format(
-                parsed.value.atZoneSameInstant(systemZone).toLocalDateTime()
-            )
+            is ParsedDateTime.Offset ->
+                EXIF_OUT_FORMATTER.format(
+                    parsed.value.atZoneSameInstant(systemZone).toLocalDateTime(),
+                )
             is ParsedDateTime.Local -> EXIF_OUT_FORMATTER.format(parsed.value)
             is ParsedDateTime.DateOnly -> EXIF_OUT_FORMATTER.format(parsed.value.atStartOfDay())
             null -> null
@@ -84,16 +87,32 @@ object DateTimeUtils {
         if (dateStr.isBlank()) return null
         return when (val parsed = parseDateTime(dateStr)) {
             is ParsedDateTime.Offset -> parsed.value.toInstant().toEpochMilli()
-            is ParsedDateTime.Local -> parsed.value.atZone(systemZone).toInstant().toEpochMilli()
-            is ParsedDateTime.DateOnly -> parsed.value.atStartOfDay(systemZone).toInstant().toEpochMilli()
+            is ParsedDateTime.Local ->
+                parsed.value
+                    .atZone(systemZone)
+                    .toInstant()
+                    .toEpochMilli()
+            is ParsedDateTime.DateOnly ->
+                parsed.value
+                    .atStartOfDay(systemZone)
+                    .toInstant()
+                    .toEpochMilli()
             null -> null
         }
     }
 
     private sealed class ParsedDateTime {
-        data class Offset(val value: OffsetDateTime) : ParsedDateTime()
-        data class Local(val value: LocalDateTime) : ParsedDateTime()
-        data class DateOnly(val value: LocalDate) : ParsedDateTime()
+        data class Offset(
+            val value: OffsetDateTime,
+        ) : ParsedDateTime()
+
+        data class Local(
+            val value: LocalDateTime,
+        ) : ParsedDateTime()
+
+        data class DateOnly(
+            val value: LocalDate,
+        ) : ParsedDateTime()
     }
 
     private fun parseDateTime(dateStr: String): ParsedDateTime? {
@@ -109,23 +128,25 @@ object DateTimeUtils {
     private fun parseOffsetDateTime(dateStr: String): OffsetDateTime? {
         // Fast path: if there is no timezone/offset indicator after 'T' or space, it's not an OffsetDateTime
         val tIndex = dateStr.indexOf('T').let { if (it < 0) dateStr.indexOf(' ') else it }
-        val hasOffset = if (tIndex >= 0) {
-            val timePart = dateStr.substring(tIndex + 1)
-            timePart.endsWith("Z", ignoreCase = true) || timePart.contains('+') || timePart.contains('-')
-        } else {
-            dateStr.endsWith("Z", ignoreCase = true) || dateStr.contains('+')
-        }
+        val hasOffset =
+            if (tIndex >= 0) {
+                val timePart = dateStr.substring(tIndex + 1)
+                timePart.endsWith("Z", ignoreCase = true) || timePart.contains('+') || timePart.contains('-')
+            } else {
+                dateStr.endsWith("Z", ignoreCase = true) || dateStr.contains('+')
+            }
         if (!hasOffset) return null
 
         val hasColon = dateStr.contains(':')
         val hasHyphen = dateStr.contains('-')
         val hasDot = dateStr.contains('.')
 
-        val formatters = if (hasColon || hasHyphen) {
-            if (hasDot) FORMATTERS_OFFSET_ISO_MILLIS else FORMATTERS_OFFSET_ISO_STANDARD
-        } else {
-            FORMATTERS_OFFSET_COMPACT
-        }
+        val formatters =
+            if (hasColon || hasHyphen) {
+                if (hasDot) FORMATTERS_OFFSET_ISO_MILLIS else FORMATTERS_OFFSET_ISO_STANDARD
+            } else {
+                FORMATTERS_OFFSET_COMPACT
+            }
 
         for (formatter in formatters) {
             val pos = java.text.ParsePosition(0)
@@ -147,17 +168,22 @@ object DateTimeUtils {
 
         // Use heuristics to select a subset of formatters, preventing performance degradation
         // caused by exception handling in sequential parsing loops for invalid/mismatched formats.
-        val formatters = if (hasT) {
-            val hasDot = dateStr.contains('.')
-            val hasHyphen = dateStr.contains('-')
-            if (hasDot) FORMATTERS_LOCAL_ISO_MILLIS
-            else if (hasHyphen) FORMATTERS_LOCAL_ISO_STANDARD
-            else FORMATTERS_LOCAL_COMPACT
-        } else if (hasSpace) {
-            FORMATTERS_LOCAL_SPACE_SEP
-        } else {
-            FORMATTERS_LOCAL_COMPACT_NO_T
-        }
+        val formatters =
+            if (hasT) {
+                val hasDot = dateStr.contains('.')
+                val hasHyphen = dateStr.contains('-')
+                if (hasDot) {
+                    FORMATTERS_LOCAL_ISO_MILLIS
+                } else if (hasHyphen) {
+                    FORMATTERS_LOCAL_ISO_STANDARD
+                } else {
+                    FORMATTERS_LOCAL_COMPACT
+                }
+            } else if (hasSpace) {
+                FORMATTERS_LOCAL_SPACE_SEP
+            } else {
+                FORMATTERS_LOCAL_COMPACT_NO_T
+            }
 
         for (formatter in formatters) {
             val pos = java.text.ParsePosition(0)

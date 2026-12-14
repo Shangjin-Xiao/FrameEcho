@@ -1,12 +1,10 @@
 package com.shangjin.frameecho.app.ui.about
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -40,26 +38,27 @@ fun UpdateDialog(
     releaseInfo: ReleaseInfo,
     onGoToRelease: () -> Unit,
     onIgnoreThisTime: () -> Unit,
-    onIgnorePermanently: () -> Unit
+    onIgnorePermanently: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onIgnoreThisTime,
         title = {
             Text(
                 text = stringResource(R.string.update_available),
-                style = MaterialTheme.typography.headlineSmall
+                style = MaterialTheme.typography.headlineSmall,
             )
         },
         text = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
             ) {
                 Text(
                     text = stringResource(R.string.update_new_version, releaseInfo.versionName),
                     style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
                 )
 
                 if (releaseInfo.body.isNotBlank()) {
@@ -67,13 +66,13 @@ fun UpdateDialog(
                     Text(
                         text = stringResource(R.string.update_release_notes),
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = releaseInfo.body,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -93,6 +92,6 @@ fun UpdateDialog(
                     Text(stringResource(R.string.update_ignore_this_time))
                 }
             }
-        }
+        },
     )
 }

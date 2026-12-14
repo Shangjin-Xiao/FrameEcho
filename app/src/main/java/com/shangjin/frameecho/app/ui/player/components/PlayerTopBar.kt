@@ -32,13 +32,13 @@ fun PlayerTopBar(
     scrollBehavior: TopAppBarScrollBehavior,
     onSelectVideo: () -> Unit,
     onOpenSettings: () -> Unit,
-    onNavigateToAbout: () -> Unit
+    onNavigateToAbout: () -> Unit,
 ) {
     CenterAlignedTopAppBar(
         title = {
             Text(
                 text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.titleLarge
+                style = MaterialTheme.typography.titleLarge,
             )
         },
         actions = {
@@ -46,7 +46,7 @@ fun PlayerTopBar(
                 IconButton(onClick = onSelectVideo) {
                     Icon(
                         Icons.Default.VideoFile,
-                        contentDescription = stringResource(R.string.select_video)
+                        contentDescription = stringResource(R.string.select_video),
                     )
                 }
             }
@@ -55,7 +55,7 @@ fun PlayerTopBar(
                     IconButton(onClick = onOpenSettings) {
                         Icon(
                             Icons.Default.Settings,
-                            contentDescription = stringResource(R.string.export_settings)
+                            contentDescription = stringResource(R.string.export_settings),
                         )
                     }
                 }
@@ -65,16 +65,17 @@ fun PlayerTopBar(
                     IconButton(onClick = onNavigateToAbout) {
                         Icon(
                             Icons.Outlined.Info,
-                            contentDescription = stringResource(R.string.about)
+                            contentDescription = stringResource(R.string.about),
                         )
                     }
                 }
             }
         },
         scrollBehavior = scrollBehavior,
-        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-        )
+        colors =
+            TopAppBarDefaults.centerAlignedTopAppBarColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+                titleContentColor = MaterialTheme.colorScheme.onSurface,
+            ),
     )
 }

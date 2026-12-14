@@ -1,20 +1,20 @@
 package com.shangjin.frameecho.app.ui.about
 
-import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.util.Locale
 
 class AboutLinksTest {
-
     @Test
     fun resolveAboutWebsiteLinks_chineseLocales_routeToChineseSiteAndPrivacy() {
-        val chineseLocales = listOf(
-            Locale.SIMPLIFIED_CHINESE,
-            Locale.TRADITIONAL_CHINESE,
-            Locale.forLanguageTag("zh"),
-            Locale.forLanguageTag("zh-CN"),
-            Locale.forLanguageTag("zh-HK")
-        )
+        val chineseLocales =
+            listOf(
+                Locale.SIMPLIFIED_CHINESE,
+                Locale.TRADITIONAL_CHINESE,
+                Locale.forLanguageTag("zh"),
+                Locale.forLanguageTag("zh-CN"),
+                Locale.forLanguageTag("zh-HK"),
+            )
 
         chineseLocales.forEach { locale ->
             val links = resolveAboutWebsiteLinks(locale)
@@ -27,16 +27,17 @@ class AboutLinksTest {
 
     @Test
     fun resolveAboutWebsiteLinks_nonChineseLocales_routeToEnglishSiteAndPrivacy() {
-        val nonChineseLocales = listOf(
-            Locale.ENGLISH,
-            Locale.US,
-            Locale.forLanguageTag("en"),
-            Locale.forLanguageTag("es"),
-            Locale.forLanguageTag("es-ES"),
-            Locale.JAPANESE,
-            Locale.forLanguageTag("ja"),
-            Locale.FRENCH
-        )
+        val nonChineseLocales =
+            listOf(
+                Locale.ENGLISH,
+                Locale.US,
+                Locale.forLanguageTag("en"),
+                Locale.forLanguageTag("es"),
+                Locale.forLanguageTag("es-ES"),
+                Locale.JAPANESE,
+                Locale.forLanguageTag("ja"),
+                Locale.FRENCH,
+            )
 
         nonChineseLocales.forEach { locale ->
             val links = resolveAboutWebsiteLinks(locale)

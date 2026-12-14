@@ -8,7 +8,6 @@ package com.shangjin.frameecho.core.media.utils
  * [FrameExporter][com.shangjin.frameecho.core.media.export.FrameExporter].
  */
 object ExifUtils {
-
     /**
      * Format a double value as a rational number string for EXIF attributes.
      *

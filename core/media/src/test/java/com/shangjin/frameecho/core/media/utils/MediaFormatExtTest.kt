@@ -7,7 +7,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class MediaFormatExtTest {
-
     @Test
     fun `getIntegerSafe returns value when key exists`() {
         val format = mockk<MediaFormat>()
