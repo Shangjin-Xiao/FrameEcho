@@ -139,6 +139,7 @@ fun PlaybackControls(
     onDragEnded: () -> Unit,
     /** Provides the current scrub state to the parent (thumbnail timeline sync, preview) */
     onScrubStateChanged: (isScrubbing: Boolean, previewPositionMs: Long, isFine: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
     /**
      * Whether a preview frame is currently covering the video surface. While it is, coarse
      * drag movements pre-position the main player only at throttled GOP intervals so the
@@ -162,8 +163,7 @@ fun PlaybackControls(
     /** Optional coordinator hook issuing/deduplicating an exact seek (`fromDragRelease` marks finger-up). */
     onExactSeekTo: ((positionMs: Long, fromDragRelease: Boolean, shouldResumePlayback: Boolean) -> Unit)? = null,
     /** Optional coordinator hook restoring player state when a drag is aborted mid-gesture or disposed. */
-    onScrubModeAborted: ((restoreStartPosition: Boolean) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onScrubModeAborted: ((restoreStartPosition: Boolean) -> Unit)? = null
 ) {
     val hapticFeedback = LocalHapticFeedback.current
     val fineScrubThresholdPx = with(LocalDensity.current) { 24.dp.toPx() }

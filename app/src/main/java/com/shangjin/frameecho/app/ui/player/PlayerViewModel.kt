@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.PlaybackException
@@ -1276,7 +1277,7 @@ class PlayerViewModel : ViewModel() {
 
                     val savedTreeUriStr = persisted.customExportTreeUri
                     val validatedUri = if (!savedTreeUriStr.isNullOrEmpty()) {
-                        val parsed = Uri.parse(savedTreeUriStr)
+                        val parsed = savedTreeUriStr.toUri()
                         val hasPermission = try {
                             context.contentResolver.persistedUriPermissions.any { perm ->
                                 perm.uri == parsed && perm.isWritePermission

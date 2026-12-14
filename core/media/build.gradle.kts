@@ -20,6 +20,12 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    lint {
+        warningsAsErrors = true
+        abortOnError = true
+        lintConfig = rootProject.file("lint.xml")
+    }
 }
 
 dependencies {
