@@ -124,6 +124,19 @@ fun AboutScreen(
     val msgIgnoredVersionTemplate = stringResource(R.string.update_ignored_version)
     val msgCheckFailed = stringResource(R.string.update_check_failed)
     val msgOpenUrlFailed = stringResource(R.string.error_no_app_to_open_media)
+    val openExternalUri: (String) -> Unit = { url ->
+        try {
+            uriHandler.openUri(url)
+        } catch (ignored: ActivityNotFoundException) {
+            scope.launch {
+                snackbarHostState.showSnackbar(msgOpenUrlFailed)
+            }
+        } catch (ignored: IllegalArgumentException) {
+            scope.launch {
+                snackbarHostState.showSnackbar(msgOpenUrlFailed)
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -291,7 +304,7 @@ fun AboutScreen(
                                 )
                             },
                             modifier = Modifier.clickable(role = Role.Button) {
-                                uriHandler.openUri("https://github.com/Shangjin-Xiao")
+                                openExternalUri("https://github.com/Shangjin-Xiao")
                             }
                         )
 
@@ -314,7 +327,7 @@ fun AboutScreen(
                                 )
                             },
                             modifier = Modifier.clickable(role = Role.Button) {
-                                uriHandler.openUri("https://github.com/Shangjin-Xiao/FrameEcho")
+                                openExternalUri("https://github.com/Shangjin-Xiao/FrameEcho")
                             }
                         )
 
@@ -337,7 +350,7 @@ fun AboutScreen(
                                 )
                             },
                             modifier = Modifier.clickable(role = Role.Button) {
-                                uriHandler.openUri(websiteLinks.officialWebsiteUrl)
+                                openExternalUri(websiteLinks.officialWebsiteUrl)
                             }
                         )
 
@@ -360,7 +373,7 @@ fun AboutScreen(
                                 )
                             },
                             modifier = Modifier.clickable(role = Role.Button) {
-                                uriHandler.openUri(websiteLinks.privacyPolicyUrl)
+                                openExternalUri(websiteLinks.privacyPolicyUrl)
                             }
                         )
 
@@ -383,7 +396,7 @@ fun AboutScreen(
                                 )
                             },
                             modifier = Modifier.clickable(role = Role.Button) {
-                                uriHandler.openUri("https://github.com/Shangjin-Xiao/FrameEcho/issues")
+                                openExternalUri("https://github.com/Shangjin-Xiao/FrameEcho/issues")
                             }
                         )
                     }
@@ -445,7 +458,7 @@ fun AboutScreen(
                             )
                         },
                         modifier = Modifier.clickable(role = Role.Button) {
-                            uriHandler.openUri("https://github.com/Shangjin-Xiao/FrameEcho/blob/main/LICENSE")
+                            openExternalUri("https://github.com/Shangjin-Xiao/FrameEcho/blob/main/LICENSE")
                         }
                     )
                 }
@@ -461,17 +474,7 @@ fun AboutScreen(
                 onGoToRelease = {
                     showUpdateDialog = false
                     val targetUrl = UpdateChecker.sanitizeReleaseUrl(currentRelease.htmlUrl)
-                    try {
-                        uriHandler.openUri(targetUrl)
-                    } catch (_: ActivityNotFoundException) {
-                        scope.launch {
-                            snackbarHostState.showSnackbar(msgOpenUrlFailed)
-                        }
-                    } catch (_: IllegalArgumentException) {
-                        scope.launch {
-                            snackbarHostState.showSnackbar(msgOpenUrlFailed)
-                        }
-                    }
+                    openExternalUri(targetUrl)
                 },
                 onIgnoreThisTime = {
                     showUpdateDialog = false
