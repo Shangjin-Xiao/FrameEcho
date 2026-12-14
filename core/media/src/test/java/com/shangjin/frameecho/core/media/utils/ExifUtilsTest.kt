@@ -5,7 +5,6 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ExifUtilsTest {
-
     @Test
     fun `formatRational correctly formats decimals`() {
         assertEquals("125000/10000", ExifUtils.formatRational(12.5))

@@ -16,9 +16,6 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
-import java.io.File
-import java.io.FileNotFoundException
-import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -29,9 +26,11 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.FileNotFoundException
+import javax.xml.parsers.DocumentBuilderFactory
 
 class ExportedMediaDispatcherTest {
-
     @get:Rule
     val tempFolder = TemporaryFolder()
 
@@ -50,28 +49,31 @@ class ExportedMediaDispatcherTest {
         every { Log.e(any(), any<String>(), any()) } returns 0
 
         privateDataDir = tempFolder.newFolder("app_private_data")
-        applicationInfo = ApplicationInfo().apply {
-            dataDir = privateDataDir.absolutePath
-            flags = 0
-        }
+        applicationInfo =
+            ApplicationInfo().apply {
+                dataDir = privateDataDir.absolutePath
+                flags = 0
+            }
 
         resolver = mockk(relaxed = true)
-        activityContext = mockk(relaxed = true) {
-            every { this@mockk.applicationInfo } returns this@ExportedMediaDispatcherTest.applicationInfo
-            every { contentResolver } returns resolver
-            every { dataDir } returns privateDataDir
-            every { filesDir } returns File(privateDataDir, "files")
-            every { cacheDir } returns File(privateDataDir, "cache")
-            every { packageName } returns "com.shangjin.frameecho"
-        }
-        appContext = mockk(relaxed = true) {
-            every { this@mockk.applicationInfo } returns this@ExportedMediaDispatcherTest.applicationInfo
-            every { contentResolver } returns resolver
-            every { dataDir } returns privateDataDir
-            every { filesDir } returns File(privateDataDir, "files")
-            every { cacheDir } returns File(privateDataDir, "cache")
-            every { packageName } returns "com.shangjin.frameecho"
-        }
+        activityContext =
+            mockk(relaxed = true) {
+                every { this@mockk.applicationInfo } returns this@ExportedMediaDispatcherTest.applicationInfo
+                every { contentResolver } returns resolver
+                every { dataDir } returns privateDataDir
+                every { filesDir } returns File(privateDataDir, "files")
+                every { cacheDir } returns File(privateDataDir, "cache")
+                every { packageName } returns "com.shangjin.frameecho"
+            }
+        appContext =
+            mockk(relaxed = true) {
+                every { this@mockk.applicationInfo } returns this@ExportedMediaDispatcherTest.applicationInfo
+                every { contentResolver } returns resolver
+                every { dataDir } returns privateDataDir
+                every { filesDir } returns File(privateDataDir, "files")
+                every { cacheDir } returns File(privateDataDir, "cache")
+                every { packageName } returns "com.shangjin.frameecho"
+            }
     }
 
     @After
@@ -87,9 +89,10 @@ class ExportedMediaDispatcherTest {
         val externalPhoto = tempFolder.newFile("IMG_20261127.jpg")
 
         val sendIntent = mockk<Intent>(relaxed = true)
-        val chooserIntent = mockk<Intent>(relaxed = true) {
-            every { clipData } returns null
-        }
+        val chooserIntent =
+            mockk<Intent>(relaxed = true) {
+                every { clipData } returns null
+            }
         val clipData = mockk<ClipData>(relaxed = true)
         var capturedAction: String? = null
         var capturedClipLabel: CharSequence? = null
@@ -98,32 +101,34 @@ class ExportedMediaDispatcherTest {
         var chooserTarget: Intent? = null
         var chooserTitleSeen: CharSequence? = null
 
-        val dispatcher = ExportedMediaDispatcher(
-            uriParser = { if (it == rawUri) uri else null },
-            fdPathResolver = { externalPhoto.absolutePath },
-            intentFactory = { action ->
-                capturedAction = action
-                sendIntent
-            },
-            clipDataFactory = { label, mimeTypes, itemUri ->
-                capturedClipLabel = label
-                capturedClipMimeTypes = mimeTypes
-                capturedClipUri = itemUri
-                clipData
-            },
-            chooserFactory = { target, title ->
-                chooserTarget = target
-                chooserTitleSeen = title
-                chooserIntent
-            }
-        )
+        val dispatcher =
+            ExportedMediaDispatcher(
+                uriParser = { if (it == rawUri) uri else null },
+                fdPathResolver = { externalPhoto.absolutePath },
+                intentFactory = { action ->
+                    capturedAction = action
+                    sendIntent
+                },
+                clipDataFactory = { label, mimeTypes, itemUri ->
+                    capturedClipLabel = label
+                    capturedClipMimeTypes = mimeTypes
+                    capturedClipUri = itemUri
+                    clipData
+                },
+                chooserFactory = { target, title ->
+                    chooserTarget = target
+                    chooserTitleSeen = title
+                    chooserIntent
+                },
+            )
 
-        val outcome = dispatcher.share(
-            context = activityContext,
-            outputPath = rawUri,
-            mimeType = "image/jpeg",
-            chooserTitle = "分享截取画面"
-        )
+        val outcome =
+            dispatcher.share(
+                context = activityContext,
+                outputPath = rawUri,
+                mimeType = "image/jpeg",
+                chooserTitle = "分享截取画面",
+            )
 
         assertEquals(ExportedMediaActionResult.SUCCESS, outcome)
         assertEquals(Intent.ACTION_SEND, capturedAction)
@@ -150,41 +155,45 @@ class ExportedMediaDispatcherTest {
     @Test
     fun `view builds ACTION_VIEW with setDataAndType, ClipData, read grant, and wraps in chooser with NEW_TASK on non-Activity context`() {
         val rawUri = "content://com.android.externalstorage.documents/document/primary%3APictures%2FMVIMG_1.jpg"
-        val uri = createContentUri(
-            authority = "com.android.externalstorage.documents",
-            path = "/document/primary:Pictures/MVIMG_1.jpg"
-        )
+        val uri =
+            createContentUri(
+                authority = "com.android.externalstorage.documents",
+                path = "/document/primary:Pictures/MVIMG_1.jpg",
+            )
         val afd = mockReadableDescriptor(uri)
         val externalPhoto = tempFolder.newFile("MVIMG_1.jpg")
 
         val viewIntent = mockk<Intent>(relaxed = true)
-        val chooserIntent = mockk<Intent>(relaxed = true) {
-            every { clipData } returns null
-        }
+        val chooserIntent =
+            mockk<Intent>(relaxed = true) {
+                every { clipData } returns null
+            }
         val clipData = mockk<ClipData>(relaxed = true)
         var capturedAction: String? = null
         var chooserTarget: Intent? = null
 
-        val dispatcher = ExportedMediaDispatcher(
-            uriParser = { if (it == rawUri) uri else null },
-            fdPathResolver = { externalPhoto.absolutePath },
-            intentFactory = { action ->
-                capturedAction = action
-                viewIntent
-            },
-            clipDataFactory = { _, _, _ -> clipData },
-            chooserFactory = { target, _ ->
-                chooserTarget = target
-                chooserIntent
-            }
-        )
+        val dispatcher =
+            ExportedMediaDispatcher(
+                uriParser = { if (it == rawUri) uri else null },
+                fdPathResolver = { externalPhoto.absolutePath },
+                intentFactory = { action ->
+                    capturedAction = action
+                    viewIntent
+                },
+                clipDataFactory = { _, _, _ -> clipData },
+                chooserFactory = { target, _ ->
+                    chooserTarget = target
+                    chooserIntent
+                },
+            )
 
-        val outcome = dispatcher.view(
-            context = appContext,
-            outputPath = rawUri,
-            mimeType = "image/jpeg",
-            chooserTitle = "查看截取画面"
-        )
+        val outcome =
+            dispatcher.view(
+                context = appContext,
+                outputPath = rawUri,
+                mimeType = "image/jpeg",
+                chooserTitle = "查看截取画面",
+            )
 
         assertEquals(ExportedMediaActionResult.SUCCESS, outcome)
         assertEquals(Intent.ACTION_VIEW, capturedAction)
@@ -212,45 +221,47 @@ class ExportedMediaDispatcherTest {
         val symlinkRawUri = "content://evil.provider/export/1"
         val symlinkUri = createContentUri(authority = "evil.provider", path = "/export/1")
         mockReadableDescriptor(symlinkUri)
-        val secretInternalFile = File(privateDataDir, "datastore/preferences.preferences_pb").apply {
-            parentFile?.mkdirs()
-            writeText("secret")
-        }
+        val secretInternalFile =
+            File(privateDataDir, "datastore/preferences.preferences_pb").apply {
+                parentFile?.mkdirs()
+                writeText("secret")
+            }
 
-        val dispatcher = ExportedMediaDispatcher(
-            uriParser = { raw ->
-                when (raw) {
-                    deletedRawUri -> deletedUri
-                    fileRawUri -> fileSchemeUri
-                    symlinkRawUri -> symlinkUri
-                    else -> null
-                }
-            },
-            fdPathResolver = { secretInternalFile.absolutePath },
-            intentFactory = { mockk(relaxed = true) },
-            clipDataFactory = { _, _, _ -> mockk(relaxed = true) },
-            chooserFactory = { _, _ -> mockk(relaxed = true) }
-        )
+        val dispatcher =
+            ExportedMediaDispatcher(
+                uriParser = { raw ->
+                    when (raw) {
+                        deletedRawUri -> deletedUri
+                        fileRawUri -> fileSchemeUri
+                        symlinkRawUri -> symlinkUri
+                        else -> null
+                    }
+                },
+                fdPathResolver = { secretInternalFile.absolutePath },
+                intentFactory = { mockk(relaxed = true) },
+                clipDataFactory = { _, _, _ -> mockk(relaxed = true) },
+                chooserFactory = { _, _ -> mockk(relaxed = true) },
+            )
 
         assertEquals(
             ExportedMediaActionResult.FILE_UNAVAILABLE,
-            dispatcher.share(activityContext, "", "image/jpeg")
+            dispatcher.share(activityContext, "", "image/jpeg"),
         )
         assertEquals(
             ExportedMediaActionResult.FILE_UNAVAILABLE,
-            dispatcher.share(activityContext, deletedRawUri, "image/jpeg")
+            dispatcher.share(activityContext, deletedRawUri, "image/jpeg"),
         )
         assertEquals(
             ExportedMediaActionResult.FILE_UNAVAILABLE,
-            dispatcher.view(activityContext, deletedRawUri, "image/jpeg")
+            dispatcher.view(activityContext, deletedRawUri, "image/jpeg"),
         )
         assertEquals(
             ExportedMediaActionResult.FILE_UNAVAILABLE,
-            dispatcher.share(activityContext, fileRawUri, "image/jpeg")
+            dispatcher.share(activityContext, fileRawUri, "image/jpeg"),
         )
         assertEquals(
             ExportedMediaActionResult.FILE_UNAVAILABLE,
-            dispatcher.share(activityContext, symlinkRawUri, "image/jpeg")
+            dispatcher.share(activityContext, symlinkRawUri, "image/jpeg"),
         )
 
         verify(exactly = 0) { activityContext.startActivity(any()) }
@@ -264,53 +275,56 @@ class ExportedMediaDispatcherTest {
         val externalPhoto = tempFolder.newFile("IMG_300.jpg")
         val chooserIntent = mockk<Intent>(relaxed = true)
 
-        val dispatcher = ExportedMediaDispatcher(
-            uriParser = { uri },
-            fdPathResolver = { externalPhoto.absolutePath },
-            intentFactory = { mockk(relaxed = true) },
-            clipDataFactory = { _, _, _ -> mockk(relaxed = true) },
-            chooserFactory = { _, _ -> chooserIntent }
-        )
+        val dispatcher =
+            ExportedMediaDispatcher(
+                uriParser = { uri },
+                fdPathResolver = { externalPhoto.absolutePath },
+                intentFactory = { mockk(relaxed = true) },
+                clipDataFactory = { _, _, _ -> mockk(relaxed = true) },
+                chooserFactory = { _, _ -> chooserIntent },
+            )
 
         every { activityContext.startActivity(chooserIntent) } throws ActivityNotFoundException("No chooser")
         assertEquals(
             ExportedMediaActionResult.NO_APP_AVAILABLE,
-            dispatcher.share(activityContext, rawUri, "image/jpeg")
+            dispatcher.share(activityContext, rawUri, "image/jpeg"),
         )
         assertEquals(
             ExportedMediaActionResult.NO_APP_AVAILABLE,
-            dispatcher.view(activityContext, rawUri, "image/jpeg")
+            dispatcher.view(activityContext, rawUri, "image/jpeg"),
         )
 
         every { activityContext.startActivity(chooserIntent) } throws SecurityException("Grant revoked")
         assertEquals(
             ExportedMediaActionResult.FILE_UNAVAILABLE,
-            dispatcher.share(activityContext, rawUri, "image/jpeg")
+            dispatcher.share(activityContext, rawUri, "image/jpeg"),
         )
         assertEquals(
             ExportedMediaActionResult.FILE_UNAVAILABLE,
-            dispatcher.view(activityContext, rawUri, "image/jpeg")
+            dispatcher.view(activityContext, rawUri, "image/jpeg"),
         )
     }
 
     @Test
     fun `all locale strings xml files contain complete non-blank share, view, thumbnail, and error resources`() {
-        val requiredKeys = listOf(
-            "snackbar_action_share",
-            "snackbar_action_view",
-            "share_captured_frame",
-            "view_captured_frame",
-            "captured_frame_thumbnail",
-            "motion_photo_badge",
-            "error_exported_file_unavailable",
-            "error_no_app_to_open_media"
-        )
+        val requiredKeys =
+            listOf(
+                "snackbar_action_share",
+                "snackbar_action_view",
+                "share_captured_frame",
+                "view_captured_frame",
+                "captured_frame_thumbnail",
+                "motion_photo_badge",
+                "error_exported_file_unavailable",
+                "error_no_app_to_open_media",
+            )
         val localeDirs = listOf("values", "values-zh-rCN", "values-ja", "values-es")
 
-        val resRoot = sequenceOf(
-            File("src/main/res"),
-            File("app/src/main/res")
-        ).firstOrNull { it.isDirectory }
+        val resRoot =
+            sequenceOf(
+                File("src/main/res"),
+                File("app/src/main/res"),
+            ).firstOrNull { it.isDirectory }
         assertNotNull("Could not locate app/src/main/res directory", resRoot)
 
         val dbFactory = DocumentBuilderFactory.newInstance()
@@ -331,7 +345,7 @@ class ExportedMediaDispatcherTest {
                 val value = entries[key]
                 assertTrue(
                     "Missing or blank string '$key' in $localeDir/strings.xml",
-                    !value.isNullOrBlank()
+                    !value.isNullOrBlank(),
                 )
             }
         }
@@ -340,22 +354,22 @@ class ExportedMediaDispatcherTest {
     private fun createContentUri(
         scheme: String = ContentResolver.SCHEME_CONTENT,
         authority: String = "media",
-        path: String = "/external/images/media/1"
-    ): Uri {
-        return mockk(relaxed = true) {
+        path: String = "/external/images/media/1",
+    ): Uri =
+        mockk(relaxed = true) {
             every { this@mockk.scheme } returns scheme
             every { this@mockk.authority } returns authority
             every { this@mockk.path } returns path
         }
-    }
 
     private fun mockReadableDescriptor(
         uri: Uri,
-        pfd: ParcelFileDescriptor = mockk(relaxed = true)
+        pfd: ParcelFileDescriptor = mockk(relaxed = true),
     ): AssetFileDescriptor {
-        val afd = mockk<AssetFileDescriptor>(relaxed = true) {
-            every { parcelFileDescriptor } returns pfd
-        }
+        val afd =
+            mockk<AssetFileDescriptor>(relaxed = true) {
+                every { parcelFileDescriptor } returns pfd
+            }
         every { resolver.openAssetFileDescriptor(uri, "r") } returns afd
         return afd
     }

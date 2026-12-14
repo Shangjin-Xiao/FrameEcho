@@ -10,14 +10,12 @@ import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import io.mockk.verify
 import org.junit.After
-import org.junit.Before
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 class MetadataWriterTest {
-
     @Before
     fun setup() {
         mockkStatic(Log::class)
@@ -35,11 +33,12 @@ class MetadataWriterTest {
     fun `sanitizes make and model attributes before writing to EXIF`() {
         // Arrange
         val maliciousMake = "Sony\nCamera" // Has newline
-        val longModel = "b".repeat(200)   // Exceeds 100 chars
-        val metadata = VideoMetadata(
-            make = maliciousMake,
-            model = longModel
-        )
+        val longModel = "b".repeat(200) // Exceeds 100 chars
+        val metadata =
+            VideoMetadata(
+                make = maliciousMake,
+                model = longModel,
+            )
 
         val exif = mockk<ExifInterface>(relaxed = true)
 
@@ -61,11 +60,12 @@ class MetadataWriterTest {
         // Create a very long string (200 chars)
         val longCodec = "a".repeat(200)
 
-        val metadata = VideoMetadata(
-            sourceFileName = maliciousFileName,
-            codec = longCodec,
-            frameRate = 30.0f
-        )
+        val metadata =
+            VideoMetadata(
+                sourceFileName = maliciousFileName,
+                codec = longCodec,
+                frameRate = 30.0f,
+            )
 
         // Act
         val comment = MetadataWriter.buildUserComment(metadata)

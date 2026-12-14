@@ -18,7 +18,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.inspector.FrameExtractor as Media3FrameExtractor
 import com.google.common.util.concurrent.ListenableFuture
 import com.shangjin.frameecho.core.media.colorspace.ColorSpaceDetector
 import com.shangjin.frameecho.core.media.colorspace.HdrToneMapper
@@ -28,6 +27,14 @@ import com.shangjin.frameecho.core.media.utils.getIntegerOrNullSafe
 import com.shangjin.frameecho.core.model.CapturedFrame
 import com.shangjin.frameecho.core.model.ColorSpaceInfo
 import com.shangjin.frameecho.core.model.VideoMetadata
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.ExecutionException
@@ -37,14 +44,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
+import androidx.media3.inspector.FrameExtractor as Media3FrameExtractor
 
 /**
  * Pull-based dynamic cursor for single-session progressive thumbnail extraction.
@@ -78,13 +78,14 @@ fun interface ThumbnailCursor {
  */
 class FrameExtractor(
     private val context: Context,
-    private val sdkInt: Int = Build.VERSION.SDK_INT
+    private val sdkInt: Int = Build.VERSION.SDK_INT,
 ) {
     companion object {
         const val DEFAULT_THUMBNAIL_CHUNK_SIZE = 8
         const val DEFAULT_PREVIEW_SHORT_SIDE_PX = 160
         private const val MAX_PREVIEW_LONG_SIDE_PX = 640
         private const val MAX_THUMBNAIL_DIMENSION = 240
+
         // Fits the timeline's 150 thumbnails at 120 x 240, including portrait videos.
         private const val MAX_THUMBNAIL_BATCH_PIXELS = 4_500_000L
         private const val MAX_THUMBNAIL_COUNT = 150
@@ -96,20 +97,24 @@ class FrameExtractor(
         val seekParameters: SeekParameters,
         val extractHdrFrames: Boolean,
         val targetWidth: Int? = null,
-        val targetHeight: Int? = null
+        val targetHeight: Int? = null,
     )
 
     internal interface Media3FrameSession : AutoCloseable {
         suspend fun extractFrame(positionMs: Long): Bitmap?
+
         override fun close()
     }
 
-    private data class CacheKey(val uri: String, val generation: Long)
+    private data class CacheKey(
+        val uri: String,
+        val generation: Long,
+    )
 
     private data class ResolvedColorSpace(
         val colorSpace: ColorSpaceInfo,
         val mediaFormat: MediaFormat?,
-        val fetchedTrackFormat: Boolean
+        val fetchedTrackFormat: Boolean,
     )
 
     private val cacheGeneration = AtomicLong(0L)
@@ -119,7 +124,7 @@ class FrameExtractor(
 
     private class HdrSessionHandle(
         val key: CacheKey,
-        val session: Media3FrameSession
+        val session: Media3FrameSession,
     ) {
         // Guarded by sessionLock: 1 for activeHdrCaptureHandle slot + 1 per active borrow.
         var refCount: Int = 1
@@ -133,6 +138,7 @@ class FrameExtractor(
     private var cachedColorSpace: Pair<CacheKey, ColorSpaceInfo>? = null
 
     private var activeHdrCaptureHandle: HdrSessionHandle? = null
+
     // Guarded by sessionLock: incremented on every releaseSession() so an in-progress
     // acquireHdrCaptureSession cannot cache a session after releaseSession() / onCleared() ran.
     private var sessionEpoch: Long = 0L
@@ -163,10 +169,11 @@ class FrameExtractor(
      * that extraction finishes or cancels so `getFrame()` never races a concurrent `close()`.
      */
     fun releaseSession() {
-        val sessionToClose = synchronized(sessionLock) {
-            sessionEpoch += 1L
-            dropSlotRefLocked(activeHdrCaptureHandle)
-        }
+        val sessionToClose =
+            synchronized(sessionLock) {
+                sessionEpoch += 1L
+                dropSlotRefLocked(activeHdrCaptureHandle)
+            }
         sessionToClose?.closeQuietly()
     }
 
@@ -195,37 +202,40 @@ class FrameExtractor(
      */
     suspend fun createPreviewThumbnail(
         source: Bitmap,
-        targetShortSidePx: Int = DEFAULT_PREVIEW_SHORT_SIDE_PX
-    ): Bitmap? = withContext(Dispatchers.Default) {
-        createPreviewThumbnailSync(source, targetShortSidePx)
-    }
+        targetShortSidePx: Int = DEFAULT_PREVIEW_SHORT_SIDE_PX,
+    ): Bitmap? =
+        withContext(Dispatchers.Default) {
+            createPreviewThumbnailSync(source, targetShortSidePx)
+        }
 
     internal fun createPreviewThumbnailSync(
         source: Bitmap,
-        targetShortSidePx: Int = DEFAULT_PREVIEW_SHORT_SIDE_PX
+        targetShortSidePx: Int = DEFAULT_PREVIEW_SHORT_SIDE_PX,
     ): Bitmap? {
         if (source.isRecycled || targetShortSidePx <= 0) return null
         val srcWidth = source.width
         val srcHeight = source.height
         if (srcWidth <= 0 || srcHeight <= 0) return null
 
-        val (targetWidth, targetHeight) = previewThumbnailDimensions(
-            sourceWidth = srcWidth,
-            sourceHeight = srcHeight,
-            targetShortSidePx = targetShortSidePx
-        )
+        val (targetWidth, targetHeight) =
+            previewThumbnailDimensions(
+                sourceWidth = srcWidth,
+                sourceHeight = srcHeight,
+                targetShortSidePx = targetShortSidePx,
+            )
 
         var softSource: Bitmap? = null
         return try {
-            val working = if (source.config != Bitmap.Config.ARGB_8888) {
-                val copied = source.copy(Bitmap.Config.ARGB_8888, false) ?: return null
-                if (copied !== source) {
-                    softSource = copied
+            val working =
+                if (source.config != Bitmap.Config.ARGB_8888) {
+                    val copied = source.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+                    if (copied !== source) {
+                        softSource = copied
+                    }
+                    copied
+                } else {
+                    source
                 }
-                copied
-            } else {
-                source
-            }
 
             val scaled = working.scale(targetWidth, targetHeight, true)
             when {
@@ -252,21 +262,23 @@ class FrameExtractor(
     internal fun previewThumbnailDimensions(
         sourceWidth: Int,
         sourceHeight: Int,
-        targetShortSidePx: Int = DEFAULT_PREVIEW_SHORT_SIDE_PX
+        targetShortSidePx: Int = DEFAULT_PREVIEW_SHORT_SIDE_PX,
     ): Pair<Int, Int> {
         val shortSide = minOf(sourceWidth, sourceHeight)
         val longSide = maxOf(sourceWidth, sourceHeight)
         val maxLongSidePx = maxOf(targetShortSidePx, MAX_PREVIEW_LONG_SIDE_PX)
-        val shortScale = if (shortSide > targetShortSidePx) {
-            targetShortSidePx.toDouble() / shortSide.toDouble()
-        } else {
-            1.0
-        }
-        val scale = if (longSide * shortScale > maxLongSidePx) {
-            minOf(1.0, shortScale, maxLongSidePx.toDouble() / longSide.toDouble())
-        } else {
-            minOf(1.0, shortScale)
-        }
+        val shortScale =
+            if (shortSide > targetShortSidePx) {
+                targetShortSidePx.toDouble() / shortSide.toDouble()
+            } else {
+                1.0
+            }
+        val scale =
+            if (longSide * shortScale > maxLongSidePx) {
+                minOf(1.0, shortScale, maxLongSidePx.toDouble() / longSide.toDouble())
+            } else {
+                minOf(1.0, shortScale)
+            }
         return (sourceWidth * scale).roundToInt().coerceAtLeast(1) to
             (sourceHeight * scale).roundToInt().coerceAtLeast(1)
     }
@@ -286,7 +298,7 @@ class FrameExtractor(
      */
     suspend fun extractFrame(
         videoUri: Uri,
-        timestampUs: Long
+        timestampUs: Long,
     ): Bitmap? {
         val startGeneration = cacheGeneration.get()
         val resolved = resolveColorSpace(videoUri, startGeneration)
@@ -296,7 +308,7 @@ class FrameExtractor(
             return useRetriever(
                 videoUri,
                 null,
-                "Failed to extract frame at $timestampUs"
+                "Failed to extract frame at $timestampUs",
             ) { retriever ->
                 extractFrameInternal(retriever, timestampUs)
             }
@@ -310,16 +322,18 @@ class FrameExtractor(
         return useRetriever(
             videoUri,
             null,
-            "Failed to extract frame at $timestampUs"
+            "Failed to extract frame at $timestampUs",
         ) { retriever ->
-            val rawBitmap = extractHdrFallbackFrameInternal(retriever, timestampUs)
-                ?: return@useRetriever null
+            val rawBitmap =
+                extractHdrFallbackFrameInternal(retriever, timestampUs)
+                    ?: return@useRetriever null
             try {
-                val mapped = HdrToneMapper.process(
-                    bitmap = rawBitmap,
-                    colorSpaceInfo = colorSpace,
-                    isAlreadyToneMapped = false
-                )
+                val mapped =
+                    HdrToneMapper.process(
+                        bitmap = rawBitmap,
+                        colorSpaceInfo = colorSpace,
+                        isAlreadyToneMapped = false,
+                    )
                 if (mapped !== rawBitmap) {
                     releaseBitmap(rawBitmap)
                 }
@@ -350,7 +364,7 @@ class FrameExtractor(
      */
     suspend fun extractFrameWithInfo(
         videoUri: Uri,
-        timestampUs: Long
+        timestampUs: Long,
     ): Pair<Bitmap, CapturedFrame>? {
         val startGeneration = cacheGeneration.get()
         val cacheKey = CacheKey(videoUri.toString(), startGeneration)
@@ -361,21 +375,23 @@ class FrameExtractor(
             val gpuBitmap = extractHdrFrameViaMedia3(videoUri, timestampUs, startGeneration)
             if (gpuBitmap != null) {
                 try {
-                    val metadata = resolveMetadataWithoutRetriever(
-                        videoUri = videoUri,
-                        cacheKey = cacheKey,
-                        startGeneration = startGeneration,
-                        preloadedFormat = resolved.mediaFormat,
-                        alreadyFetchedFormat = resolved.fetchedTrackFormat
-                    )
-                    val frame = CapturedFrame(
-                        timestampUs = timestampUs,
-                        width = gpuBitmap.width,
-                        height = gpuBitmap.height,
-                        colorSpace = colorSpace,
-                        metadata = metadata,
-                        isToneMapped = true
-                    )
+                    val metadata =
+                        resolveMetadataWithoutRetriever(
+                            videoUri = videoUri,
+                            cacheKey = cacheKey,
+                            startGeneration = startGeneration,
+                            preloadedFormat = resolved.mediaFormat,
+                            alreadyFetchedFormat = resolved.fetchedTrackFormat,
+                        )
+                    val frame =
+                        CapturedFrame(
+                            timestampUs = timestampUs,
+                            width = gpuBitmap.width,
+                            height = gpuBitmap.height,
+                            colorSpace = colorSpace,
+                            metadata = metadata,
+                            isToneMapped = true,
+                        )
                     return Pair(gpuBitmap, frame)
                 } catch (t: Throwable) {
                     releaseBitmap(gpuBitmap)
@@ -387,31 +403,34 @@ class FrameExtractor(
         return useRetriever(
             videoUri,
             null,
-            "Failed to extract frame with info"
+            "Failed to extract frame with info",
         ) { retriever ->
-            val bitmap = if (colorSpace.isHdr) {
-                extractHdrFallbackFrameInternal(retriever, timestampUs)
-            } else {
-                extractFrameInternal(retriever, timestampUs)
-            } ?: return@useRetriever null
+            val bitmap =
+                if (colorSpace.isHdr) {
+                    extractHdrFallbackFrameInternal(retriever, timestampUs)
+                } else {
+                    extractFrameInternal(retriever, timestampUs)
+                } ?: return@useRetriever null
 
-            val metadata = resolveMetadataWithRetriever(
-                videoUri = videoUri,
-                retriever = retriever,
-                cacheKey = cacheKey,
-                startGeneration = startGeneration,
-                preloadedFormat = resolved.mediaFormat,
-                alreadyFetchedFormat = resolved.fetchedTrackFormat
-            )
+            val metadata =
+                resolveMetadataWithRetriever(
+                    videoUri = videoUri,
+                    retriever = retriever,
+                    cacheKey = cacheKey,
+                    startGeneration = startGeneration,
+                    preloadedFormat = resolved.mediaFormat,
+                    alreadyFetchedFormat = resolved.fetchedTrackFormat,
+                )
 
-            val frame = CapturedFrame(
-                timestampUs = timestampUs,
-                width = bitmap.width,
-                height = bitmap.height,
-                colorSpace = colorSpace,
-                metadata = metadata,
-                isToneMapped = false
-            )
+            val frame =
+                CapturedFrame(
+                    timestampUs = timestampUs,
+                    width = bitmap.width,
+                    height = bitmap.height,
+                    colorSpace = colorSpace,
+                    metadata = metadata,
+                    isToneMapped = false,
+                )
 
             Pair(bitmap, frame)
         }
@@ -432,7 +451,7 @@ class FrameExtractor(
     suspend fun extractThumbnail(
         videoUri: Uri,
         timestampUs: Long,
-        targetWidth: Int
+        targetWidth: Int,
     ): Bitmap? {
         if (targetWidth <= 0) return null
         val startGeneration = cacheGeneration.get()
@@ -445,12 +464,13 @@ class FrameExtractor(
                 val (videoWidth, videoHeight) = dims
                 if (videoWidth <= 0 || videoHeight <= 0) return null
                 val (width, height) = thumbnailDimensions(videoWidth, videoHeight, targetWidth)
-                val gpuThumb = extractHdrThumbnailViaMedia3Single(
-                    videoUri = videoUri,
-                    timestampUs = timestampUs,
-                    width = width,
-                    height = height
-                )
+                val gpuThumb =
+                    extractHdrThumbnailViaMedia3Single(
+                        videoUri = videoUri,
+                        timestampUs = timestampUs,
+                        width = width,
+                        height = height,
+                    )
                 if (gpuThumb != null) {
                     return gpuThumb
                 }
@@ -460,24 +480,29 @@ class FrameExtractor(
         return useRetriever(
             videoUri,
             null,
-            "Failed to extract thumbnail at $timestampUs"
+            "Failed to extract thumbnail at $timestampUs",
         ) { retriever ->
-            val videoWidth = retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
-            )?.toIntOrNull() ?: return@useRetriever null
-            val videoHeight = retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
-            )?.toIntOrNull() ?: return@useRetriever null
+            val videoWidth =
+                retriever
+                    .extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH,
+                    )?.toIntOrNull() ?: return@useRetriever null
+            val videoHeight =
+                retriever
+                    .extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT,
+                    )?.toIntOrNull() ?: return@useRetriever null
 
             if (videoWidth <= 0 || videoHeight <= 0) return@useRetriever null
 
             val (width, height) = thumbnailDimensions(videoWidth, videoHeight, targetWidth)
 
-            val rawThumb = if (colorSpace.isHdr) {
-                extractHdrFallbackThumbnailInternal(retriever, timestampUs, width, height)
-            } else {
-                extractThumbnailInternal(retriever, timestampUs, width, height)
-            } ?: return@useRetriever null
+            val rawThumb =
+                if (colorSpace.isHdr) {
+                    extractHdrFallbackThumbnailInternal(retriever, timestampUs, width, height)
+                } else {
+                    extractThumbnailInternal(retriever, timestampUs, width, height)
+                } ?: return@useRetriever null
             toneMapThumbnailIfHdr(rawThumb, colorSpace)
         }
     }
@@ -491,7 +516,7 @@ class FrameExtractor(
     suspend fun extractThumbnails(
         videoUri: Uri,
         timestampsUs: List<Long>,
-        targetWidth: Int
+        targetWidth: Int,
     ): List<Pair<Long, Bitmap>> {
         require(targetWidth > 0) { "targetWidth must be positive, was $targetWidth" }
         currentCoroutineContext().ensureActive()
@@ -505,19 +530,21 @@ class FrameExtractor(
                 val (videoWidth, videoHeight) = dims
                 if (videoWidth <= 0 || videoHeight <= 0) return emptyList()
                 val (width, height) = thumbnailDimensions(videoWidth, videoHeight, targetWidth)
-                val maxCount = minOf(
-                    MAX_THUMBNAIL_COUNT,
-                    (MAX_THUMBNAIL_BATCH_PIXELS / (width.toLong() * height)).toInt()
-                )
+                val maxCount =
+                    minOf(
+                        MAX_THUMBNAIL_COUNT,
+                        (MAX_THUMBNAIL_BATCH_PIXELS / (width.toLong() * height)).toInt(),
+                    )
                 if (maxCount <= 0) return emptyList()
                 val limit = minOf(timestampsUs.size, maxCount)
-                val gpuResults = extractHdrThumbnailsBatchViaMedia3(
-                    videoUri = videoUri,
-                    timestampsUs = timestampsUs,
-                    limit = limit,
-                    width = width,
-                    height = height
-                )
+                val gpuResults =
+                    extractHdrThumbnailsBatchViaMedia3(
+                        videoUri = videoUri,
+                        timestampsUs = timestampsUs,
+                        limit = limit,
+                        width = width,
+                        height = height,
+                    )
                 if (gpuResults != null) {
                     return gpuResults
                 }
@@ -527,23 +554,28 @@ class FrameExtractor(
         return useRetriever(
             videoUri,
             emptyList(),
-            "Failed to extract thumbnails"
+            "Failed to extract thumbnails",
         ) { retriever ->
-            val videoWidth = retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
-            )?.toIntOrNull() ?: return@useRetriever emptyList()
-            val videoHeight = retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
-            )?.toIntOrNull() ?: return@useRetriever emptyList()
+            val videoWidth =
+                retriever
+                    .extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH,
+                    )?.toIntOrNull() ?: return@useRetriever emptyList()
+            val videoHeight =
+                retriever
+                    .extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT,
+                    )?.toIntOrNull() ?: return@useRetriever emptyList()
 
             if (videoWidth <= 0 || videoHeight <= 0) return@useRetriever emptyList()
 
             val (width, height) = thumbnailDimensions(videoWidth, videoHeight, targetWidth)
             // Bound the batch before decoding or allocating any thumbnail bitmaps.
-            val maxCount = minOf(
-                MAX_THUMBNAIL_COUNT,
-                (MAX_THUMBNAIL_BATCH_PIXELS / (width.toLong() * height)).toInt()
-            )
+            val maxCount =
+                minOf(
+                    MAX_THUMBNAIL_COUNT,
+                    (MAX_THUMBNAIL_BATCH_PIXELS / (width.toLong() * height)).toInt(),
+                )
             if (maxCount <= 0) return@useRetriever emptyList()
 
             val limit = minOf(timestampsUs.size, maxCount)
@@ -552,11 +584,12 @@ class FrameExtractor(
                 for (i in 0 until limit) {
                     currentCoroutineContext().ensureActive()
                     val ts = timestampsUs[i]
-                    val rawThumb = if (colorSpace.isHdr) {
-                        extractHdrFallbackThumbnailInternal(retriever, ts, width, height)
-                    } else {
-                        extractThumbnailInternal(retriever, ts, width, height)
-                    }
+                    val rawThumb =
+                        if (colorSpace.isHdr) {
+                            extractHdrFallbackThumbnailInternal(retriever, ts, width, height)
+                        } else {
+                            extractThumbnailInternal(retriever, ts, width, height)
+                        }
                     val bitmap = rawThumb?.let { toneMapThumbnailIfHdr(it, colorSpace) }
                     if (bitmap != null) {
                         results.add(ts to bitmap)
@@ -582,7 +615,7 @@ class FrameExtractor(
         timestampsUs: List<Long>,
         targetWidth: Int,
         chunkSize: Int = DEFAULT_THUMBNAIL_CHUNK_SIZE,
-        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit
+        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit,
     ) {
         require(targetWidth > 0) { "targetWidth must be positive, was $targetWidth" }
         require(chunkSize > 0) { "chunkSize must be positive, was $chunkSize" }
@@ -594,14 +627,15 @@ class FrameExtractor(
             videoUri = videoUri,
             targetWidth = targetWidth,
             chunkSize = chunkSize,
-            cursor = ThumbnailCursor {
-                if (nextIndex < timestampsUs.size) {
-                    timestampsUs[nextIndex++]
-                } else {
-                    ThumbnailCursor.END_OF_STREAM
-                }
-            },
-            onChunk = onChunk
+            cursor =
+                ThumbnailCursor {
+                    if (nextIndex < timestampsUs.size) {
+                        timestampsUs[nextIndex++]
+                    } else {
+                        ThumbnailCursor.END_OF_STREAM
+                    }
+                },
+            onChunk = onChunk,
         )
     }
 
@@ -619,7 +653,7 @@ class FrameExtractor(
         targetWidth: Int,
         chunkSize: Int = DEFAULT_THUMBNAIL_CHUNK_SIZE,
         cursor: ThumbnailCursor,
-        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit
+        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit,
     ) {
         require(targetWidth > 0) { "targetWidth must be positive, was $targetWidth" }
         require(chunkSize > 0) { "chunkSize must be positive, was $chunkSize" }
@@ -637,23 +671,25 @@ class FrameExtractor(
                 val (videoWidth, videoHeight) = dims
                 if (videoWidth <= 0 || videoHeight <= 0) return
                 val (width, height) = thumbnailDimensions(videoWidth, videoHeight, targetWidth)
-                val maxCount = minOf(
-                    MAX_THUMBNAIL_COUNT,
-                    (MAX_THUMBNAIL_BATCH_PIXELS / (width.toLong() * height)).toInt()
-                )
+                val maxCount =
+                    minOf(
+                        MAX_THUMBNAIL_COUNT,
+                        (MAX_THUMBNAIL_BATCH_PIXELS / (width.toLong() * height)).toInt(),
+                    )
                 if (maxCount <= 0) return
-                val streamedViaGpu = streamHdrThumbnailsViaMedia3(
-                    videoUri = videoUri,
-                    startGeneration = startGeneration,
-                    cursor = cursor,
-                    maxCount = maxCount,
-                    width = width,
-                    height = height,
-                    chunkSize = chunkSize,
-                    uncommittedPulledTimestamps = uncommittedPulledTimestamps,
-                    committedPullCountHolder = committedPullCountHolder,
-                    onChunk = onChunk
-                )
+                val streamedViaGpu =
+                    streamHdrThumbnailsViaMedia3(
+                        videoUri = videoUri,
+                        startGeneration = startGeneration,
+                        cursor = cursor,
+                        maxCount = maxCount,
+                        width = width,
+                        height = height,
+                        chunkSize = chunkSize,
+                        uncommittedPulledTimestamps = uncommittedPulledTimestamps,
+                        committedPullCountHolder = committedPullCountHolder,
+                        onChunk = onChunk,
+                    )
                 if (streamedViaGpu) {
                     return
                 }
@@ -664,23 +700,28 @@ class FrameExtractor(
             videoUri = videoUri,
             defaultValue = Unit,
             errorMessage = "Failed to extract thumbnails",
-            rethrowExceptions = true
+            rethrowExceptions = true,
         ) { retriever ->
-            val videoWidth = retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
-            )?.toIntOrNull() ?: return@useRetriever
-            val videoHeight = retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
-            )?.toIntOrNull() ?: return@useRetriever
+            val videoWidth =
+                retriever
+                    .extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH,
+                    )?.toIntOrNull() ?: return@useRetriever
+            val videoHeight =
+                retriever
+                    .extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT,
+                    )?.toIntOrNull() ?: return@useRetriever
 
             if (videoWidth <= 0 || videoHeight <= 0) return@useRetriever
 
             val (width, height) = thumbnailDimensions(videoWidth, videoHeight, targetWidth)
             // Bound the batch before decoding or allocating any thumbnail bitmaps.
-            val maxCount = minOf(
-                MAX_THUMBNAIL_COUNT,
-                (MAX_THUMBNAIL_BATCH_PIXELS / (width.toLong() * height)).toInt()
-            )
+            val maxCount =
+                minOf(
+                    MAX_THUMBNAIL_COUNT,
+                    (MAX_THUMBNAIL_BATCH_PIXELS / (width.toLong() * height)).toInt(),
+                )
             if (maxCount <= 0) return@useRetriever
 
             var pulledCount = committedPullCountHolder[0].coerceAtLeast(0)
@@ -694,27 +735,29 @@ class FrameExtractor(
             try {
                 while (pulledCount < maxCount) {
                     currentCoroutineContext().ensureActive()
-                    val ts = if (uncommittedPulledTimestamps.isNotEmpty()) {
-                        uncommittedPulledTimestamps.removeFirst()
-                    } else {
-                        val step = cursor.nextTimestampUs(pendingChunk.isNotEmpty())
-                        if (step == ThumbnailCursor.END_OF_STREAM) {
-                            break
-                        }
-                        if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
-                            if (pendingChunk.isNotEmpty()) {
-                                emitPendingChunkRetriever(pendingChunk, emittedBitmaps, onChunk)
+                    val ts =
+                        if (uncommittedPulledTimestamps.isNotEmpty()) {
+                            uncommittedPulledTimestamps.removeFirst()
+                        } else {
+                            val step = cursor.nextTimestampUs(pendingChunk.isNotEmpty())
+                            if (step == ThumbnailCursor.END_OF_STREAM) {
+                                break
                             }
-                            continue
+                            if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
+                                if (pendingChunk.isNotEmpty()) {
+                                    emitPendingChunkRetriever(pendingChunk, emittedBitmaps, onChunk)
+                                }
+                                continue
+                            }
+                            step
                         }
-                        step
-                    }
                     pulledCount += 1
-                    val rawThumb = if (colorSpace.isHdr) {
-                        extractHdrFallbackThumbnailInternal(retriever, ts, width, height)
-                    } else {
-                        extractThumbnailInternal(retriever, ts, width, height)
-                    }
+                    val rawThumb =
+                        if (colorSpace.isHdr) {
+                            extractHdrFallbackThumbnailInternal(retriever, ts, width, height)
+                        } else {
+                            extractThumbnailInternal(retriever, ts, width, height)
+                        }
                     val bitmap = rawThumb?.let { toneMapThumbnailIfHdr(it, colorSpace) }
                     if (bitmap != null) {
                         pendingChunk.add(ts to bitmap)
@@ -738,14 +781,14 @@ class FrameExtractor(
 
     private suspend fun resolveColorSpace(
         videoUri: Uri,
-        startGeneration: Long
+        startGeneration: Long,
     ): ResolvedColorSpace {
         val cacheKey = CacheKey(videoUri.toString(), startGeneration)
         cachedColorSpace?.takeIf { it.first == cacheKey }?.second?.let { cached ->
             return ResolvedColorSpace(
                 colorSpace = cached,
                 mediaFormat = null,
-                fetchedTrackFormat = false
+                fetchedTrackFormat = false,
             )
         }
 
@@ -755,7 +798,7 @@ class FrameExtractor(
                 return@withContext ResolvedColorSpace(
                     colorSpace = cached,
                     mediaFormat = null,
-                    fetchedTrackFormat = false
+                    fetchedTrackFormat = false,
                 )
             }
 
@@ -766,27 +809,30 @@ class FrameExtractor(
                 return@withContext ResolvedColorSpace(
                     colorSpace = ColorSpaceInfo(),
                     mediaFormat = null,
-                    fetchedTrackFormat = true
+                    fetchedTrackFormat = true,
                 )
             }
 
-            val detected = try {
-                ColorSpaceDetector.detect(mediaFormat)
-            } catch (_: Exception) {
-                ColorSpaceInfo()
-            }
-            val resolved = synchronized(this@FrameExtractor) {
-                cachedColorSpace?.takeIf { it.first == cacheKey }?.second ?: run {
-                    if (cacheGeneration.get() == startGeneration) {
-                        cachedColorSpace = cacheKey to detected
-                    }
-                    detected
+            val detected =
+                try {
+                    ColorSpaceDetector.detect(mediaFormat)
+                } catch (e: Exception) {
+                    safeLogW("Failed to detect color space", e)
+                    ColorSpaceInfo()
                 }
-            }
+            val resolved =
+                synchronized(this@FrameExtractor) {
+                    cachedColorSpace?.takeIf { it.first == cacheKey }?.second ?: run {
+                        if (cacheGeneration.get() == startGeneration) {
+                            cachedColorSpace = cacheKey to detected
+                        }
+                        detected
+                    }
+                }
             ResolvedColorSpace(
                 colorSpace = resolved,
                 mediaFormat = mediaFormat,
-                fetchedTrackFormat = true
+                fetchedTrackFormat = true,
             )
         }
     }
@@ -796,26 +842,28 @@ class FrameExtractor(
         cacheKey: CacheKey,
         startGeneration: Long,
         preloadedFormat: MediaFormat?,
-        alreadyFetchedFormat: Boolean
-    ): VideoMetadata = withContext(Dispatchers.IO) {
-        currentCoroutineContext().ensureActive()
-        cachedMetadata?.takeIf { it.first == cacheKey }?.second?.let { return@withContext it }
+        alreadyFetchedFormat: Boolean,
+    ): VideoMetadata =
+        withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
+            cachedMetadata?.takeIf { it.first == cacheKey }?.second?.let { return@withContext it }
 
-        val format = if (alreadyFetchedFormat) {
-            preloadedFormat
-        } else {
-            safeGetVideoTrackFormat(videoUri)
-        }
-        val extracted = MetadataExtractor.extract(context, videoUri, null, format)
-        synchronized(this@FrameExtractor) {
-            cachedMetadata?.takeIf { it.first == cacheKey }?.second ?: run {
-                if (cacheGeneration.get() == startGeneration) {
-                    cachedMetadata = cacheKey to extracted
+            val format =
+                if (alreadyFetchedFormat) {
+                    preloadedFormat
+                } else {
+                    safeGetVideoTrackFormat(videoUri)
                 }
-                extracted
+            val extracted = MetadataExtractor.extract(context, videoUri, null, format)
+            synchronized(this@FrameExtractor) {
+                cachedMetadata?.takeIf { it.first == cacheKey }?.second ?: run {
+                    if (cacheGeneration.get() == startGeneration) {
+                        cachedMetadata = cacheKey to extracted
+                    }
+                    extracted
+                }
             }
         }
-    }
 
     private fun resolveMetadataWithRetriever(
         videoUri: Uri,
@@ -823,15 +871,16 @@ class FrameExtractor(
         cacheKey: CacheKey,
         startGeneration: Long,
         preloadedFormat: MediaFormat?,
-        alreadyFetchedFormat: Boolean
+        alreadyFetchedFormat: Boolean,
     ): VideoMetadata {
         cachedMetadata?.takeIf { it.first == cacheKey }?.second?.let { return it }
 
-        val mediaFormat = if (alreadyFetchedFormat) {
-            preloadedFormat
-        } else {
-            safeGetVideoTrackFormat(videoUri)
-        }
+        val mediaFormat =
+            if (alreadyFetchedFormat) {
+                preloadedFormat
+            } else {
+                safeGetVideoTrackFormat(videoUri)
+            }
 
         if (cachedColorSpace?.takeIf { it.first == cacheKey } == null) {
             val detected = mediaFormat?.let { ColorSpaceDetector.detect(it) } ?: ColorSpaceInfo()
@@ -854,92 +903,94 @@ class FrameExtractor(
         }
     }
 
-    private fun safeGetVideoTrackFormat(videoUri: Uri): MediaFormat? {
-        return try {
+    private fun safeGetVideoTrackFormat(videoUri: Uri): MediaFormat? =
+        try {
             MetadataExtractor.getVideoTrackFormat(context, videoUri)
         } catch (e: SecurityException) {
             throw e
-        } catch (_: Throwable) {
+        } catch (e: Throwable) {
+            safeLogW("Failed to read video track format", e)
             null
         }
-    }
 
     private suspend fun resolveVideoDisplayDimensions(
         videoUri: Uri,
-        preloadedFormat: MediaFormat?
-    ): Pair<Int, Int>? = withContext(Dispatchers.IO) {
-        val format = preloadedFormat ?: safeGetVideoTrackFormat(videoUri)
-        if (format != null) {
-            val rawW = format.getIntegerOrNullSafe(MediaFormat.KEY_WIDTH) ?: 0
-            val rawH = format.getIntegerOrNullSafe(MediaFormat.KEY_HEIGHT) ?: 0
-            if (rawW > 0 && rawH > 0) {
-                val rotation = format.getIntegerOrNullSafe(MediaFormat.KEY_ROTATION) ?: 0
-                return@withContext if (rotation == 90 || rotation == 270) {
-                    rawH to rawW
-                } else {
-                    rawW to rawH
+        preloadedFormat: MediaFormat?,
+    ): Pair<Int, Int>? =
+        withContext(Dispatchers.IO) {
+            val format = preloadedFormat ?: safeGetVideoTrackFormat(videoUri)
+            if (format != null) {
+                val rawW = format.getIntegerOrNullSafe(MediaFormat.KEY_WIDTH) ?: 0
+                val rawH = format.getIntegerOrNullSafe(MediaFormat.KEY_HEIGHT) ?: 0
+                if (rawW > 0 && rawH > 0) {
+                    val rotation = format.getIntegerOrNullSafe(MediaFormat.KEY_ROTATION) ?: 0
+                    return@withContext if (rotation == 90 || rotation == 270) {
+                        rawH to rawW
+                    } else {
+                        rawW to rawH
+                    }
                 }
             }
+            null
         }
-        null
-    }
 
     // ── Media3 GPU OpenGL HDR extraction ────────────────────────────────
 
     private suspend fun extractHdrFrameViaMedia3(
         videoUri: Uri,
         timestampUs: Long,
-        generation: Long
-    ): Bitmap? = withContext(Dispatchers.IO) {
-        hdrCaptureMutex.withLock {
-            currentCoroutineContext().ensureActive()
-            val key = CacheKey(videoUri.toString(), generation)
-            val positionMs = timestampUsToPositionMs(timestampUs)
-            var handle: HdrSessionHandle? = null
-            try {
-                handle = acquireHdrCaptureSession(videoUri, key, generation)
-                var bitmap = handle.session.extractFrame(positionMs)
-                if (bitmap != null && bitmap.isRecycled) {
-                    // If caller recycled a previously captured bitmap at the exact same timestamp,
-                    // Media3's internal dedupe cache could return that recycled Bitmap. Recreate
-                    // the session with a fresh mediaId nonce to force a clean GPU frame decode.
-                    evictHdrCaptureSession(handle)
-                    releaseBorrowedHdrSession(handle)
-                    handle = null
+        generation: Long,
+    ): Bitmap? =
+        withContext(Dispatchers.IO) {
+            hdrCaptureMutex.withLock {
+                currentCoroutineContext().ensureActive()
+                val key = CacheKey(videoUri.toString(), generation)
+                val positionMs = timestampUsToPositionMs(timestampUs)
+                var handle: HdrSessionHandle? = null
+                try {
                     handle = acquireHdrCaptureSession(videoUri, key, generation)
-                    bitmap = handle.session.extractFrame(positionMs)
-                }
-                if (bitmap == null || bitmap.isRecycled) {
+                    var bitmap = handle.session.extractFrame(positionMs)
+                    if (bitmap != null && bitmap.isRecycled) {
+                        // If caller recycled a previously captured bitmap at the exact same timestamp,
+                        // Media3's internal dedupe cache could return that recycled Bitmap. Recreate
+                        // the session with a fresh mediaId nonce to force a clean GPU frame decode.
+                        evictHdrCaptureSession(handle)
+                        releaseBorrowedHdrSession(handle)
+                        handle = null
+                        handle = acquireHdrCaptureSession(videoUri, key, generation)
+                        bitmap = handle.session.extractFrame(positionMs)
+                    }
+                    if (bitmap == null || bitmap.isRecycled) {
+                        evictHdrCaptureSession(handle)
+                        return@withLock null
+                    }
+                    if (cacheGeneration.get() != generation) {
+                        // Generation changed mid-flight; ensure stale session does not linger.
+                        evictHdrCaptureSession(handle)
+                    }
+                    bitmap
+                } catch (e: CancellationException) {
+                    // Deterministically close the session immediately on cancellation so hardware
+                    // decoders and EGL contexts are released right away.
                     evictHdrCaptureSession(handle)
-                    return@withLock null
-                }
-                if (cacheGeneration.get() != generation) {
-                    // Generation changed mid-flight; ensure stale session does not linger.
+                    throw e
+                } catch (e: SecurityException) {
                     evictHdrCaptureSession(handle)
+                    throw e
+                } catch (e: Exception) {
+                    evictHdrCaptureSession(handle)
+                    safeLogW("Media3 GPU HDR extraction failed, falling back to MediaMetadataRetriever", e)
+                    null
+                } finally {
+                    releaseBorrowedHdrSession(handle)
                 }
-                bitmap
-            } catch (e: CancellationException) {
-                // Deterministically close the session immediately on cancellation so hardware
-                // decoders and EGL contexts are released right away.
-                evictHdrCaptureSession(handle)
-                throw e
-            } catch (e: SecurityException) {
-                evictHdrCaptureSession(handle)
-                throw e
-            } catch (e: Exception) {
-                evictHdrCaptureSession(handle)
-                safeLogW("Media3 GPU HDR extraction failed, falling back to MediaMetadataRetriever", e)
-                null
-            } finally {
-                releaseBorrowedHdrSession(handle)
             }
         }
-    }
 
     private suspend fun acquireHdrCaptureSession(
         videoUri: Uri,
         key: CacheKey,
-        generation: Long
+        generation: Long,
     ): HdrSessionHandle {
         var staleToClose: Media3FrameSession? = null
         val startSessionEpoch: Long
@@ -954,14 +1005,15 @@ class FrameExtractor(
         }
         staleToClose?.closeQuietly()
 
-        val createdSession = media3SessionFactory(
-            Media3SessionConfig(
-                videoUri = videoUri,
-                mediaId = "hdr-capture-${sessionNonce.incrementAndGet()}:$videoUri",
-                seekParameters = SeekParameters.EXACT,
-                extractHdrFrames = false
+        val createdSession =
+            media3SessionFactory(
+                Media3SessionConfig(
+                    videoUri = videoUri,
+                    mediaId = "hdr-capture-${sessionNonce.incrementAndGet()}:$videoUri",
+                    seekParameters = SeekParameters.EXACT,
+                    extractHdrFrames = false,
+                ),
             )
-        )
         val createdHandle = HdrSessionHandle(key = key, session = createdSession)
 
         var orphanToClose: Media3FrameSession? = null
@@ -981,18 +1033,20 @@ class FrameExtractor(
 
     private fun evictHdrCaptureSession(handle: HdrSessionHandle?) {
         if (handle == null) return
-        val sessionToClose = synchronized(sessionLock) {
-            dropSlotRefLocked(handle)
-        }
+        val sessionToClose =
+            synchronized(sessionLock) {
+                dropSlotRefLocked(handle)
+            }
         sessionToClose?.closeQuietly()
     }
 
     private fun releaseBorrowedHdrSession(handle: HdrSessionHandle?) {
         if (handle == null) return
-        val sessionToClose = synchronized(sessionLock) {
-            handle.refCount -= 1
-            if (handle.refCount == 0) handle.session else null
-        }
+        val sessionToClose =
+            synchronized(sessionLock) {
+                handle.refCount -= 1
+                if (handle.refCount == 0) handle.session else null
+            }
         sessionToClose?.closeQuietly()
     }
 
@@ -1010,86 +1064,90 @@ class FrameExtractor(
         videoUri: Uri,
         timestampUs: Long,
         width: Int,
-        height: Int
-    ): Bitmap? = withContext(Dispatchers.IO) {
-        currentCoroutineContext().ensureActive()
-        var session: Media3FrameSession? = null
-        try {
-            session = media3SessionFactory(
-                Media3SessionConfig(
-                    videoUri = videoUri,
-                    mediaId = "hdr-thumb-${sessionNonce.incrementAndGet()}:$videoUri:${width}x$height",
-                    seekParameters = SeekParameters.CLOSEST_SYNC,
-                    extractHdrFrames = false,
-                    targetWidth = width,
-                    targetHeight = height
-                )
-            )
-            val bitmap = session.extractFrame(timestampUsToPositionMs(timestampUs))
-            bitmap?.takeIf { !it.isRecycled }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: SecurityException) {
-            throw e
-        } catch (e: Exception) {
-            safeLogW("Media3 GPU HDR thumbnail extraction failed, falling back", e)
-            null
-        } finally {
-            session?.closeQuietly()
+        height: Int,
+    ): Bitmap? =
+        withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
+            var session: Media3FrameSession? = null
+            try {
+                session =
+                    media3SessionFactory(
+                        Media3SessionConfig(
+                            videoUri = videoUri,
+                            mediaId = "hdr-thumb-${sessionNonce.incrementAndGet()}:$videoUri:${width}x$height",
+                            seekParameters = SeekParameters.CLOSEST_SYNC,
+                            extractHdrFrames = false,
+                            targetWidth = width,
+                            targetHeight = height,
+                        ),
+                    )
+                val bitmap = session.extractFrame(timestampUsToPositionMs(timestampUs))
+                bitmap?.takeIf { !it.isRecycled }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SecurityException) {
+                throw e
+            } catch (e: Exception) {
+                safeLogW("Media3 GPU HDR thumbnail extraction failed, falling back", e)
+                null
+            } finally {
+                session?.closeQuietly()
+            }
         }
-    }
 
     private suspend fun extractHdrThumbnailsBatchViaMedia3(
         videoUri: Uri,
         timestampsUs: List<Long>,
         limit: Int,
         width: Int,
-        height: Int
-    ): List<Pair<Long, Bitmap>>? = withContext(Dispatchers.IO) {
-        currentCoroutineContext().ensureActive()
-        var session: Media3FrameSession? = null
-        val results = ArrayList<Pair<Long, Bitmap>>(limit)
-        try {
-            session = media3SessionFactory(
-                Media3SessionConfig(
-                    videoUri = videoUri,
-                    mediaId = "hdr-thumbs-${sessionNonce.incrementAndGet()}:$videoUri:${width}x$height",
-                    seekParameters = SeekParameters.CLOSEST_SYNC,
-                    extractHdrFrames = false,
-                    targetWidth = width,
-                    targetHeight = height
-                )
-            )
-            for (i in 0 until limit) {
-                currentCoroutineContext().ensureActive()
-                val ts = timestampsUs[i]
-                val bitmap = session.extractFrame(timestampUsToPositionMs(ts))
-                if (bitmap != null && !bitmap.isRecycled) {
-                    results.add(ts to bitmap)
-                } else if (results.isEmpty() && i == 0) {
-                    // First frame returned null; fall back to MediaMetadataRetriever for the batch.
-                    return@withContext null
+        height: Int,
+    ): List<Pair<Long, Bitmap>>? =
+        withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
+            var session: Media3FrameSession? = null
+            val results = ArrayList<Pair<Long, Bitmap>>(limit)
+            try {
+                session =
+                    media3SessionFactory(
+                        Media3SessionConfig(
+                            videoUri = videoUri,
+                            mediaId = "hdr-thumbs-${sessionNonce.incrementAndGet()}:$videoUri:${width}x$height",
+                            seekParameters = SeekParameters.CLOSEST_SYNC,
+                            extractHdrFrames = false,
+                            targetWidth = width,
+                            targetHeight = height,
+                        ),
+                    )
+                for (i in 0 until limit) {
+                    currentCoroutineContext().ensureActive()
+                    val ts = timestampsUs[i]
+                    val bitmap = session.extractFrame(timestampUsToPositionMs(ts))
+                    if (bitmap != null && !bitmap.isRecycled) {
+                        results.add(ts to bitmap)
+                    } else if (results.isEmpty() && i == 0) {
+                        // First frame returned null; fall back to MediaMetadataRetriever for the batch.
+                        return@withContext null
+                    }
+                    currentCoroutineContext().ensureActive()
                 }
-                currentCoroutineContext().ensureActive()
+                results
+            } catch (e: CancellationException) {
+                results.forEach { (_, bmp) -> releaseBitmap(bmp) }
+                results.clear()
+                throw e
+            } catch (e: SecurityException) {
+                results.forEach { (_, bmp) -> releaseBitmap(bmp) }
+                results.clear()
+                throw e
+            } catch (e: Exception) {
+                results.forEach { (_, bmp) -> releaseBitmap(bmp) }
+                results.clear()
+                safeLogW("Media3 GPU HDR batch thumbnail extraction failed, falling back", e)
+                null
+            } finally {
+                session?.closeQuietly()
             }
-            results
-        } catch (e: CancellationException) {
-            results.forEach { (_, bmp) -> releaseBitmap(bmp) }
-            results.clear()
-            throw e
-        } catch (e: SecurityException) {
-            results.forEach { (_, bmp) -> releaseBitmap(bmp) }
-            results.clear()
-            throw e
-        } catch (e: Exception) {
-            results.forEach { (_, bmp) -> releaseBitmap(bmp) }
-            results.clear()
-            safeLogW("Media3 GPU HDR batch thumbnail extraction failed, falling back", e)
-            null
-        } finally {
-            session?.closeQuietly()
         }
-    }
 
     private suspend fun streamHdrThumbnailsViaMedia3(
         videoUri: Uri,
@@ -1101,101 +1159,103 @@ class FrameExtractor(
         chunkSize: Int,
         uncommittedPulledTimestamps: ArrayDeque<Long>,
         committedPullCountHolder: IntArray,
-        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit
-    ): Boolean = withContext(Dispatchers.IO) {
-        currentCoroutineContext().ensureActive()
-        var session: Media3FrameSession? = null
-        var emittedAnyChunk = false
-        val pendingChunk = ArrayList<Pair<Long, Bitmap>>(minOf(chunkSize, maxCount))
-        val emittedBitmaps: MutableSet<Bitmap> =
-            Collections.newSetFromMap(IdentityHashMap<Bitmap, Boolean>())
-        try {
-            session = media3SessionFactory(
-                Media3SessionConfig(
-                    videoUri = videoUri,
-                    mediaId = "hdr-stream-thumbs:$startGeneration:$videoUri:${width}x$height",
-                    seekParameters = SeekParameters.CLOSEST_SYNC,
-                    extractHdrFrames = false,
-                    targetWidth = width,
-                    targetHeight = height
-                )
-            )
-            var pulledCount = 0
-            while (pulledCount < maxCount) {
-                currentCoroutineContext().ensureActive()
-                val step = invokeCursorPropagatingConsumerErrors(pendingChunk.isNotEmpty(), cursor)
-                if (step == ThumbnailCursor.END_OF_STREAM) {
-                    break
-                }
-                if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
-                    if (pendingChunk.isNotEmpty()) {
+        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit,
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            currentCoroutineContext().ensureActive()
+            var session: Media3FrameSession? = null
+            var emittedAnyChunk = false
+            val pendingChunk = ArrayList<Pair<Long, Bitmap>>(minOf(chunkSize, maxCount))
+            val emittedBitmaps: MutableSet<Bitmap> =
+                Collections.newSetFromMap(IdentityHashMap<Bitmap, Boolean>())
+            try {
+                session =
+                    media3SessionFactory(
+                        Media3SessionConfig(
+                            videoUri = videoUri,
+                            mediaId = "hdr-stream-thumbs:$startGeneration:$videoUri:${width}x$height",
+                            seekParameters = SeekParameters.CLOSEST_SYNC,
+                            extractHdrFrames = false,
+                            targetWidth = width,
+                            targetHeight = height,
+                        ),
+                    )
+                var pulledCount = 0
+                while (pulledCount < maxCount) {
+                    currentCoroutineContext().ensureActive()
+                    val step = invokeCursorPropagatingConsumerErrors(pendingChunk.isNotEmpty(), cursor)
+                    if (step == ThumbnailCursor.END_OF_STREAM) {
+                        break
+                    }
+                    if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
+                        if (pendingChunk.isNotEmpty()) {
+                            emitPendingChunkMedia3(
+                                pendingChunk = pendingChunk,
+                                emittedBitmaps = emittedBitmaps,
+                                uncommittedPulledTimestamps = uncommittedPulledTimestamps,
+                                pulledCount = pulledCount,
+                                committedPullCountHolder = committedPullCountHolder,
+                                onChunk = onChunk,
+                            )
+                            emittedAnyChunk = true
+                        }
+                        continue
+                    }
+                    pulledCount += 1
+                    uncommittedPulledTimestamps.addLast(step)
+                    val bitmap = session.extractFrame(timestampUsToPositionMs(step))
+                    if (bitmap != null && !bitmap.isRecycled) {
+                        pendingChunk.add(step to bitmap)
+                    } else if (!emittedAnyChunk && pendingChunk.isEmpty() && pulledCount == 1) {
+                        return@withContext false
+                    }
+                    currentCoroutineContext().ensureActive()
+                    if (pendingChunk.size >= chunkSize) {
                         emitPendingChunkMedia3(
                             pendingChunk = pendingChunk,
                             emittedBitmaps = emittedBitmaps,
                             uncommittedPulledTimestamps = uncommittedPulledTimestamps,
                             pulledCount = pulledCount,
                             committedPullCountHolder = committedPullCountHolder,
-                            onChunk = onChunk
+                            onChunk = onChunk,
                         )
                         emittedAnyChunk = true
                     }
-                    continue
                 }
-                pulledCount += 1
-                uncommittedPulledTimestamps.addLast(step)
-                val bitmap = session.extractFrame(timestampUsToPositionMs(step))
-                if (bitmap != null && !bitmap.isRecycled) {
-                    pendingChunk.add(step to bitmap)
-                } else if (!emittedAnyChunk && pendingChunk.isEmpty() && pulledCount == 1) {
-                    return@withContext false
-                }
-                currentCoroutineContext().ensureActive()
-                if (pendingChunk.size >= chunkSize) {
+                if (pendingChunk.isNotEmpty()) {
                     emitPendingChunkMedia3(
                         pendingChunk = pendingChunk,
                         emittedBitmaps = emittedBitmaps,
                         uncommittedPulledTimestamps = uncommittedPulledTimestamps,
                         pulledCount = pulledCount,
                         committedPullCountHolder = committedPullCountHolder,
-                        onChunk = onChunk
+                        onChunk = onChunk,
                     )
                     emittedAnyChunk = true
                 }
+                true
+            } catch (e: ConsumerCallbackException) {
+                recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
+                throw e.cause
+            } catch (e: CancellationException) {
+                recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
+                throw e
+            } catch (e: SecurityException) {
+                recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
+                throw e
+            } catch (e: Exception) {
+                recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
+                safeLogW("Media3 GPU HDR progressive thumbnail stream failed, falling back", e)
+                false
+            } finally {
+                session?.closeQuietly()
             }
-            if (pendingChunk.isNotEmpty()) {
-                emitPendingChunkMedia3(
-                    pendingChunk = pendingChunk,
-                    emittedBitmaps = emittedBitmaps,
-                    uncommittedPulledTimestamps = uncommittedPulledTimestamps,
-                    pulledCount = pulledCount,
-                    committedPullCountHolder = committedPullCountHolder,
-                    onChunk = onChunk
-                )
-                emittedAnyChunk = true
-            }
-            true
-        } catch (e: ConsumerCallbackException) {
-            recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
-            throw e.cause
-        } catch (e: CancellationException) {
-            recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
-            throw e
-        } catch (e: SecurityException) {
-            recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
-            throw e
-        } catch (e: Exception) {
-            recycleUnemittedPendingChunk(pendingChunk, emittedBitmaps)
-            safeLogW("Media3 GPU HDR progressive thumbnail stream failed, falling back", e)
-            false
-        } finally {
-            session?.closeQuietly()
         }
-    }
 
     private suspend fun emitPendingChunkRetriever(
         pendingChunk: MutableList<Pair<Long, Bitmap>>,
         emittedBitmaps: MutableSet<Bitmap>,
-        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit
+        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit,
     ) {
         currentCoroutineContext().ensureActive()
         val chunk = pendingChunk.toList()
@@ -1210,7 +1270,7 @@ class FrameExtractor(
         uncommittedPulledTimestamps: ArrayDeque<Long>,
         pulledCount: Int,
         committedPullCountHolder: IntArray,
-        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit
+        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit,
     ) {
         currentCoroutineContext().ensureActive()
         val chunk = pendingChunk.toList()
@@ -1223,7 +1283,7 @@ class FrameExtractor(
 
     private fun recordEmittedChunkBitmaps(
         chunk: List<Pair<Long, Bitmap>>,
-        emittedBitmaps: MutableSet<Bitmap>
+        emittedBitmaps: MutableSet<Bitmap>,
     ) {
         for ((_, bmp) in chunk) {
             emittedBitmaps.add(bmp)
@@ -1232,7 +1292,7 @@ class FrameExtractor(
 
     private fun recycleUnemittedPendingChunk(
         pendingChunk: MutableList<Pair<Long, Bitmap>>,
-        protectedBitmaps: MutableSet<Bitmap>
+        protectedBitmaps: MutableSet<Bitmap>,
     ) {
         for ((_, bmp) in pendingChunk) {
             if (protectedBitmaps.add(bmp)) {
@@ -1242,11 +1302,13 @@ class FrameExtractor(
         pendingChunk.clear()
     }
 
-    private class ConsumerCallbackException(override val cause: Throwable) : RuntimeException(cause)
+    private class ConsumerCallbackException(
+        override val cause: Throwable,
+    ) : RuntimeException(cause)
 
     private suspend fun invokeCursorPropagatingConsumerErrors(
         hasPendingChunk: Boolean,
-        cursor: ThumbnailCursor
+        cursor: ThumbnailCursor,
     ): Long {
         try {
             return cursor.nextTimestampUs(hasPendingChunk)
@@ -1259,7 +1321,7 @@ class FrameExtractor(
 
     private suspend fun invokeChunkPropagatingConsumerErrors(
         chunk: List<Pair<Long, Bitmap>>,
-        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit
+        onChunk: suspend (List<Pair<Long, Bitmap>>) -> Unit,
     ) {
         try {
             onChunk(chunk)
@@ -1270,30 +1332,30 @@ class FrameExtractor(
         }
     }
 
-    private suspend fun createDefaultMedia3Session(
-        config: Media3SessionConfig
-    ): Media3FrameSession {
+    private suspend fun createDefaultMedia3Session(config: Media3SessionConfig): Media3FrameSession {
         val mainHandler = obtainMainHandlerOrNull()
-        val extractor = if (mainHandler != null) {
-            runOnMainLooper(
-                mainHandler = mainHandler,
-                onAbandonedResult = { abandoned -> abandoned.closeQuietly() }
-            ) {
+        val extractor =
+            if (mainHandler != null) {
+                runOnMainLooper(
+                    mainHandler = mainHandler,
+                    onAbandonedResult = { abandoned -> abandoned.closeQuietly() },
+                ) {
+                    buildMedia3Extractor(config)
+                }
+            } else {
                 buildMedia3Extractor(config)
             }
-        } else {
-            buildMedia3Extractor(config)
-        }
         val closed = AtomicBoolean(false)
         return object : Media3FrameSession {
             override suspend fun extractFrame(positionMs: Long): Bitmap? {
-                val future = if (mainHandler != null) {
-                    runOnMainLooper(mainHandler) {
+                val future =
+                    if (mainHandler != null) {
+                        runOnMainLooper(mainHandler) {
+                            extractor.getFrame(positionMs)
+                        }
+                    } else {
                         extractor.getFrame(positionMs)
                     }
-                } else {
-                    extractor.getFrame(positionMs)
-                }
                 return future.awaitMedia3FrameBitmap()
             }
 
@@ -1312,12 +1374,16 @@ class FrameExtractor(
 
     @SuppressLint("NewApi") // Runtime-guarded by sdkInt >= UPSIDE_DOWN_CAKE (API 34)
     private fun buildMedia3Extractor(config: Media3SessionConfig): Media3FrameExtractor {
-        val mediaItem = MediaItem.Builder()
-            .setUri(config.videoUri)
-            .setMediaId(config.mediaId)
-            .build()
-        val builder = Media3FrameExtractor.Builder(context, mediaItem)
-            .setSeekParameters(config.seekParameters)
+        val mediaItem =
+            MediaItem
+                .Builder()
+                .setUri(config.videoUri)
+                .setMediaId(config.mediaId)
+                .build()
+        val builder =
+            Media3FrameExtractor
+                .Builder(context, mediaItem)
+                .setSeekParameters(config.seekParameters)
         if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             applyExtractHdrFramesApi34(builder, config.extractHdrFrames)
         }
@@ -1327,55 +1393,54 @@ class FrameExtractor(
                     Presentation.createForWidthAndHeight(
                         config.targetWidth,
                         config.targetHeight,
-                        Presentation.LAYOUT_SCALE_TO_FIT
-                    )
-                )
+                        Presentation.LAYOUT_SCALE_TO_FIT,
+                    ),
+                ),
             )
         }
         return builder.build()
     }
 
-    private fun obtainMainHandlerOrNull(): Handler? {
-        return try {
+    private fun obtainMainHandlerOrNull(): Handler? =
+        try {
             Looper.getMainLooper()?.let { Handler(it) }
-        } catch (_: RuntimeException) {
+        } catch (ignored: RuntimeException) {
             null
         }
-    }
 
-    private fun isCurrentThreadLooper(targetLooper: Looper): Boolean {
-        return try {
+    private fun isCurrentThreadLooper(targetLooper: Looper): Boolean =
+        try {
             Looper.myLooper() == targetLooper
-        } catch (_: RuntimeException) {
+        } catch (ignored: RuntimeException) {
             false
         }
-    }
 
     private suspend fun <T> runOnMainLooper(
         mainHandler: Handler,
         onAbandonedResult: ((T) -> Unit)? = null,
-        block: () -> T
+        block: () -> T,
     ): T {
         if (isCurrentThreadLooper(mainHandler.looper)) {
             currentCoroutineContext().ensureActive()
             return block()
         }
         return suspendCancellableCoroutine { continuation ->
-            val runnable = Runnable {
-                if (!continuation.isActive) return@Runnable
-                try {
-                    val result = block()
-                    if (continuation.isActive) {
-                        continuation.resume(result)
-                    } else {
-                        onAbandonedResult?.invoke(result)
-                    }
-                } catch (t: Throwable) {
-                    if (continuation.isActive) {
-                        continuation.resumeWithException(t)
+            val runnable =
+                Runnable {
+                    if (!continuation.isActive) return@Runnable
+                    try {
+                        val result = block()
+                        if (continuation.isActive) {
+                            continuation.resume(result)
+                        } else {
+                            onAbandonedResult?.invoke(result)
+                        }
+                    } catch (t: Throwable) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(t)
+                        }
                     }
                 }
-            }
             continuation.invokeOnCancellation {
                 mainHandler.removeCallbacks(runnable)
             }
@@ -1388,15 +1453,15 @@ class FrameExtractor(
     private fun Media3FrameExtractor.closeQuietly() {
         try {
             close()
-        } catch (_: Exception) {
-            // Extractor is being discarded either way.
+        } catch (e: Exception) {
+            safeLogW("Failed to close Media3 frame extractor", e)
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private fun applyExtractHdrFramesApi34(
         builder: Media3FrameExtractor.Builder,
-        extractHdrFrames: Boolean
+        extractHdrFrames: Boolean,
     ) {
         builder.setExtractHdrFrames(extractHdrFrames)
     }
@@ -1404,8 +1469,8 @@ class FrameExtractor(
     private fun Media3FrameSession.closeQuietly() {
         try {
             close()
-        } catch (_: Exception) {
-            // Session is being discarded either way.
+        } catch (e: Exception) {
+            safeLogW("Failed to close Media3 frame session", e)
         }
     }
 
@@ -1416,15 +1481,16 @@ class FrameExtractor(
 
     private fun toneMapThumbnailIfHdr(
         rawThumb: Bitmap,
-        colorSpace: ColorSpaceInfo
+        colorSpace: ColorSpaceInfo,
     ): Bitmap {
         if (!colorSpace.isHdr) return rawThumb
         return try {
-            val mapped = HdrToneMapper.process(
-                bitmap = rawThumb,
-                colorSpaceInfo = colorSpace,
-                isAlreadyToneMapped = false
-            )
+            val mapped =
+                HdrToneMapper.process(
+                    bitmap = rawThumb,
+                    colorSpaceInfo = colorSpace,
+                    isAlreadyToneMapped = false,
+                )
             if (mapped !== rawThumb) {
                 releaseBitmap(rawThumb)
             }
@@ -1439,13 +1505,14 @@ class FrameExtractor(
         sourceWidth: Int,
         sourceHeight: Int,
         maxWidth: Int,
-        maxHeight: Int = MAX_THUMBNAIL_DIMENSION
+        maxHeight: Int = MAX_THUMBNAIL_DIMENSION,
     ): Pair<Int, Int> {
-        val scale = minOf(
-            1.0,
-            maxWidth.coerceAtMost(MAX_THUMBNAIL_DIMENSION).toDouble() / sourceWidth,
-            maxHeight.toDouble() / sourceHeight
-        )
+        val scale =
+            minOf(
+                1.0,
+                maxWidth.coerceAtMost(MAX_THUMBNAIL_DIMENSION).toDouble() / sourceWidth,
+                maxHeight.toDouble() / sourceHeight,
+            )
         return (sourceWidth * scale).roundToInt().coerceAtLeast(1) to
             (sourceHeight * scale).roundToInt().coerceAtLeast(1)
     }
@@ -1458,44 +1525,44 @@ class FrameExtractor(
         defaultValue: T,
         errorMessage: String,
         rethrowExceptions: Boolean = false,
-        block: suspend (MediaMetadataRetriever) -> T
-    ): T = withContext(Dispatchers.IO) {
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(context, videoUri)
-            block(retriever)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: SecurityException) {
-            // Propagate permission failures so the UI can show a specific
-            // message instead of a generic "capture failed".
-            LogUtils.e(context, "FrameExtractor", "$errorMessage (permission denied)", e)
-            throw e
-        } catch (e: Exception) {
-            LogUtils.e(context, "FrameExtractor", errorMessage, e)
-            if (rethrowExceptions) throw e
-            defaultValue
-        } finally {
+        block: suspend (MediaMetadataRetriever) -> T,
+    ): T =
+        withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
             try {
-                retriever.release()
+                retriever.setDataSource(context, videoUri)
+                block(retriever)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SecurityException) {
+                // Propagate permission failures so the UI can show a specific
+                // message instead of a generic "capture failed".
+                LogUtils.e(context, "FrameExtractor", "$errorMessage (permission denied)", e)
+                throw e
             } catch (e: Exception) {
-                safeLogW("Failed to release retriever", e)
+                LogUtils.e(context, "FrameExtractor", errorMessage, e)
+                if (rethrowExceptions) throw e
+                defaultValue
+            } finally {
+                try {
+                    retriever.release()
+                } catch (e: Exception) {
+                    safeLogW("Failed to release retriever", e)
+                }
             }
         }
-    }
 
     /**
      * Internal SDR frame extraction — always uses OPTION_CLOSEST for maximum precision.
      */
     private fun extractFrameInternal(
         retriever: MediaMetadataRetriever,
-        timestampUs: Long
-    ): Bitmap? {
-        return retriever.getFrameAtTime(
+        timestampUs: Long,
+    ): Bitmap? =
+        retriever.getFrameAtTime(
             timestampUs,
-            MediaMetadataRetriever.OPTION_CLOSEST
+            MediaMetadataRetriever.OPTION_CLOSEST,
         )
-    }
 
     /**
      * Internal HDR fallback frame extraction via [MediaMetadataRetriever].
@@ -1510,7 +1577,7 @@ class FrameExtractor(
     @SuppressLint("NewApi") // Runtime-guarded by sdkInt >= Build.VERSION_CODES.R (API 30)
     private fun extractHdrFallbackFrameInternal(
         retriever: MediaMetadataRetriever,
-        timestampUs: Long
+        timestampUs: Long,
     ): Bitmap? {
         if (sdkInt >= Build.VERSION_CODES.R) {
             val f16Bitmap = extractHdrFrameApi30(retriever, timestampUs)
@@ -1524,37 +1591,38 @@ class FrameExtractor(
     @RequiresApi(Build.VERSION_CODES.R)
     private fun extractHdrFrameApi30(
         retriever: MediaMetadataRetriever,
-        timestampUs: Long
-    ): Bitmap? {
-        return try {
-            val params = MediaMetadataRetriever.BitmapParams().apply {
-                preferredConfig = Bitmap.Config.RGBA_F16
-            }
+        timestampUs: Long,
+    ): Bitmap? =
+        try {
+            val params =
+                MediaMetadataRetriever.BitmapParams().apply {
+                    preferredConfig = Bitmap.Config.RGBA_F16
+                }
             retriever.getFrameAtTime(
                 timestampUs,
                 MediaMetadataRetriever.OPTION_CLOSEST,
-                params
+                params,
             )
         } catch (e: Exception) {
             safeLogW("API 30 RGBA_F16 getFrameAtTime unsupported, falling back to 8-bit OPTION_CLOSEST", e)
             null
         }
-    }
 
     @SuppressLint("NewApi") // Runtime-guarded by sdkInt >= Build.VERSION_CODES.R (API 30)
     private fun extractHdrFallbackThumbnailInternal(
         retriever: MediaMetadataRetriever,
         timestampUs: Long,
         targetWidth: Int,
-        targetHeight: Int
+        targetHeight: Int,
     ): Bitmap? {
         if (sdkInt >= Build.VERSION_CODES.R) {
-            val f16Thumb = extractHdrScaledThumbnailApi30(
-                retriever = retriever,
-                timestampUs = timestampUs,
-                targetWidth = targetWidth,
-                targetHeight = targetHeight
-            )
+            val f16Thumb =
+                extractHdrScaledThumbnailApi30(
+                    retriever = retriever,
+                    timestampUs = timestampUs,
+                    targetWidth = targetWidth,
+                    targetHeight = targetHeight,
+                )
             if (f16Thumb != null) {
                 return f16Thumb
             }
@@ -1567,24 +1635,24 @@ class FrameExtractor(
         retriever: MediaMetadataRetriever,
         timestampUs: Long,
         targetWidth: Int,
-        targetHeight: Int
-    ): Bitmap? {
-        return try {
-            val params = MediaMetadataRetriever.BitmapParams().apply {
-                preferredConfig = Bitmap.Config.RGBA_F16
-            }
+        targetHeight: Int,
+    ): Bitmap? =
+        try {
+            val params =
+                MediaMetadataRetriever.BitmapParams().apply {
+                    preferredConfig = Bitmap.Config.RGBA_F16
+                }
             retriever.getScaledFrameAtTime(
                 timestampUs,
                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                 targetWidth,
                 targetHeight,
-                params
+                params,
             )
         } catch (e: Exception) {
             safeLogW("API 30 RGBA_F16 getScaledFrameAtTime unsupported, falling back to 8-bit thumbnail", e)
             null
         }
-    }
 
     /**
      * Internal thumbnail extraction with API compatibility check.
@@ -1596,20 +1664,21 @@ class FrameExtractor(
         retriever: MediaMetadataRetriever,
         timestampUs: Long,
         targetWidth: Int,
-        targetHeight: Int
-    ): Bitmap? {
-        return if (sdkInt >= 27) {
+        targetHeight: Int,
+    ): Bitmap? =
+        if (sdkInt >= 27) {
             retriever.getScaledFrameAtTime(
                 timestampUs,
                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                 targetWidth,
-                targetHeight
+                targetHeight,
             )
         } else {
-            val fullBitmap = retriever.getFrameAtTime(
-                timestampUs,
-                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-            )
+            val fullBitmap =
+                retriever.getFrameAtTime(
+                    timestampUs,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                )
             fullBitmap?.let {
                 // The decoded frame can differ from metadata (for example, rotation).
                 val (width, height) = thumbnailDimensions(it.width, it.height, targetWidth, targetHeight)
@@ -1624,16 +1693,18 @@ class FrameExtractor(
                 }
             }
         }
-    }
 
-    private fun safeLogW(message: String, throwable: Throwable? = null) {
+    private fun safeLogW(
+        message: String,
+        throwable: Throwable? = null,
+    ) {
         try {
             if (throwable != null) {
                 LogUtils.w(context, "FrameExtractor", message, throwable)
             } else {
                 LogUtils.w(context, "FrameExtractor", message)
             }
-        } catch (_: RuntimeException) {
+        } catch (ignored: RuntimeException) {
             // android.util.Log may be unmocked in local JVM unit tests.
         }
     }
@@ -1653,7 +1724,7 @@ private suspend fun ListenableFuture<Media3FrameExtractor.Frame>.awaitMedia3Fram
                     continuation.cancel(e)
                 }
             },
-            Executor { it.run() }
+            Executor { it.run() },
         )
         continuation.invokeOnCancellation { cancel(false) }
     }

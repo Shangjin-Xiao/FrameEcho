@@ -66,35 +66,35 @@ fun ThumbnailTimeline(
     onThumbnailClick: (index: Int) -> Unit,
     modifier: Modifier = Modifier,
     /** True while the user is dragging the seek bar — auto-scroll then follows without animating. */
-    isScrubbing: Boolean = false
+    isScrubbing: Boolean = false,
 ) {
     val listState = rememberLazyListState()
     val fractionProvider by rememberUpdatedState(currentPositionFraction)
     // Keep selectedIndexState as State<Int> without reading .value during composition so
     // crossing thumbnail slots never invalidates ThumbnailTimeline or recreates LazyRow's provider.
-    val selectedIndexState = remember(thumbnailCount) {
-        derivedStateOf {
-            if (thumbnailCount > 0) {
-                ((thumbnailCount - 1) * fractionProvider())
-                    .roundToInt()
-                    .coerceIn(0, thumbnailCount - 1)
-            } else {
-                0
+    val selectedIndexState =
+        remember(thumbnailCount) {
+            derivedStateOf {
+                if (thumbnailCount > 0) {
+                    ((thumbnailCount - 1) * fractionProvider())
+                        .roundToInt()
+                        .coerceIn(0, thumbnailCount - 1)
+                } else {
+                    0
+                }
             }
         }
-    }
 
     // Use rememberUpdatedState to ensure the latest lambdas are used
     // without triggering recomposition of the items block.
     Box(modifier = modifier) {
-
         ThumbnailTimelineList(
             thumbnailCount = thumbnailCount,
             selectedIndexState = selectedIndexState,
             listState = listState,
             getThumbnail = getThumbnail,
             requestThumbnail = requestThumbnail,
-            onThumbnailClick = onThumbnailClick
+            onThumbnailClick = onThumbnailClick,
         )
 
         // Auto-scroll to follow playback position smoothly.
@@ -107,10 +107,16 @@ fun ThumbnailTimeline(
                 if (!listState.isScrollInProgress) {
                     // Center the target in the viewport by computing an offset
                     val viewportWidth = listState.layoutInfo.viewportSize.width
-                    val itemWidth = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 0
-                    val offset = if (itemWidth > 0) {
-                        ((viewportWidth - itemWidth) / 2).coerceAtLeast(0)
-                    } else 0
+                    val itemWidth =
+                        listState.layoutInfo.visibleItemsInfo
+                            .firstOrNull()
+                            ?.size ?: 0
+                    val offset =
+                        if (itemWidth > 0) {
+                            ((viewportWidth - itemWidth) / 2).coerceAtLeast(0)
+                        } else {
+                            0
+                        }
                     val currentIndex = listState.firstVisibleItemIndex
                     if (isScrubbing || abs(targetIndex - currentIndex) <= 1) {
                         listState.scrollToItem(targetIndex.coerceAtLeast(0), -offset)
@@ -130,7 +136,7 @@ private fun ThumbnailTimelineList(
     listState: androidx.compose.foundation.lazy.LazyListState,
     getThumbnail: (index: Int) -> Bitmap?,
     requestThumbnail: (index: Int) -> Unit,
-    onThumbnailClick: (index: Int) -> Unit
+    onThumbnailClick: (index: Int) -> Unit,
 ) {
     val currentRequestThumbnail by rememberUpdatedState(requestThumbnail)
     val currentOnThumbnailClick by rememberUpdatedState(onThumbnailClick)
@@ -143,22 +149,26 @@ private fun ThumbnailTimelineList(
     ) {
         items(
             count = thumbnailCount,
-            key = { it }
+            key = { it },
         ) { index ->
             // Wrap the lambdas in remember to provide stable instances to ThumbnailItem.
             // These will only be recreated if the index changes (which it doesn't for a given item).
-            val requestLoad = remember(index) {
-                { currentRequestThumbnail(index) }
-            }
-            val onClick = remember(index) {
-                { currentOnThumbnailClick(index) }
-            }
-            val isSelectedState = remember(index, selectedIndexState) {
-                derivedStateOf { selectedIndexState.value == index }
-            }
-            val isSelected = remember(isSelectedState) {
-                { isSelectedState.value }
-            }
+            val requestLoad =
+                remember(index) {
+                    { currentRequestThumbnail(index) }
+                }
+            val onClick =
+                remember(index) {
+                    { currentOnThumbnailClick(index) }
+                }
+            val isSelectedState =
+                remember(index, selectedIndexState) {
+                    derivedStateOf { selectedIndexState.value == index }
+                }
+            val isSelected =
+                remember(isSelectedState) {
+                    { isSelectedState.value }
+                }
 
             ThumbnailItem(
                 index = index,
@@ -166,7 +176,7 @@ private fun ThumbnailTimelineList(
                 isSelected = isSelected,
                 contentDescription = thumbnailContentDescription,
                 requestLoad = requestLoad,
-                onClick = onClick
+                onClick = onClick,
             )
         }
     }
@@ -179,7 +189,7 @@ private fun ThumbnailItem(
     isSelected: () -> Boolean,
     contentDescription: String,
     requestLoad: () -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
 ) {
     // Request loading when this item becomes visible
     LaunchedEffect(index) {
@@ -190,58 +200,60 @@ private fun ThumbnailItem(
     val unselectedBorderColor = MaterialTheme.colorScheme.outline
 
     Box(
-        modifier = Modifier
-            .width(60.dp)
-            .height(48.dp)
-            .clip(ThumbnailShape)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .drawWithCache {
-                val maxHalfDimension = ceil(size.minDimension / 2f)
-                val clampedCornerRadiusPx = min(ThumbnailCornerRadius.toPx(), size.minDimension / 2f)
+        modifier =
+            Modifier
+                .width(60.dp)
+                .height(48.dp)
+                .clip(ThumbnailShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .drawWithCache {
+                    val maxHalfDimension = ceil(size.minDimension / 2f)
+                    val clampedCornerRadiusPx = min(ThumbnailCornerRadius.toPx(), size.minDimension / 2f)
 
-                val selectedStrokeWidthPx = min(ceil(ThumbnailSelectedBorderWidth.toPx()), maxHalfDimension)
-                val selectedHalfStroke = selectedStrokeWidthPx / 2f
-                val selectedTopLeft = Offset(selectedHalfStroke, selectedHalfStroke)
-                val selectedBorderSize = Size(
-                    size.width - selectedStrokeWidthPx,
-                    size.height - selectedStrokeWidthPx
-                )
-                val selectedCornerRadius = CornerRadius(max(0f, clampedCornerRadiusPx - selectedHalfStroke))
-                val selectedStroke = Stroke(width = selectedStrokeWidthPx)
-
-                val unselectedStrokeWidthPx = min(ceil(ThumbnailUnselectedBorderWidth.toPx()), maxHalfDimension)
-                val unselectedHalfStroke = unselectedStrokeWidthPx / 2f
-                val unselectedTopLeft = Offset(unselectedHalfStroke, unselectedHalfStroke)
-                val unselectedBorderSize = Size(
-                    size.width - unselectedStrokeWidthPx,
-                    size.height - unselectedStrokeWidthPx
-                )
-                val unselectedCornerRadius = CornerRadius(max(0f, clampedCornerRadiusPx - unselectedHalfStroke))
-                val unselectedStroke = Stroke(width = unselectedStrokeWidthPx)
-
-                onDrawWithContent {
-                    drawContent()
-                    if (isSelected()) {
-                        drawRoundRect(
-                            color = selectedBorderColor,
-                            topLeft = selectedTopLeft,
-                            size = selectedBorderSize,
-                            cornerRadius = selectedCornerRadius,
-                            style = selectedStroke
+                    val selectedStrokeWidthPx = min(ceil(ThumbnailSelectedBorderWidth.toPx()), maxHalfDimension)
+                    val selectedHalfStroke = selectedStrokeWidthPx / 2f
+                    val selectedTopLeft = Offset(selectedHalfStroke, selectedHalfStroke)
+                    val selectedBorderSize =
+                        Size(
+                            size.width - selectedStrokeWidthPx,
+                            size.height - selectedStrokeWidthPx,
                         )
-                    } else {
-                        drawRoundRect(
-                            color = unselectedBorderColor,
-                            topLeft = unselectedTopLeft,
-                            size = unselectedBorderSize,
-                            cornerRadius = unselectedCornerRadius,
-                            style = unselectedStroke
+                    val selectedCornerRadius = CornerRadius(max(0f, clampedCornerRadiusPx - selectedHalfStroke))
+                    val selectedStroke = Stroke(width = selectedStrokeWidthPx)
+
+                    val unselectedStrokeWidthPx = min(ceil(ThumbnailUnselectedBorderWidth.toPx()), maxHalfDimension)
+                    val unselectedHalfStroke = unselectedStrokeWidthPx / 2f
+                    val unselectedTopLeft = Offset(unselectedHalfStroke, unselectedHalfStroke)
+                    val unselectedBorderSize =
+                        Size(
+                            size.width - unselectedStrokeWidthPx,
+                            size.height - unselectedStrokeWidthPx,
                         )
+                    val unselectedCornerRadius = CornerRadius(max(0f, clampedCornerRadiusPx - unselectedHalfStroke))
+                    val unselectedStroke = Stroke(width = unselectedStrokeWidthPx)
+
+                    onDrawWithContent {
+                        drawContent()
+                        if (isSelected()) {
+                            drawRoundRect(
+                                color = selectedBorderColor,
+                                topLeft = selectedTopLeft,
+                                size = selectedBorderSize,
+                                cornerRadius = selectedCornerRadius,
+                                style = selectedStroke,
+                            )
+                        } else {
+                            drawRoundRect(
+                                color = unselectedBorderColor,
+                                topLeft = unselectedTopLeft,
+                                size = unselectedBorderSize,
+                                cornerRadius = unselectedCornerRadius,
+                                style = unselectedStroke,
+                            )
+                        }
                     }
-                }
-            }
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center
+                }.clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
         if (bitmap != null && !bitmap.isRecycled) {
             val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
@@ -249,15 +261,16 @@ private fun ThumbnailItem(
                 bitmap = imageBitmap,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .width(60.dp)
-                    .height(48.dp)
+                modifier =
+                    Modifier
+                        .width(60.dp)
+                        .height(48.dp),
             )
         } else {
             CircularProgressIndicator(
                 modifier = Modifier.size(14.dp),
                 strokeWidth = 1.5.dp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
             )
         }
     }

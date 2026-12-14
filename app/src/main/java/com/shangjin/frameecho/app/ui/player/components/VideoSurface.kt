@@ -4,15 +4,12 @@ package com.shangjin.frameecho.app.ui.player.components
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Image
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.media3.common.util.UnstableApi
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -42,30 +39,33 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.shangjin.frameecho.R
 import kotlinx.coroutines.delay
-private val whiteColor60 = Color.White.copy(alpha = 0.6f)
 
+private val whiteColor60 = Color.White.copy(alpha = 0.6f)
 
 /**
  * Draws the scrub preview frame over the video surface.
@@ -79,7 +79,7 @@ private fun ScrubPreviewOverlay(
     preview: () -> Bitmap?,
     scale: () -> Float,
     offsetX: () -> Float,
-    offsetY: () -> Float
+    offsetY: () -> Float,
 ) {
     // No isRecycled guard: preview frames are never recycled (see PlayerViewModel), and
     // checking would only paper over the race — the bitmap could be recycled between the
@@ -90,14 +90,15 @@ private fun ScrubPreviewOverlay(
         bitmap = imageBitmap,
         contentDescription = null,
         contentScale = ContentScale.Fit,
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                scaleX = scale()
-                scaleY = scale()
-                translationX = offsetX()
-                translationY = offsetY()
-            }
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scale()
+                    scaleY = scale()
+                    translationX = offsetX()
+                    translationY = offsetY()
+                },
     )
 }
 
@@ -111,35 +112,37 @@ internal fun BufferingIndicatorOverlay(
     isExporting: Boolean,
     isSliderDragging: Boolean,
     scrimColor: Color,
-    inverseSurfaceColor: Color
+    inverseSurfaceColor: Color,
 ) {
     if (isExporting || isSliderDragging || !showBufferingIndicator()) return
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(scrimColor)
-            .pointerInput(Unit) { detectTapGestures { } },
-        contentAlignment = Alignment.Center
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(scrimColor)
+                .pointerInput(Unit) { detectTapGestures { } },
+        contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             val bufferingLabel = stringResource(R.string.video_loading)
             CircularProgressIndicator(
-                modifier = Modifier
-                    .size(40.dp)
-                    .semantics { contentDescription = bufferingLabel },
+                modifier =
+                    Modifier
+                        .size(40.dp)
+                        .semantics { contentDescription = bufferingLabel },
                 color = MaterialTheme.colorScheme.primary,
-                strokeWidth = 3.dp
+                strokeWidth = 3.dp,
             )
             Spacer(modifier = Modifier.height(12.dp))
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = inverseSurfaceColor
+                color = inverseSurfaceColor,
             ) {
                 Text(
                     text = stringResource(R.string.video_loading),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.inverseOnSurface,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
         }
@@ -171,7 +174,7 @@ fun VideoSurface(
      * A lambda so the (frequently changing) bitmap is only read inside the leaf
      * composable that draws it, rather than recomposing this whole surface.
      */
-    scrubPreview: () -> Bitmap? = { null }
+    scrubPreview: () -> Bitmap? = { null },
 ) {
     // Zoom and pan state
     var videoScale by remember { mutableFloatStateOf(1f) }
@@ -214,96 +217,97 @@ fun VideoSurface(
                     setOnClickListener(null)
                 }
             },
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val firstDown = awaitFirstDown(requireUnconsumed = false)
-                        var pastTouchSlop = false
-                        var isTap = true
-                        var hasMultiTouch = false
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val firstDown = awaitFirstDown(requireUnconsumed = false)
+                            var pastTouchSlop = false
+                            var isTap = true
+                            var hasMultiTouch = false
 
-                        while (true) {
-                            val event = awaitPointerEvent()
+                            while (true) {
+                                val event = awaitPointerEvent()
 
-                            if (event.changes.size > 1) {
-                                isTap = false
-                                hasMultiTouch = true
-                                val zoomChange = event.calculateZoom()
-                                val panChange = event.calculatePan()
-                                if (zoomChange != 1f || panChange != Offset.Zero) {
-                                    val newScale = (videoScale * zoomChange).coerceIn(1f, 3f)
-                                    val maxOffsetX = (size.width * (newScale - 1f)) / 2f
-                                    val maxOffsetY = (size.height * (newScale - 1f)) / 2f
-                                    videoScale = newScale
-                                    videoOffsetX =
-                                        (videoOffsetX + panChange.x).coerceIn(-maxOffsetX, maxOffsetX)
-                                    videoOffsetY =
-                                        (videoOffsetY + panChange.y).coerceIn(-maxOffsetY, maxOffsetY)
-                                    if (newScale <= 1f) {
-                                        videoOffsetX = 0f
-                                        videoOffsetY = 0f
-                                    }
-                                    event.changes.forEach { it.consume() }
-                                }
-                            } else {
-                                val change = event.changes.first()
-                                if (!pastTouchSlop) {
-                                    val distance =
-                                        (change.position - firstDown.position).getDistance()
-                                    if (distance > viewConfiguration.touchSlop) {
-                                        pastTouchSlop = true
-                                        isTap = false
-                                    }
-                                }
-                                if (videoScale > 1f) {
-                                    val panChange = change.positionChange()
-                                    if (panChange != Offset.Zero) {
-                                        val maxOffsetX = (size.width * (videoScale - 1f)) / 2f
-                                        val maxOffsetY = (size.height * (videoScale - 1f)) / 2f
+                                if (event.changes.size > 1) {
+                                    isTap = false
+                                    hasMultiTouch = true
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    if (zoomChange != 1f || panChange != Offset.Zero) {
+                                        val newScale = (videoScale * zoomChange).coerceIn(1f, 3f)
+                                        val maxOffsetX = (size.width * (newScale - 1f)) / 2f
+                                        val maxOffsetY = (size.height * (newScale - 1f)) / 2f
+                                        videoScale = newScale
                                         videoOffsetX =
                                             (videoOffsetX + panChange.x).coerceIn(-maxOffsetX, maxOffsetX)
                                         videoOffsetY =
                                             (videoOffsetY + panChange.y).coerceIn(-maxOffsetY, maxOffsetY)
-                                        change.consume()
+                                        if (newScale <= 1f) {
+                                            videoOffsetX = 0f
+                                            videoOffsetY = 0f
+                                        }
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                } else {
+                                    val change = event.changes.first()
+                                    if (!pastTouchSlop) {
+                                        val distance =
+                                            (change.position - firstDown.position).getDistance()
+                                        if (distance > viewConfiguration.touchSlop) {
+                                            pastTouchSlop = true
+                                            isTap = false
+                                        }
+                                    }
+                                    if (videoScale > 1f) {
+                                        val panChange = change.positionChange()
+                                        if (panChange != Offset.Zero) {
+                                            val maxOffsetX = (size.width * (videoScale - 1f)) / 2f
+                                            val maxOffsetY = (size.height * (videoScale - 1f)) / 2f
+                                            videoOffsetX =
+                                                (videoOffsetX + panChange.x).coerceIn(-maxOffsetX, maxOffsetX)
+                                            videoOffsetY =
+                                                (videoOffsetY + panChange.y).coerceIn(-maxOffsetY, maxOffsetY)
+                                            change.consume()
+                                        }
                                     }
                                 }
-                            }
-                            if (event.changes.none { it.pressed }) {
-                                break
-                            }
-                        }
-
-                        // Tap gesture handling:
-                        // - Not zoomed: single tap toggles play/pause
-                        // - Zoomed: double-tap resets zoom to 1x
-                        if (isTap && !hasMultiTouch) {
-                            if (videoScale > 1f) {
-                                val now = System.currentTimeMillis()
-                                if (now - lastTapTimeMs < 300L) {
-                                    videoScale = 1f
-                                    videoOffsetX = 0f
-                                    videoOffsetY = 0f
-                                    lastTapTimeMs = 0L
-                                } else {
-                                    lastTapTimeMs = now
+                                if (event.changes.none { it.pressed }) {
+                                    break
                                 }
-                            } else {
-                                tapFeedbackIsPlaying = !currentExoPlayer.isPlaying
-                                currentOnTogglePlayPause()
+                            }
+
+                            // Tap gesture handling:
+                            // - Not zoomed: single tap toggles play/pause
+                            // - Zoomed: double-tap resets zoom to 1x
+                            if (isTap && !hasMultiTouch) {
+                                if (videoScale > 1f) {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastTapTimeMs < 300L) {
+                                        videoScale = 1f
+                                        videoOffsetX = 0f
+                                        videoOffsetY = 0f
+                                        lastTapTimeMs = 0L
+                                    } else {
+                                        lastTapTimeMs = now
+                                    }
+                                } else {
+                                    tapFeedbackIsPlaying = !currentExoPlayer.isPlaying
+                                    currentOnTogglePlayPause()
+                                }
                             }
                         }
                     }
-                }
-                // ⚡ Bolt: Use lambda-based graphicsLayer to defer state reading to the draw phase.
-                // This prevents expensive full recompositions of the VideoSurface during
-                // high-frequency gesture events like panning and zooming.
-                .graphicsLayer {
-                    scaleX = videoScale
-                    scaleY = videoScale
-                    translationX = videoOffsetX
-                    translationY = videoOffsetY
-                }
+                    // ⚡ Bolt: Use lambda-based graphicsLayer to defer state reading to the draw phase.
+                    // This prevents expensive full recompositions of the VideoSurface during
+                    // high-frequency gesture events like panning and zooming.
+                    .graphicsLayer {
+                        scaleX = videoScale
+                        scaleY = videoScale
+                        translationX = videoOffsetX
+                        translationY = videoOffsetY
+                    },
         )
 
         // Scrub preview: while the finger is moving, the frame under it is decoded by a
@@ -313,33 +317,34 @@ fun VideoSurface(
             preview = scrubPreview,
             scale = { videoScale },
             offsetX = { videoOffsetX },
-            offsetY = { videoOffsetY }
+            offsetY = { videoOffsetY },
         )
 
         // Loading/exporting overlay
         if (isExporting) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(scrimColor32)
-                    .pointerInput(Unit) { detectTapGestures { } },
-                contentAlignment = Alignment.Center
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(scrimColor32)
+                        .pointerInput(Unit) { detectTapGestures { } },
+                contentAlignment = Alignment.Center,
             ) {
                 ElevatedCard(shape = RoundedCornerShape(28.dp)) {
                     Column(
                         modifier = Modifier.padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         val exportLoadingLabel = stringResource(R.string.exporting)
                         CircularProgressIndicator(
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.semantics { contentDescription = exportLoadingLabel }
+                            modifier = Modifier.semantics { contentDescription = exportLoadingLabel },
                         )
                         Spacer(modifier = Modifier.height(16.dp))
                         Text(
                             text = stringResource(R.string.exporting),
                             style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         TextButton(onClick = onCancelExport) {
@@ -356,7 +361,7 @@ fun VideoSurface(
             isExporting = isExporting,
             isSliderDragging = isSliderDragging,
             scrimColor = scrimColor18,
-            inverseSurfaceColor = inverseSurfaceColor70
+            inverseSurfaceColor = inverseSurfaceColor70,
         )
 
         // Tap-to-play/pause visual feedback overlay
@@ -364,20 +369,24 @@ fun VideoSurface(
             visible = tapFeedbackIsPlaying != null,
             enter = fadeIn() + scaleIn(initialScale = 0.7f),
             exit = fadeOut() + scaleOut(targetScale = 0.7f),
-            modifier = Modifier.align(Alignment.Center)
+            modifier = Modifier.align(Alignment.Center),
         ) {
             Surface(
                 shape = RoundedCornerShape(50),
                 color = inverseSurfaceColor60,
-                modifier = Modifier.size(72.dp)
+                modifier = Modifier.size(72.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = if (tapFeedbackIsPlaying == true)
-                            Icons.Default.PlayArrow else Icons.Default.Pause,
+                        imageVector =
+                            if (tapFeedbackIsPlaying == true) {
+                                Icons.Default.PlayArrow
+                            } else {
+                                Icons.Default.Pause
+                            },
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.inverseOnSurface,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(40.dp),
                     )
                 }
             }
@@ -388,33 +397,35 @@ fun VideoSurface(
             visible = showCaptureFlash,
             enter = fadeIn(animationSpec = tween(50)),
             exit = fadeOut(animationSpec = tween(200)),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize(),
         ) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(whiteColor60)
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .background(whiteColor60),
             )
         }
 
         // Zoom level indicator + reset button (visible when zoomed in)
         if (videoScale > 1.05f) {
             Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp),
+                modifier =
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = inverseSurfaceColor70
+                    color = inverseSurfaceColor70,
                 ) {
                     Text(
                         text = "\u00d7${"%.1f".format(videoScale)}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.inverseOnSurface,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
                 Surface(
@@ -424,13 +435,13 @@ fun VideoSurface(
                         videoScale = 1f
                         videoOffsetX = 0f
                         videoOffsetY = 0f
-                    }
+                    },
                 ) {
                     Text(
                         text = stringResource(R.string.zoom_reset),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.inverseOnSurface,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
             }

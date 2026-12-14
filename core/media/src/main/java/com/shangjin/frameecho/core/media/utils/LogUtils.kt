@@ -15,20 +15,18 @@ import android.util.Log
  *   stripping away potentially sensitive details in the exception message.
  */
 object LogUtils {
-
     /**
      * Checks if the application is currently in a debuggable state.
      *
      * @param context The context used to retrieve application info and flags.
      * @return True if the `FLAG_DEBUGGABLE` is set, false otherwise.
      */
-    private fun isDebuggable(context: Context): Boolean {
-        return try {
+    private fun isDebuggable(context: Context): Boolean =
+        try {
             (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        } catch (e: Exception) {
+        } catch (ignored: Exception) {
             false
         }
-    }
 
     /**
      * Log a warning message with an optional exception.
@@ -41,7 +39,12 @@ object LogUtils {
      * @param message The message you would like logged.
      * @param exception An optional exception to log.
      */
-    fun w(context: Context, tag: String, message: String, exception: Throwable? = null) {
+    fun w(
+        context: Context,
+        tag: String,
+        message: String,
+        exception: Throwable? = null,
+    ) {
         if (exception != null) {
             if (isDebuggable(context)) {
                 Log.w(tag, message, exception)
@@ -64,7 +67,12 @@ object LogUtils {
      * @param message The message you would like logged.
      * @param exception An optional exception to log.
      */
-    fun e(context: Context, tag: String, message: String, exception: Throwable? = null) {
+    fun e(
+        context: Context,
+        tag: String,
+        message: String,
+        exception: Throwable? = null,
+    ) {
         if (exception != null) {
             if (isDebuggable(context)) {
                 Log.e(tag, message, exception)

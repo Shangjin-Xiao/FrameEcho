@@ -1,14 +1,22 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.detekt)
 }
 
 android {
     namespace = "com.shangjin.frameecho"
     compileSdk = 36
     val resolvedVersionName = providers.gradleProperty("VERSION_NAME").orElse("1.0.0").get()
-    val resolvedVersionCode = providers.gradleProperty("VERSION_CODE").orElse("1").get().toInt()
+    val resolvedVersionCode =
+        providers
+            .gradleProperty("VERSION_CODE")
+            .orElse("1")
+            .get()
+            .toInt()
 
     defaultConfig {
         applicationId = "com.shangjin.frameecho"
@@ -45,14 +53,15 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             } else {
                 gradle.taskGraph.whenReady {
-                    val releaseTasks = listOf(
-                        ":app:assembleRelease",
-                        ":app:assembleGithubRelease",
-                        ":app:assemblePlayRelease",
-                        ":app:bundleRelease",
-                        ":app:bundleGithubRelease",
-                        ":app:bundlePlayRelease"
-                    )
+                    val releaseTasks =
+                        listOf(
+                            ":app:assembleRelease",
+                            ":app:assembleGithubRelease",
+                            ":app:assemblePlayRelease",
+                            ":app:bundleRelease",
+                            ":app:bundleGithubRelease",
+                            ":app:bundlePlayRelease",
+                        )
                     if (releaseTasks.any { hasTask(it) }) {
                         throw GradleException("Release signing config is missing. Please provide RELEASE_STORE_FILE, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, and RELEASE_KEY_PASSWORD properties.")
                     }
@@ -60,7 +69,7 @@ android {
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
+                "proguard-rules.pro",
             )
         }
     }
@@ -82,10 +91,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
@@ -96,6 +101,13 @@ android {
         abortOnError = true
         checkDependencies = true
         lintConfig = rootProject.file("lint.xml")
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+        allWarningsAsErrors.set(true)
     }
 }
 

@@ -8,16 +8,16 @@ import org.junit.Test
  * Tests for CapturedFrame model.
  */
 class CapturedFrameTest {
-
     @Test
     fun `default values for format and quality are correct`() {
-        val frame = CapturedFrame(
-            timestampUs = 1_000_000L,
-            width = 1920,
-            height = 1080,
-            colorSpace = ColorSpaceInfo(),
-            metadata = VideoMetadata()
-        )
+        val frame =
+            CapturedFrame(
+                timestampUs = 1_000_000L,
+                width = 1920,
+                height = 1080,
+                colorSpace = ColorSpaceInfo(),
+                metadata = VideoMetadata(),
+            )
 
         assertEquals(1_000_000L, frame.timestampUs)
         assertEquals(1920, frame.width)
@@ -31,16 +31,17 @@ class CapturedFrameTest {
 
     @Test
     fun `custom format, quality, and isToneMapped are preserved`() {
-        val frame = CapturedFrame(
-            timestampUs = 2_000_000L,
-            width = 3840,
-            height = 2160,
-            colorSpace = ColorSpaceInfo(type = ColorSpaceType.HDR10),
-            metadata = VideoMetadata(make = "Google", model = "Pixel"),
-            format = ExportFormat.JPEG,
-            quality = 90,
-            isToneMapped = true
-        )
+        val frame =
+            CapturedFrame(
+                timestampUs = 2_000_000L,
+                width = 3840,
+                height = 2160,
+                colorSpace = ColorSpaceInfo(type = ColorSpaceType.HDR10),
+                metadata = VideoMetadata(make = "Google", model = "Pixel"),
+                format = ExportFormat.JPEG,
+                quality = 90,
+                isToneMapped = true,
+            )
 
         assertEquals(2_000_000L, frame.timestampUs)
         assertEquals(3840, frame.width)
@@ -54,13 +55,14 @@ class CapturedFrameTest {
 
     @Test
     fun `copy creates equal copy or modified instance`() {
-        val frame = CapturedFrame(
-            timestampUs = 1_000_000L,
-            width = 1920,
-            height = 1080,
-            colorSpace = ColorSpaceInfo(),
-            metadata = VideoMetadata()
-        )
+        val frame =
+            CapturedFrame(
+                timestampUs = 1_000_000L,
+                width = 1920,
+                height = 1080,
+                colorSpace = ColorSpaceInfo(),
+                metadata = VideoMetadata(),
+            )
 
         val identicalCopy = frame.copy()
         assertEquals(frame, identicalCopy)

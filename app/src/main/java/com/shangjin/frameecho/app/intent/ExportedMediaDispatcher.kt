@@ -19,7 +19,7 @@ import java.io.File
 enum class ExportedMediaActionResult {
     SUCCESS,
     FILE_UNAVAILABLE,
-    NO_APP_AVAILABLE
+    NO_APP_AVAILABLE,
 }
 
 /**
@@ -37,7 +37,7 @@ class ExportedMediaDispatcher(
     private val uriParser: (String) -> Uri? = { raw ->
         try {
             raw.toUri()
-        } catch (_: Exception) {
+        } catch (ignored: Exception) {
             null
         }
     },
@@ -49,9 +49,8 @@ class ExportedMediaDispatcher(
     },
     private val chooserFactory: (Intent, CharSequence?) -> Intent = { target, title ->
         Intent.createChooser(target, title)
-    }
+    },
 ) {
-
     companion object {
         private const val TAG = "ExportedMediaDispatcher"
         private const val DEFAULT_IMAGE_MIME_TYPE = "image/jpeg"
@@ -66,29 +65,32 @@ class ExportedMediaDispatcher(
         context: Context,
         outputPath: String,
         mimeType: String,
-        chooserTitle: String? = null
+        chooserTitle: String? = null,
     ): ExportedMediaActionResult {
-        val uri = validateReadableExportUri(context, outputPath)
-            ?: return ExportedMediaActionResult.FILE_UNAVAILABLE
+        val uri =
+            validateReadableExportUri(context, outputPath)
+                ?: return ExportedMediaActionResult.FILE_UNAVAILABLE
         val resolvedMimeType = mimeType.trim().ifEmpty { DEFAULT_IMAGE_MIME_TYPE }
 
         return try {
-            val mediaClipData = buildMediaClipData(
-                label = chooserTitle,
-                mimeType = resolvedMimeType,
-                uri = uri
-            )
-            val sendIntent = intentFactory(Intent.ACTION_SEND).apply {
-                type = resolvedMimeType
-                putExtra(Intent.EXTRA_STREAM, uri)
-                clipData = mediaClipData
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
+            val mediaClipData =
+                buildMediaClipData(
+                    label = chooserTitle,
+                    mimeType = resolvedMimeType,
+                    uri = uri,
+                )
+            val sendIntent =
+                intentFactory(Intent.ACTION_SEND).apply {
+                    type = resolvedMimeType
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = mediaClipData
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
             launchWithChooser(
                 context = context,
                 targetIntent = sendIntent,
                 clipData = mediaClipData,
-                chooserTitle = chooserTitle
+                chooserTitle = chooserTitle,
             )
         } catch (e: ActivityNotFoundException) {
             LogUtils.w(context, TAG, "No activity available to share exported media", e)
@@ -109,28 +111,31 @@ class ExportedMediaDispatcher(
         context: Context,
         outputPath: String,
         mimeType: String,
-        chooserTitle: String? = null
+        chooserTitle: String? = null,
     ): ExportedMediaActionResult {
-        val uri = validateReadableExportUri(context, outputPath)
-            ?: return ExportedMediaActionResult.FILE_UNAVAILABLE
+        val uri =
+            validateReadableExportUri(context, outputPath)
+                ?: return ExportedMediaActionResult.FILE_UNAVAILABLE
         val resolvedMimeType = mimeType.trim().ifEmpty { DEFAULT_IMAGE_MIME_TYPE }
 
         return try {
-            val mediaClipData = buildMediaClipData(
-                label = chooserTitle,
-                mimeType = resolvedMimeType,
-                uri = uri
-            )
-            val viewIntent = intentFactory(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, resolvedMimeType)
-                clipData = mediaClipData
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
+            val mediaClipData =
+                buildMediaClipData(
+                    label = chooserTitle,
+                    mimeType = resolvedMimeType,
+                    uri = uri,
+                )
+            val viewIntent =
+                intentFactory(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, resolvedMimeType)
+                    clipData = mediaClipData
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
             launchWithChooser(
                 context = context,
                 targetIntent = viewIntent,
                 clipData = mediaClipData,
-                chooserTitle = chooserTitle
+                chooserTitle = chooserTitle,
             )
         } catch (e: ActivityNotFoundException) {
             LogUtils.w(context, TAG, "No activity available to view exported media", e)
@@ -148,17 +153,18 @@ class ExportedMediaDispatcher(
         context: Context,
         targetIntent: Intent,
         clipData: ClipData,
-        chooserTitle: String?
+        chooserTitle: String?,
     ): ExportedMediaActionResult {
-        val chooserIntent = chooserFactory(targetIntent, chooserTitle).apply {
-            if (this.clipData == null) {
-                this.clipData = clipData
+        val chooserIntent =
+            chooserFactory(targetIntent, chooserTitle).apply {
+                if (this.clipData == null) {
+                    this.clipData = clipData
+                }
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (context !is Activity) {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        }
         context.startActivity(chooserIntent)
         return ExportedMediaActionResult.SUCCESS
     }
@@ -166,14 +172,12 @@ class ExportedMediaDispatcher(
     private fun buildMediaClipData(
         label: String?,
         mimeType: String,
-        uri: Uri
-    ): ClipData {
-        return clipDataFactory(label ?: "", arrayOf(mimeType), uri)
-    }
+        uri: Uri,
+    ): ClipData = clipDataFactory(label ?: "", arrayOf(mimeType), uri)
 
     private fun validateReadableExportUri(
         context: Context,
-        outputPath: String
+        outputPath: String,
     ): Uri? {
         val trimmed = outputPath.trim()
         if (trimmed.isEmpty()) return null
@@ -195,25 +199,36 @@ class ExportedMediaDispatcher(
         }
 
         val resolver = context.contentResolver
-        val afd = try {
-            resolver.openAssetFileDescriptor(uri, "r")
-        } catch (e: Exception) {
-            null
-        }
-        if (afd != null) {
-            val pointsToPrivateDir = try {
-                val pfd = afd.parcelFileDescriptor
-                val resolvedPath = if (pfd != null) {
-                    try { fdPathResolver(pfd) } catch (_: Exception) { null }
-                } else {
-                    null
-                }
-                resolvedPath != null &&
-                    resolvedPath.startsWith("/") &&
-                    InboundVideoIntentProcessor.isPathInsideProtectedDirs(resolvedPath, protectedDirs)
-            } finally {
-                try { afd.close() } catch (_: Exception) { }
+        val afd =
+            try {
+                resolver.openAssetFileDescriptor(uri, "r")
+            } catch (ignored: Exception) {
+                null
             }
+        if (afd != null) {
+            val pointsToPrivateDir =
+                try {
+                    val pfd = afd.parcelFileDescriptor
+                    val resolvedPath =
+                        if (pfd != null) {
+                            try {
+                                fdPathResolver(pfd)
+                            } catch (ignored: Exception) {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    resolvedPath != null &&
+                        resolvedPath.startsWith("/") &&
+                        InboundVideoIntentProcessor.isPathInsideProtectedDirs(resolvedPath, protectedDirs)
+                } finally {
+                    try {
+                        afd.close()
+                    } catch (e: Exception) {
+                        LogUtils.w(context, TAG, "Failed to close asset file descriptor", e)
+                    }
+                }
             if (pointsToPrivateDir) {
                 LogUtils.w(context, TAG, "Blocked outbound descriptor pointing to private app directory")
                 return null
@@ -221,21 +236,32 @@ class ExportedMediaDispatcher(
             return uri
         }
 
-        val pfd = try {
-            resolver.openFileDescriptor(uri, "r")
-        } catch (e: Exception) {
-            LogUtils.w(context, TAG, "Exported media URI is no longer readable", e)
-            return null
-        } ?: return null
+        val pfd =
+            try {
+                resolver.openFileDescriptor(uri, "r")
+            } catch (e: Exception) {
+                LogUtils.w(context, TAG, "Exported media URI is no longer readable", e)
+                return null
+            } ?: return null
 
-        val pointsToPrivateDir = try {
-            val resolvedPath = try { fdPathResolver(pfd) } catch (_: Exception) { null }
-            resolvedPath != null &&
-                resolvedPath.startsWith("/") &&
-                InboundVideoIntentProcessor.isPathInsideProtectedDirs(resolvedPath, protectedDirs)
-        } finally {
-            try { pfd.close() } catch (_: Exception) { }
-        }
+        val pointsToPrivateDir =
+            try {
+                val resolvedPath =
+                    try {
+                        fdPathResolver(pfd)
+                    } catch (ignored: Exception) {
+                        null
+                    }
+                resolvedPath != null &&
+                    resolvedPath.startsWith("/") &&
+                    InboundVideoIntentProcessor.isPathInsideProtectedDirs(resolvedPath, protectedDirs)
+            } finally {
+                try {
+                    pfd.close()
+                } catch (e: Exception) {
+                    LogUtils.w(context, TAG, "Failed to close file descriptor", e)
+                }
+            }
         if (pointsToPrivateDir) {
             LogUtils.w(context, TAG, "Blocked outbound file descriptor pointing to private app directory")
             return null
@@ -246,30 +272,59 @@ class ExportedMediaDispatcher(
 
     @android.annotation.SuppressLint("SdCardPath")
     private fun collectProtectedDirs(context: Context): Set<String> {
-        val rawDirs = buildList {
-            try { context.applicationInfo?.dataDir } catch (_: Exception) { null }?.let { add(it) }
-            try { context.applicationInfo?.deviceProtectedDataDir } catch (_: Exception) { null }?.let { add(it) }
-            try { context.dataDir?.path } catch (_: Exception) { null }?.let { add(it) }
-            try { context.filesDir?.parentFile?.path } catch (_: Exception) { null }?.let { add(it) }
-            try { context.cacheDir?.parentFile?.path } catch (_: Exception) { null }?.let { add(it) }
-            try { context.packageName } catch (_: Exception) { null }
-                ?.takeIf { it.isNotBlank() }
-                ?.let { pkg ->
-                    add("/data/data/$pkg")
-                    add("/data/user/0/$pkg")
-                }
-        }
+        val rawDirs =
+            buildList {
+                try {
+                    context.applicationInfo?.dataDir
+                } catch (ignored: Exception) {
+                    null
+                }?.let { add(it) }
+                try {
+                    context.applicationInfo?.deviceProtectedDataDir
+                } catch (ignored: Exception) {
+                    null
+                }?.let { add(it) }
+                try {
+                    context.dataDir?.path
+                } catch (ignored: Exception) {
+                    null
+                }?.let { add(it) }
+                try {
+                    context.filesDir?.parentFile?.path
+                } catch (ignored: Exception) {
+                    null
+                }?.let { add(it) }
+                try {
+                    context.cacheDir?.parentFile?.path
+                } catch (ignored: Exception) {
+                    null
+                }?.let { add(it) }
+                try {
+                    context.packageName
+                } catch (ignored: Exception) {
+                    null
+                }?.takeIf { it.isNotBlank() }
+                    ?.let { pkg ->
+                        add("/data/data/$pkg")
+                        add("/data/user/0/$pkg")
+                    }
+            }
         return buildSet {
             for (rawDir in rawDirs) {
                 if (rawDir.isBlank()) continue
-                val lexical = InboundVideoIntentProcessor.normalizeLexicalPath(rawDir)
-                    .trimEnd('/')
-                    .ifEmpty { "/" }
+                val lexical =
+                    InboundVideoIntentProcessor
+                        .normalizeLexicalPath(rawDir)
+                        .trimEnd('/')
+                        .ifEmpty { "/" }
                 if (lexical != "/") {
                     add(lexical)
                 }
-                try { File(rawDir).canonicalPath } catch (_: Exception) { null }
-                    ?.trimEnd('/')
+                try {
+                    File(rawDir).canonicalPath
+                } catch (ignored: Exception) {
+                    null
+                }?.trimEnd('/')
                     ?.takeIf { it.isNotEmpty() && it != "/" }
                     ?.let { add(it) }
             }

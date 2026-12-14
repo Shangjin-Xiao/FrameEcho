@@ -11,18 +11,16 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MotionPhotosOn
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.shangjin.frameecho.R
 import com.shangjin.frameecho.app.ui.components.TooltipWrapper
@@ -43,74 +41,88 @@ fun PlayerBottomBar(
     onToggleMute: () -> Unit,
     onToggleMotionPhoto: () -> Unit,
     onToggleMetadata: () -> Unit,
-    onCapture: () -> Unit
+    onCapture: () -> Unit,
 ) {
     BottomAppBar(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         actions = {
             // Mute toggle
             TooltipWrapper(
-                label = stringResource(if (isMuted) R.string.unmute else R.string.mute)
+                label = stringResource(if (isMuted) R.string.unmute else R.string.mute),
             ) {
                 val muteDesc = stringResource(if (isMuted) R.string.unmute else R.string.mute)
                 IconButton(
                     onClick = onToggleMute,
-                    modifier = Modifier.semantics { contentDescription = muteDesc }
+                    modifier = Modifier.semantics { contentDescription = muteDesc },
                 ) {
                     Icon(
-                        if (isMuted) Icons.AutoMirrored.Filled.VolumeOff
-                        else Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = null
+                        if (isMuted) {
+                            Icons.AutoMirrored.Filled.VolumeOff
+                        } else {
+                            Icons.AutoMirrored.Filled.VolumeUp
+                        },
+                        contentDescription = null,
                     )
                 }
             }
             // Motion photo toggle
             TooltipWrapper(
-                label = stringResource(
-                    if (motionPhotoEnabled) R.string.motion_photo_on else R.string.motion_photo_off
-                )
+                label =
+                    stringResource(
+                        if (motionPhotoEnabled) R.string.motion_photo_on else R.string.motion_photo_off,
+                    ),
             ) {
-                val motionDesc = stringResource(if (motionPhotoEnabled) R.string.motion_photo_on else R.string.motion_photo_off)
+                val motionDesc =
+                    stringResource(if (motionPhotoEnabled) R.string.motion_photo_on else R.string.motion_photo_off)
                 IconButton(
                     onClick = onToggleMotionPhoto,
                     modifier = Modifier.semantics { contentDescription = motionDesc },
-                    colors = if (motionPhotoEnabled) {
-                        IconButtonDefaults.iconButtonColors(
-                            contentColor = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        IconButtonDefaults.iconButtonColors()
-                    }
+                    colors =
+                        if (motionPhotoEnabled) {
+                            IconButtonDefaults.iconButtonColors(
+                                contentColor = MaterialTheme.colorScheme.primary,
+                            )
+                        } else {
+                            IconButtonDefaults.iconButtonColors()
+                        },
                 ) {
                     Icon(
-                        if (motionPhotoEnabled) Icons.Filled.MotionPhotosOn
-                        else Icons.Outlined.MotionPhotosOn,
-                        contentDescription = null
+                        if (motionPhotoEnabled) {
+                            Icons.Filled.MotionPhotosOn
+                        } else {
+                            Icons.Outlined.MotionPhotosOn
+                        },
+                        contentDescription = null,
                     )
                 }
             }
             // Metadata toggle
             TooltipWrapper(
-                label = stringResource(
-                    if (preserveMetadata) R.string.metadata_on else R.string.metadata_off
-                )
+                label =
+                    stringResource(
+                        if (preserveMetadata) R.string.metadata_on else R.string.metadata_off,
+                    ),
             ) {
                 val metaDesc = stringResource(if (preserveMetadata) R.string.metadata_on else R.string.metadata_off)
                 IconButton(
                     onClick = onToggleMetadata,
                     modifier = Modifier.semantics { contentDescription = metaDesc },
-                    colors = if (preserveMetadata) {
-                        IconButtonDefaults.iconButtonColors(
-                            contentColor = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        IconButtonDefaults.iconButtonColors()
-                    }
+                    colors =
+                        if (preserveMetadata) {
+                            IconButtonDefaults.iconButtonColors(
+                                contentColor = MaterialTheme.colorScheme.primary,
+                            )
+                        } else {
+                            IconButtonDefaults.iconButtonColors()
+                        },
                 ) {
                     Icon(
-                        if (preserveMetadata) Icons.Filled.Info
-                        else Icons.Outlined.Info,
-                        contentDescription = null
+                        if (preserveMetadata) {
+                            Icons.Filled.Info
+                        } else {
+                            Icons.Outlined.Info
+                        },
+                        contentDescription = null,
                     )
                 }
             }
@@ -122,22 +134,22 @@ fun PlayerBottomBar(
                     onClick = onCapture,
                     modifier = Modifier.semantics { contentDescription = captureDesc },
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ) {
                     if (isCapturing || isExporting) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(24.dp),
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            strokeWidth = 2.dp
+                            strokeWidth = 2.dp,
                         )
                     } else {
                         Icon(
                             Icons.Default.CameraAlt,
-                            contentDescription = null
+                            contentDescription = null,
                         )
                     }
                 }
             }
-        }
+        },
     )
 }

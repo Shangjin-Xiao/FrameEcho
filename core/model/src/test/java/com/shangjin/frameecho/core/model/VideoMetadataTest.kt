@@ -8,7 +8,6 @@ import org.junit.Test
  * Tests for [VideoMetadata] model.
  */
 class VideoMetadataTest {
-
     @Test
     fun `default values are set correctly`() {
         val metadata = VideoMetadata()
@@ -35,26 +34,27 @@ class VideoMetadataTest {
 
     @Test
     fun `custom values are set correctly`() {
-        val metadata = VideoMetadata(
-            dateTime = "2023-10-25T14:30:00Z",
-            latitude = 37.7749,
-            longitude = -122.4194,
-            altitude = 15.0,
-            make = "Google",
-            model = "Pixel 7",
-            iso = 100,
-            exposureTime = "1/1000",
-            fNumber = 1.85,
-            focalLength = 6.81,
-            rotation = 90,
-            videoWidth = 3840,
-            videoHeight = 2160,
-            frameRate = 60.0f,
-            bitrate = 50000000L,
-            codec = "hevc",
-            durationMs = 120000L,
-            sourceFileName = "sample_video.mp4"
-        )
+        val metadata =
+            VideoMetadata(
+                dateTime = "2023-10-25T14:30:00Z",
+                latitude = 37.7749,
+                longitude = -122.4194,
+                altitude = 15.0,
+                make = "Google",
+                model = "Pixel 7",
+                iso = 100,
+                exposureTime = "1/1000",
+                fNumber = 1.85,
+                focalLength = 6.81,
+                rotation = 90,
+                videoWidth = 3840,
+                videoHeight = 2160,
+                frameRate = 60.0f,
+                bitrate = 50000000L,
+                codec = "hevc",
+                durationMs = 120000L,
+                sourceFileName = "sample_video.mp4",
+            )
 
         assertEquals("2023-10-25T14:30:00Z", metadata.dateTime)
         assertEquals(37.7749, metadata.latitude!!, 0.0001)
@@ -78,11 +78,12 @@ class VideoMetadataTest {
 
     @Test
     fun `copy and equality work as expected`() {
-        val metadata1 = VideoMetadata(
-            dateTime = "2023-10-25T14:30:00Z",
-            videoWidth = 1920,
-            videoHeight = 1080
-        )
+        val metadata1 =
+            VideoMetadata(
+                dateTime = "2023-10-25T14:30:00Z",
+                videoWidth = 1920,
+                videoHeight = 1080,
+            )
         val metadata2 = metadata1.copy()
 
         assertEquals(metadata1, metadata2)

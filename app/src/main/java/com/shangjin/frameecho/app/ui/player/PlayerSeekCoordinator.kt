@@ -11,11 +11,11 @@ import androidx.media3.exoplayer.PlayerMessage
 import androidx.media3.exoplayer.ScrubbingModeParameters
 import androidx.media3.exoplayer.SeekParameters
 import com.shangjin.frameecho.app.ui.player.components.NO_SCRUB_TARGET_MS
-import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * 精确寻道请求的处理结果，用于区分「目标帧已在屏上落定」「精确寻道已在途」与「新发起精确寻道」。
@@ -28,7 +28,7 @@ internal enum class ExactSeekOutcome {
     ALREADY_IN_FLIGHT,
 
     /** 已向 `ExoPlayer` 下发新的 `SeekParameters.EXACT` 寻道请求。 */
-    ISSUED
+    ISSUED,
 }
 
 /**
@@ -47,7 +47,7 @@ internal enum class ExactSeekOutcome {
 internal class PlayerSeekCoordinator(
     private val scope: CoroutineScope,
     private val isScrubPreviewLive: () -> Boolean,
-    private val onClearScrubPreview: () -> Unit
+    private val onClearScrubPreview: () -> Unit,
 ) {
     companion object {
         /** 初始加载尚无任何可显示画面时，展示加载指示器前的防抖延迟（毫秒）。 */
@@ -138,7 +138,10 @@ internal class PlayerSeekCoordinator(
     /**
      * 切换或加载新视频会话时重置全部寻道、上一会话遗留的缓冲定时器与上报缓存状态，并确定性恢复播放器寻道参数。
      */
-    fun onNewVideoSession(exoPlayer: ExoPlayer, initialPositionMs: Long) {
+    fun onNewVideoSession(
+        exoPlayer: ExoPlayer,
+        initialPositionMs: Long,
+    ) {
         val clampedInitialMs = initialPositionMs.coerceAtLeast(0L)
         val hadPriorSessionActivity = hasRenderedFirstFrame || inFlightSeekPositionMs != C.TIME_UNSET
         pendingDisableScrubbingOnRender = false
@@ -211,7 +214,7 @@ internal class PlayerSeekCoordinator(
     fun enableScrubbingMode(
         exoPlayer: ExoPlayer,
         parameters: ScrubbingModeParameters,
-        startPositionMs: Long
+        startPositionMs: Long,
     ) {
         val safeStartMs = startPositionMs.coerceAtLeast(0L)
         pendingDisableScrubbingOnRender = false
@@ -232,7 +235,10 @@ internal class PlayerSeekCoordinator(
     /**
      * 确定性关闭 `ScrubbingMode` 并恢复 `SeekParameters.EXACT`。
      */
-    fun restoreExactAndDisableScrubbingMode(exoPlayer: ExoPlayer, force: Boolean = false) {
+    fun restoreExactAndDisableScrubbingMode(
+        exoPlayer: ExoPlayer,
+        force: Boolean = false,
+    ) {
         pendingDisableScrubbingOnRender = false
         if (force || activeSeekParameters != SeekParameters.EXACT) {
             exoPlayer.setSeekParameters(SeekParameters.EXACT)
@@ -247,7 +253,11 @@ internal class PlayerSeekCoordinator(
     /**
      * 同步滑块拖动状态与实时位置。
      */
-    fun onScrubStateChanged(scrubbing: Boolean, positionMs: Long, isFine: Boolean) {
+    fun onScrubStateChanged(
+        scrubbing: Boolean,
+        positionMs: Long,
+        isFine: Boolean,
+    ) {
         isScrubbing = scrubbing
         activeScrubPositionMs = if (scrubbing) positionMs.coerceAtLeast(0L) else NO_SCRUB_TARGET_MS
         if (scrubbing && !isFine) {
@@ -262,12 +272,16 @@ internal class PlayerSeekCoordinator(
      * 当处于同一会话的手势取消（[restoreStartPosition] == true）且粗略寻道已移动播放器位置时，
      * 发起精确寻道恢复起拖位置；否则仅清除未完成的粗略在途目标与过时锚点。
      */
-    fun onScrubAborted(exoPlayer: ExoPlayer, restoreStartPosition: Boolean = false) {
-        val startPosToRestore = if (restoreStartPosition && coarseSeekIssuedInCurrentDrag) {
-            scrubStartPositionMs
-        } else {
-            C.TIME_UNSET
-        }
+    fun onScrubAborted(
+        exoPlayer: ExoPlayer,
+        restoreStartPosition: Boolean = false,
+    ) {
+        val startPosToRestore =
+            if (restoreStartPosition && coarseSeekIssuedInCurrentDrag) {
+                scrubStartPositionMs
+            } else {
+                C.TIME_UNSET
+            }
         isScrubbing = false
         activeScrubPositionMs = NO_SCRUB_TARGET_MS
         scrubStartPositionMs = C.TIME_UNSET
@@ -285,7 +299,7 @@ internal class PlayerSeekCoordinator(
             issueExactSeek(
                 exoPlayer = exoPlayer,
                 targetMs = startPosToRestore,
-                holdPreviewUntilRendered = false
+                holdPreviewUntilRendered = false,
             )
         }
         syncBufferingIndicatorGate()
@@ -294,7 +308,10 @@ internal class PlayerSeekCoordinator(
     /**
      * 下发关键帧级（`SeekParameters.CLOSEST_SYNC`）粗寻道以预定位当前 GOP。
      */
-    fun issueCoarseSeek(exoPlayer: ExoPlayer, targetMs: Long) {
+    fun issueCoarseSeek(
+        exoPlayer: ExoPlayer,
+        targetMs: Long,
+    ) {
         val safeTargetMs = targetMs.coerceAtLeast(0L)
         if (activeSeekParameters != SeekParameters.CLOSEST_SYNC) {
             exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
@@ -318,15 +335,16 @@ internal class PlayerSeekCoordinator(
     fun onDragReleaseExactSeek(
         exoPlayer: ExoPlayer,
         targetMs: Long,
-        shouldResumePlayback: Boolean
+        shouldResumePlayback: Boolean,
     ): ExactSeekOutcome {
         scrubStartPositionMs = C.TIME_UNSET
         coarseSeekIssuedInCurrentDrag = false
-        val outcome = issueExactSeek(
-            exoPlayer = exoPlayer,
-            targetMs = targetMs,
-            holdPreviewUntilRendered = true
-        )
+        val outcome =
+            issueExactSeek(
+                exoPlayer = exoPlayer,
+                targetMs = targetMs,
+                holdPreviewUntilRendered = true,
+            )
         if (shouldResumePlayback || outcome == ExactSeekOutcome.ALREADY_SETTLED) {
             restoreExactAndDisableScrubbingMode(exoPlayer)
         } else if (isScrubbingModeEnabledOnPlayer) {
@@ -343,7 +361,7 @@ internal class PlayerSeekCoordinator(
     fun issueExactSeek(
         exoPlayer: ExoPlayer,
         targetMs: Long,
-        holdPreviewUntilRendered: Boolean
+        holdPreviewUntilRendered: Boolean,
     ): ExactSeekOutcome {
         if (!holdPreviewUntilRendered && !isScrubbing && isScrubbingModeEnabledOnPlayer) {
             restoreExactAndDisableScrubbingMode(exoPlayer)
@@ -369,8 +387,9 @@ internal class PlayerSeekCoordinator(
             if (holdPreviewUntilRendered && isScrubPreviewLive()) {
                 armAwaitingSettledFrame(exoPlayer)
             } else {
-                val shouldClearPreview = !holdPreviewUntilRendered &&
-                    (isAwaitingSettledFrame || isScrubPreviewLive())
+                val shouldClearPreview =
+                    !holdPreviewUntilRendered &&
+                        (isAwaitingSettledFrame || isScrubPreviewLive())
                 cancelAwaitingSettledFrame()
                 if (shouldClearPreview) {
                     onClearScrubPreview()
@@ -389,9 +408,10 @@ internal class PlayerSeekCoordinator(
         if (holdPreviewUntilRendered && isScrubPreviewLive()) {
             armAwaitingSettledFrame(exoPlayer)
         } else {
-            val shouldClearPreview = holdPreviewUntilRendered ||
-                isAwaitingSettledFrame ||
-                isScrubPreviewLive()
+            val shouldClearPreview =
+                holdPreviewUntilRendered ||
+                    isAwaitingSettledFrame ||
+                    isScrubPreviewLive()
             cancelAwaitingSettledFrame()
             if (shouldClearPreview) {
                 // 松手时若预览尚未产出帧（启动空闲回收），或发起不保留预览的步进/跳转寻道时，立即清除残留预览
@@ -404,7 +424,10 @@ internal class PlayerSeekCoordinator(
     /**
      * 记录 `ExoPlayer` 寻道位置不连续事件，用于确认在途 seek 世代与核验迟到回调。
      */
-    fun onPositionDiscontinuity(reason: Int, newPositionMs: Long) {
+    fun onPositionDiscontinuity(
+        reason: Int,
+        newPositionMs: Long,
+    ) {
         if (reason == Player.DISCONTINUITY_REASON_SEEK ||
             reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
         ) {
@@ -512,11 +535,15 @@ internal class PlayerSeekCoordinator(
      *   保留在途精确寻道与预览浮层直至 [onRenderedFirstFrame] 确认渲染或兜底超时，避免闪出旧帧；
      * - 暂停且无在途寻道时记录当前精确画面位置与锚点。
      */
-    fun onIsPlayingChanged(exoPlayer: ExoPlayer, isPlaying: Boolean) {
+    fun onIsPlayingChanged(
+        exoPlayer: ExoPlayer,
+        isPlaying: Boolean,
+    ) {
         if (isPlaying) {
-            val awaitingExactHandoff = inFlightSeekIsExact &&
-                inFlightSeekPositionMs != C.TIME_UNSET &&
-                isAwaitingSettledFrame
+            val awaitingExactHandoff =
+                inFlightSeekIsExact &&
+                    inFlightSeekPositionMs != C.TIME_UNSET &&
+                    isAwaitingSettledFrame
             if (!isScrubbing && !awaitingExactHandoff) {
                 val shouldClearPreview = isAwaitingSettledFrame || isScrubPreviewLive()
                 pendingDisableScrubbingOnRender = false
@@ -577,7 +604,10 @@ internal class PlayerSeekCoordinator(
      * - 已暂停且精确帧已到位：使用已到位精确时间戳；
      * - 其他情况（如正常播放途中抓拍或粗拖取消后回退）：使用 `exoPlayer.currentPosition`。
      */
-    fun resolveCapturePositionMs(exoPlayer: ExoPlayer, wasPlayingBeforeCapture: Boolean): Long {
+    fun resolveCapturePositionMs(
+        exoPlayer: ExoPlayer,
+        wasPlayingBeforeCapture: Boolean,
+    ): Long {
         if (isScrubbing && activeScrubPositionMs != NO_SCRUB_TARGET_MS) {
             return activeScrubPositionMs
         }
@@ -590,7 +620,10 @@ internal class PlayerSeekCoordinator(
         return exoPlayer.currentPosition.coerceAtLeast(0L)
     }
 
-    private fun registerIssuedSeekBeforePlayerCall(targetMs: Long, isExact: Boolean): Long {
+    private fun registerIssuedSeekBeforePlayerCall(
+        targetMs: Long,
+        isExact: Boolean,
+    ): Long {
         if (inFlightSeekPositionMs != C.TIME_UNSET) {
             supersededUnrenderedSeekCount++
         }
@@ -604,19 +637,23 @@ internal class PlayerSeekCoordinator(
         return generation
     }
 
-    private fun tryArmPlaybackThreadRenderBarrier(exoPlayer: ExoPlayer, generation: Long) {
+    private fun tryArmPlaybackThreadRenderBarrier(
+        exoPlayer: ExoPlayer,
+        generation: Long,
+    ) {
         val appLooper = exoPlayer.applicationLooper ?: return
         val looperThread: Thread? = appLooper.thread
         if (looperThread == null || !looperThread.isAlive) return
-        val target = PlayerMessage.Target { _, _ ->
-            if (generation > confirmedBarrierGeneration) {
-                confirmedBarrierGeneration = generation
+        val target =
+            PlayerMessage.Target { _, _ ->
+                if (generation > confirmedBarrierGeneration) {
+                    confirmedBarrierGeneration = generation
+                }
+                if (deferredRenderGeneration == generation && inFlightSeekGeneration == generation) {
+                    deferredRenderGeneration = 0L
+                    onRenderedFirstFrame(exoPlayer)
+                }
             }
-            if (deferredRenderGeneration == generation && inFlightSeekGeneration == generation) {
-                deferredRenderGeneration = 0L
-                onRenderedFirstFrame(exoPlayer)
-            }
-        }
         val message = exoPlayer.createMessage(target) ?: return
         if (message.target !== target) return
         armedBarrierGeneration = generation
@@ -645,8 +682,9 @@ internal class PlayerSeekCoordinator(
         }
         // 0. 若真实 ExoPlayer FIFO 播放线程屏障已对当前寻道世代返回，则该寻道（含被合并/微调而未再触发
         //    DISCONTINUITY_REASON_SEEK 的情况）确定已由播放线程处理完毕，后续渲染帧必属当前世代。
-        val barrierConfirmed = armedBarrierGeneration == inFlightSeekGeneration &&
-            confirmedBarrierGeneration >= inFlightSeekGeneration
+        val barrierConfirmed =
+            armedBarrierGeneration == inFlightSeekGeneration &&
+                confirmedBarrierGeneration >= inFlightSeekGeneration
         if (barrierConfirmed) {
             return true
         }
@@ -697,12 +735,13 @@ internal class PlayerSeekCoordinator(
     private fun syncBufferingIndicatorGate() {
         if (shouldAllowBufferingIndicator()) {
             if (!_showBufferingIndicator.value && bufferingDelayJob?.isActive != true) {
-                bufferingDelayJob = scope.launch {
-                    delay(INITIAL_BUFFERING_DELAY_MS)
-                    if (shouldAllowBufferingIndicator()) {
-                        _showBufferingIndicator.value = true
+                bufferingDelayJob =
+                    scope.launch {
+                        delay(INITIAL_BUFFERING_DELAY_MS)
+                        if (shouldAllowBufferingIndicator()) {
+                            _showBufferingIndicator.value = true
+                        }
                     }
-                }
             }
         } else {
             cancelBufferingDelay()
@@ -724,21 +763,22 @@ internal class PlayerSeekCoordinator(
 
     private fun ensureSettleTimeoutArmed(exoPlayer: ExoPlayer) {
         settleTimeoutJob?.cancel()
-        settleTimeoutJob = scope.launch {
-            delay(SETTLED_FRAME_HANDOFF_TIMEOUT_MS)
-            val shouldClearPreview = isAwaitingSettledFrame
-            val shouldRestoreScrubbing = pendingDisableScrubbingOnRender
-            isAwaitingSettledFrame = false
-            settleTimeoutJob = null
-            // 仅解除 UI 预览等待并恢复 ScrubbingMode，保留仍在解码途中的精确目标（inFlightSeekPositionMs /
-            // inFlightSeekIsExact），确保超时后至真正落帧前的快门抓拍与过时 discontinuity 过滤依然准确。
-            if (shouldRestoreScrubbing) {
-                restoreExactAndDisableScrubbingMode(exoPlayer)
+        settleTimeoutJob =
+            scope.launch {
+                delay(SETTLED_FRAME_HANDOFF_TIMEOUT_MS)
+                val shouldClearPreview = isAwaitingSettledFrame
+                val shouldRestoreScrubbing = pendingDisableScrubbingOnRender
+                isAwaitingSettledFrame = false
+                settleTimeoutJob = null
+                // 仅解除 UI 预览等待并恢复 ScrubbingMode，保留仍在解码途中的精确目标（inFlightSeekPositionMs /
+                // inFlightSeekIsExact），确保超时后至真正落帧前的快门抓拍与过时 discontinuity 过滤依然准确。
+                if (shouldRestoreScrubbing) {
+                    restoreExactAndDisableScrubbingMode(exoPlayer)
+                }
+                if (shouldClearPreview) {
+                    onClearScrubPreview()
+                }
             }
-            if (shouldClearPreview) {
-                onClearScrubPreview()
-            }
-        }
     }
 
     private fun cancelAwaitingSettledFrame() {

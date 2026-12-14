@@ -19,7 +19,6 @@ import java.io.File
  * - Custom XMP data for video-specific info
  */
 object MetadataWriter {
-
     /**
      * Write video metadata to an image file's EXIF data.
      *
@@ -27,7 +26,11 @@ object MetadataWriter {
      * @param imageFile The exported image file
      * @param metadata Video metadata to write
      */
-    fun writeMetadata(context: Context, imageFile: File, metadata: VideoMetadata) {
+    fun writeMetadata(
+        context: Context,
+        imageFile: File,
+        metadata: VideoMetadata,
+    ) {
         try {
             val exif = ExifInterface(imageFile)
             writeExifData(exif, metadata)
@@ -48,7 +51,10 @@ object MetadataWriter {
      * **Note:** the caller is responsible for calling [ExifInterface.saveAttributes]
      * after this method returns.
      */
-    internal fun writeExifData(exif: ExifInterface, metadata: VideoMetadata) {
+    internal fun writeExifData(
+        exif: ExifInterface,
+        metadata: VideoMetadata,
+    ) {
         // Date/Time
         metadata.dateTime?.let { dateTime ->
             val exifDate = DateTimeUtils.convertToExif(dateTime)
@@ -71,7 +77,7 @@ object MetadataWriter {
             exif.setAttribute(ExifInterface.TAG_GPS_ALTITUDE, ExifUtils.formatRational(alt))
             exif.setAttribute(
                 ExifInterface.TAG_GPS_ALTITUDE_REF,
-                if (alt >= 0) "0" else "1"
+                if (alt >= 0) "0" else "1",
             )
         }
 
@@ -130,14 +136,13 @@ object MetadataWriter {
      * Build the user comment string with sanitized metadata values.
      * Exposed as internal for testing to avoid Android framework dependencies.
      */
-    internal fun buildUserComment(metadata: VideoMetadata): String {
-        return buildString {
+    internal fun buildUserComment(metadata: VideoMetadata): String =
+        buildString {
             append("Source: video frame capture")
             metadata.sourceFileName?.let { append("; File: ${sanitizeMetadataString(it)}") }
             metadata.codec?.let { append("; Codec: ${sanitizeMetadataString(it)}") }
             metadata.frameRate.takeIf { it > 0 }?.let { append("; FPS: $it") }
         }
-    }
 
     /**
      * Sanitize metadata strings to prevent injection or corruption.

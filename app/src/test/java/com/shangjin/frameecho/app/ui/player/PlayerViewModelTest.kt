@@ -20,16 +20,12 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
-import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -50,10 +46,11 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayerViewModelTest {
-
     private val testDispatcher = UnconfinedTestDispatcher()
     private lateinit var viewModel: PlayerViewModel
     private lateinit var frameExtractor: FrameExtractor
@@ -76,282 +73,297 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `requestThumbnail populates cache using batch extraction`() = runTest {
-        // Arrange
-        val uri = mockk<Uri>()
-        val bitmap = mockk<Bitmap>(relaxed = true)
-        val timestampUs = 0L
-        val requestedTimestampsPerCall = mutableListOf<List<Long>>()
+    fun `requestThumbnail populates cache using batch extraction`() =
+        runTest {
+            // Arrange
+            val uri = mockk<Uri>()
+            val bitmap = mockk<Bitmap>(relaxed = true)
+            val timestampUs = 0L
+            val requestedTimestampsPerCall = mutableListOf<List<Long>>()
 
-        coEvery {
-            frameExtractor.extractThumbnails(any(), any<Int>(), any(), any<ThumbnailCursor>(), any())
-        } coAnswers {
-            val cursor = arg<ThumbnailCursor>(3)
-            val timestamps = drainCursorTimestamps(cursor)
-            requestedTimestampsPerCall.add(timestamps)
-            // Keep the initial updateDuration-triggered extraction from populating slot 0,
-            // so requestThumbnail(0) genuinely exercises the on-demand request path.
-            if (requestedTimestampsPerCall.size >= 2) {
+            coEvery {
+                frameExtractor.extractThumbnails(any(), any<Int>(), any(), any<ThumbnailCursor>(), any())
+            } coAnswers {
+                val cursor = arg<ThumbnailCursor>(3)
+                val timestamps = drainCursorTimestamps(cursor)
+                requestedTimestampsPerCall.add(timestamps)
+                // Keep the initial updateDuration-triggered extraction from populating slot 0,
+                // so requestThumbnail(0) genuinely exercises the on-demand request path.
+                if (requestedTimestampsPerCall.size >= 2) {
+                    val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
+                    onChunk(listOf(timestampUs to bitmap))
+                }
+            }
+
+            viewModel.setVideoUri(uri)
+            viewModel.updateDuration(10000L)
+            assertNull(viewModel.getThumbnail(0))
+
+            // Act
+            viewModel.requestThumbnail(0)
+
+            // Assert
+            val cachedBitmap = viewModel.getThumbnail(0)
+            assertNotNull(cachedBitmap)
+            assertEquals(2, requestedTimestampsPerCall.size)
+            assertEquals(0L, requestedTimestampsPerCall.last().first())
+
+            coVerify(exactly = 2) {
+                frameExtractor.extractThumbnails(
+                    uri,
+                    PlayerViewModel.THUMBNAIL_WIDTH_PX,
+                    any(),
+                    any<ThumbnailCursor>(),
+                    any(),
+                )
+            }
+        }
+
+    @Test
+    fun `updateDuration triggers batch thumbnail loading`() =
+        runTest {
+            val uri = mockk<Uri>()
+            viewModel.setVideoUri(uri)
+            viewModel.updateDuration(10000L)
+
+            coVerify(atLeast = 1) {
+                frameExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
+            }
+        }
+
+    @Test
+    fun `requestThumbnail ignores out of range index`() =
+        runTest {
+            val uri = mockk<Uri>()
+            viewModel.setVideoUri(uri)
+            viewModel.updateDuration(10_000L)
+
+            viewModel.requestThumbnail(-1)
+            viewModel.requestThumbnail(PlayerViewModel.thumbnailCountForDuration(10_000L))
+
+            // Only the initial updateDuration call should have triggered extraction
+            coVerify(exactly = 1) {
+                frameExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
+            }
+        }
+
+    @Test
+    fun `captureAndSave ignores concurrent calls`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val bitmap = mockk<Bitmap>(relaxed = true)
+            val frame = mockk<CapturedFrame>(relaxed = true)
+
+            coEvery { frameExtractor.extractFrameWithInfo(any(), any()) } coAnswers {
+                delay(100)
+                Pair(bitmap, frame)
+            }
+
+            viewModel.setVideoUri(uri)
+
+            // Launch first capture
+            val job1 = launch { viewModel.captureAndSave(false) }
+
+            // Launch second capture immediately - should be ignored by the guard
+            val job2 = launch { viewModel.captureAndSave(false) }
+
+            advanceTimeBy(200)
+            job1.join()
+            job2.join()
+
+            coVerify(exactly = 1) {
+                frameExtractor.extractFrameWithInfo(any(), any())
+            }
+        }
+
+    @Test
+    fun `updatePosition updates playbackPositionMs without changing uiState reference and deduplicates`() =
+        runTest {
+            val initialUiState = viewModel.uiState.value
+            val emissions = mutableListOf<Long>()
+            val collectJob =
+                launch(UnconfinedTestDispatcher(testScheduler)) {
+                    viewModel.playbackPositionMs.collect { emissions.add(it) }
+                }
+
+            assertEquals(0L, viewModel.playbackPositionMs.value)
+
+            viewModel.updatePosition(250L)
+            viewModel.updatePosition(250L)
+            viewModel.updatePosition(500L)
+            viewModel.updatePosition(500L)
+            viewModel.updatePosition(750L)
+
+            assertEquals(750L, viewModel.playbackPositionMs.value)
+            assertSame(initialUiState, viewModel.uiState.value)
+            assertEquals(listOf(0L, 250L, 500L, 750L), emissions)
+
+            collectJob.cancel()
+        }
+
+    @Test
+    fun `clearVideoUri resets playbackPositionMs to zero and preserves quick settings`() =
+        runTest {
+            val uri = mockk<Uri>()
+            viewModel.setVideoUri(uri)
+            viewModel.setMuted(true)
+            viewModel.updatePosition(14_250L)
+
+            assertEquals(14_250L, viewModel.playbackPositionMs.value)
+
+            viewModel.clearVideoUri()
+
+            assertEquals(0L, viewModel.playbackPositionMs.value)
+            assertNull(viewModel.uiState.value.videoUri)
+            assertTrue(viewModel.uiState.value.isMuted)
+        }
+
+    @Test
+    fun `captureAndSave extracts frame using exact playbackPositionMs in microseconds`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val bitmap = mockk<Bitmap>(relaxed = true)
+            val frame = mockk<CapturedFrame>(relaxed = true)
+
+            coEvery { frameExtractor.extractFrameWithInfo(uri, 8_765_000L) } returns Pair(bitmap, frame)
+
+            viewModel.setVideoUri(uri)
+            viewModel.updatePosition(8_765L)
+            viewModel.captureAndSave(motionPhoto = false)
+
+            coVerify(exactly = 1) {
+                frameExtractor.extractFrameWithInfo(uri, 8_765_000L)
+            }
+        }
+
+    @Test
+    fun `non-zero playback position scans active viewport ascending then forward and backward monotonically`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val durationMs = 100_000L
+            val currentPosMs = 50_000L
+            val pulledTimestamps = mutableListOf<Long>()
+
+            coEvery {
+                frameExtractor.extractThumbnails(any(), any<Int>(), any(), any<ThumbnailCursor>(), any())
+            } coAnswers {
+                pulledTimestamps.addAll(drainCursorTimestamps(arg(3)))
+            }
+
+            viewModel.setVideoUri(uri)
+            viewModel.updatePosition(currentPosMs)
+            viewModel.updateDuration(durationMs)
+
+            val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
+            val denominator = (totalCount - 1).coerceAtLeast(1)
+            val expectedAnchor = ((totalCount - 1) * (currentPosMs.toDouble() / durationMs)).roundToInt()
+
+            val timestampToIndex =
+                (0 until totalCount).associateBy { idx ->
+                    ((durationMs * idx) / denominator) * 1000L
+                }
+            val requestedIndices = pulledTimestamps.map { timestampToIndex.getValue(it) }
+            val expectedOrder =
+                (expectedAnchor until totalCount).toList() +
+                    ((expectedAnchor - 1) downTo 0).toList()
+            assertEquals(totalCount, requestedIndices.size)
+            assertEquals(expectedAnchor, requestedIndices.first())
+            assertEquals(expectedOrder, requestedIndices)
+        }
+
+    @Test
+    fun `requestThumbnail dynamically steers active cursor to requested slot without cancelling session`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val durationMs = 100_000L
+            val waitForRequest = CompletableDeferred<Unit>()
+            val pulledTimestamps = mutableListOf<Long>()
+            var sessionCount = 0
+            var sessionCancelled = false
+
+            coEvery {
+                frameExtractor.extractThumbnails(any(), any<Int>(), any(), any<ThumbnailCursor>(), any())
+            } coAnswers {
+                sessionCount += 1
+                val cursor = arg<ThumbnailCursor>(3)
+                try {
+                    waitForRequest.await()
+                    pulledTimestamps.addAll(drainCursorTimestamps(cursor))
+                } catch (e: CancellationException) {
+                    sessionCancelled = true
+                    throw e
+                }
+            }
+
+            viewModel.setVideoUri(uri)
+            viewModel.updateDuration(durationMs)
+
+            val targetSlot = 32
+            viewModel.requestThumbnail(targetSlot)
+            waitForRequest.complete(Unit)
+
+            assertEquals("Must steer inside the single active session", 1, sessionCount)
+            assertFalse(sessionCancelled)
+            val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
+            val denominator = (totalCount - 1).coerceAtLeast(1)
+            val timestampToIndex =
+                (0 until totalCount).associateBy { idx ->
+                    ((durationMs * idx) / denominator) * 1000L
+                }
+            val requestedIndices = pulledTimestamps.map { timestampToIndex.getValue(it) }
+            val expectedOrder =
+                (targetSlot until totalCount).toList() +
+                    ((targetSlot - 1) downTo 0).toList()
+            assertEquals(targetSlot, requestedIndices.first())
+            assertEquals(expectedOrder, requestedIndices)
+        }
+
+    @Test
+    fun `first chunk thumbnails become visible before remaining offscreen chunks complete`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val durationMs = 900_000L // 15 min -> 150 thumbnails
+            val allowRemainingChunks = CompletableDeferred<Unit>()
+
+            coEvery {
+                frameExtractor.extractThumbnails(any(), any<Int>(), any(), any<ThumbnailCursor>(), any())
+            } coAnswers {
+                val chunkSize = arg<Int>(2)
+                val cursor = arg<ThumbnailCursor>(3)
                 val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
-                onChunk(listOf(timestampUs to bitmap))
+
+                val firstBatch = ArrayList<Pair<Long, Bitmap>>(chunkSize)
+                repeat(chunkSize) {
+                    val ts = cursor.nextTimestampUs(firstBatch.isNotEmpty())
+                    firstBatch.add(ts to mockk(relaxed = true))
+                }
+                onChunk(firstBatch)
+
+                allowRemainingChunks.await()
+
+                val remaining = drainCursorTimestamps(cursor)
+                remaining.chunked(chunkSize).forEach { chunkTs ->
+                    onChunk(chunkTs.map { ts -> ts to mockk<Bitmap>(relaxed = true) })
+                }
+            }
+
+            viewModel.setVideoUri(uri)
+            viewModel.updateDuration(durationMs)
+
+            // First 8 slots are immediately visible while remaining 142 slots are still in flight
+            for (i in 0 until 8) {
+                assertNotNull("Expected slot $i to be populated after first chunk", viewModel.getThumbnail(i))
+            }
+            for (i in 8 until 150) {
+                assertNull("Expected offscreen slot $i to still be pending", viewModel.getThumbnail(i))
+            }
+
+            allowRemainingChunks.complete(Unit)
+
+            for (i in 0 until 150) {
+                assertNotNull("Expected slot $i to be populated after full stream", viewModel.getThumbnail(i))
             }
         }
-
-        viewModel.setVideoUri(uri)
-        viewModel.updateDuration(10000L)
-        assertNull(viewModel.getThumbnail(0))
-
-        // Act
-        viewModel.requestThumbnail(0)
-
-        // Assert
-        val cachedBitmap = viewModel.getThumbnail(0)
-        assertNotNull(cachedBitmap)
-        assertEquals(2, requestedTimestampsPerCall.size)
-        assertEquals(0L, requestedTimestampsPerCall.last().first())
-
-        coVerify(exactly = 2) {
-            frameExtractor.extractThumbnails(
-                uri,
-                PlayerViewModel.THUMBNAIL_WIDTH_PX,
-                any(),
-                any<ThumbnailCursor>(),
-                any()
-            )
-        }
-    }
-
-    @Test
-    fun `updateDuration triggers batch thumbnail loading`() = runTest {
-        val uri = mockk<Uri>()
-        viewModel.setVideoUri(uri)
-        viewModel.updateDuration(10000L)
-
-        coVerify(atLeast = 1) {
-            frameExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
-        }
-    }
-
-    @Test
-    fun `requestThumbnail ignores out of range index`() = runTest {
-        val uri = mockk<Uri>()
-        viewModel.setVideoUri(uri)
-        viewModel.updateDuration(10_000L)
-
-        viewModel.requestThumbnail(-1)
-        viewModel.requestThumbnail(PlayerViewModel.thumbnailCountForDuration(10_000L))
-
-        // Only the initial updateDuration call should have triggered extraction
-        coVerify(exactly = 1) {
-            frameExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
-        }
-    }
-
-    @Test
-    fun `captureAndSave ignores concurrent calls`() = runTest {
-        val uri = mockk<Uri>()
-        val bitmap = mockk<Bitmap>(relaxed = true)
-        val frame = mockk<CapturedFrame>(relaxed = true)
-
-        coEvery { frameExtractor.extractFrameWithInfo(any(), any()) } coAnswers {
-            delay(100)
-            Pair(bitmap, frame)
-        }
-
-        viewModel.setVideoUri(uri)
-
-        // Launch first capture
-        val job1 = launch { viewModel.captureAndSave(false) }
-
-        // Launch second capture immediately - should be ignored by the guard
-        val job2 = launch { viewModel.captureAndSave(false) }
-
-        advanceTimeBy(200)
-        job1.join()
-        job2.join()
-
-        coVerify(exactly = 1) {
-            frameExtractor.extractFrameWithInfo(any(), any())
-        }
-    }
-
-    @Test
-    fun `updatePosition updates playbackPositionMs without changing uiState reference and deduplicates`() = runTest {
-        val initialUiState = viewModel.uiState.value
-        val emissions = mutableListOf<Long>()
-        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) {
-            viewModel.playbackPositionMs.collect { emissions.add(it) }
-        }
-
-        assertEquals(0L, viewModel.playbackPositionMs.value)
-
-        viewModel.updatePosition(250L)
-        viewModel.updatePosition(250L)
-        viewModel.updatePosition(500L)
-        viewModel.updatePosition(500L)
-        viewModel.updatePosition(750L)
-
-        assertEquals(750L, viewModel.playbackPositionMs.value)
-        assertSame(initialUiState, viewModel.uiState.value)
-        assertEquals(listOf(0L, 250L, 500L, 750L), emissions)
-
-        collectJob.cancel()
-    }
-
-    @Test
-    fun `clearVideoUri resets playbackPositionMs to zero and preserves quick settings`() = runTest {
-        val uri = mockk<Uri>()
-        viewModel.setVideoUri(uri)
-        viewModel.setMuted(true)
-        viewModel.updatePosition(14_250L)
-
-        assertEquals(14_250L, viewModel.playbackPositionMs.value)
-
-        viewModel.clearVideoUri()
-
-        assertEquals(0L, viewModel.playbackPositionMs.value)
-        assertNull(viewModel.uiState.value.videoUri)
-        assertTrue(viewModel.uiState.value.isMuted)
-    }
-
-    @Test
-    fun `captureAndSave extracts frame using exact playbackPositionMs in microseconds`() = runTest {
-        val uri = mockk<Uri>()
-        val bitmap = mockk<Bitmap>(relaxed = true)
-        val frame = mockk<CapturedFrame>(relaxed = true)
-
-        coEvery { frameExtractor.extractFrameWithInfo(uri, 8_765_000L) } returns Pair(bitmap, frame)
-
-        viewModel.setVideoUri(uri)
-        viewModel.updatePosition(8_765L)
-        viewModel.captureAndSave(motionPhoto = false)
-
-        coVerify(exactly = 1) {
-            frameExtractor.extractFrameWithInfo(uri, 8_765_000L)
-        }
-    }
-
-    @Test
-    fun `non-zero playback position scans active viewport ascending then forward and backward monotonically`() = runTest {
-        val uri = mockk<Uri>()
-        val durationMs = 100_000L
-        val currentPosMs = 50_000L
-        val pulledTimestamps = mutableListOf<Long>()
-
-        coEvery {
-            frameExtractor.extractThumbnails(any(), any<Int>(), any(), any<ThumbnailCursor>(), any())
-        } coAnswers {
-            pulledTimestamps.addAll(drainCursorTimestamps(arg(3)))
-        }
-
-        viewModel.setVideoUri(uri)
-        viewModel.updatePosition(currentPosMs)
-        viewModel.updateDuration(durationMs)
-
-        val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
-        val denominator = (totalCount - 1).coerceAtLeast(1)
-        val expectedAnchor = ((totalCount - 1) * (currentPosMs.toDouble() / durationMs)).roundToInt()
-
-        val timestampToIndex = (0 until totalCount).associateBy { idx ->
-            ((durationMs * idx) / denominator) * 1000L
-        }
-        val requestedIndices = pulledTimestamps.map { timestampToIndex.getValue(it) }
-        val expectedOrder = (expectedAnchor until totalCount).toList() +
-            ((expectedAnchor - 1) downTo 0).toList()
-        assertEquals(totalCount, requestedIndices.size)
-        assertEquals(expectedAnchor, requestedIndices.first())
-        assertEquals(expectedOrder, requestedIndices)
-    }
-
-    @Test
-    fun `requestThumbnail dynamically steers active cursor to requested slot without cancelling session`() = runTest {
-        val uri = mockk<Uri>()
-        val durationMs = 100_000L
-        val waitForRequest = CompletableDeferred<Unit>()
-        val pulledTimestamps = mutableListOf<Long>()
-        var sessionCount = 0
-        var sessionCancelled = false
-
-        coEvery {
-            frameExtractor.extractThumbnails(any(), any<Int>(), any(), any<ThumbnailCursor>(), any())
-        } coAnswers {
-            sessionCount += 1
-            val cursor = arg<ThumbnailCursor>(3)
-            try {
-                waitForRequest.await()
-                pulledTimestamps.addAll(drainCursorTimestamps(cursor))
-            } catch (e: CancellationException) {
-                sessionCancelled = true
-                throw e
-            }
-        }
-
-        viewModel.setVideoUri(uri)
-        viewModel.updateDuration(durationMs)
-
-        val targetSlot = 32
-        viewModel.requestThumbnail(targetSlot)
-        waitForRequest.complete(Unit)
-
-        assertEquals("Must steer inside the single active session", 1, sessionCount)
-        assertFalse(sessionCancelled)
-        val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
-        val denominator = (totalCount - 1).coerceAtLeast(1)
-        val timestampToIndex = (0 until totalCount).associateBy { idx ->
-            ((durationMs * idx) / denominator) * 1000L
-        }
-        val requestedIndices = pulledTimestamps.map { timestampToIndex.getValue(it) }
-        val expectedOrder = (targetSlot until totalCount).toList() +
-            ((targetSlot - 1) downTo 0).toList()
-        assertEquals(targetSlot, requestedIndices.first())
-        assertEquals(expectedOrder, requestedIndices)
-    }
-
-    @Test
-    fun `first chunk thumbnails become visible before remaining offscreen chunks complete`() = runTest {
-        val uri = mockk<Uri>()
-        val durationMs = 900_000L // 15 min -> 150 thumbnails
-        val allowRemainingChunks = CompletableDeferred<Unit>()
-
-        coEvery {
-            frameExtractor.extractThumbnails(any(), any<Int>(), any(), any<ThumbnailCursor>(), any())
-        } coAnswers {
-            val chunkSize = arg<Int>(2)
-            val cursor = arg<ThumbnailCursor>(3)
-            val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
-
-            val firstBatch = ArrayList<Pair<Long, Bitmap>>(chunkSize)
-            repeat(chunkSize) {
-                val ts = cursor.nextTimestampUs(firstBatch.isNotEmpty())
-                firstBatch.add(ts to mockk(relaxed = true))
-            }
-            onChunk(firstBatch)
-
-            allowRemainingChunks.await()
-
-            val remaining = drainCursorTimestamps(cursor)
-            remaining.chunked(chunkSize).forEach { chunkTs ->
-                onChunk(chunkTs.map { ts -> ts to mockk<Bitmap>(relaxed = true) })
-            }
-        }
-
-        viewModel.setVideoUri(uri)
-        viewModel.updateDuration(durationMs)
-
-        // First 8 slots are immediately visible while remaining 142 slots are still in flight
-        for (i in 0 until 8) {
-            assertNotNull("Expected slot $i to be populated after first chunk", viewModel.getThumbnail(i))
-        }
-        for (i in 8 until 150) {
-            assertNull("Expected offscreen slot $i to still be pending", viewModel.getThumbnail(i))
-        }
-
-        allowRemainingChunks.complete(Unit)
-
-        for (i in 0 until 150) {
-            assertNotNull("Expected slot $i to be populated after full stream", viewModel.getThumbnail(i))
-        }
-    }
 
     @Test
     fun `seekIntervalMs matches legacy rounding across all ranges and tie boundaries`() {
@@ -359,161 +371,173 @@ class PlayerViewModelTest {
             if (durationMs <= 0) return 1_000L
             val raw = (durationMs * 0.05).toLong()
             val nice = longArrayOf(1000, 2000, 5000, 10_000, 15_000, 20_000, 30_000)
-            return nice.minByOrNull { kotlin.math.abs(it - raw) }!!
+            return nice
+                .minByOrNull { kotlin.math.abs(it - raw) }!!
                 .coerceIn(1_000L, 30_000L)
         }
 
-        val testDurations = listOf(
-            Long.MIN_VALUE,
-            -5_000L,
-            -1L,
-            0L,
-            1L,
-            5_000L,
-            20_000L,
-            29_999L,
-            30_000L,   // raw = 1_500L -> tie between 1_000 and 2_000 -> 1_000L
-            30_040L,   // raw = 1_502L -> 2_000L
-            60_000L,   // raw = 3_000L -> 2_000L
-            70_000L,   // raw = 3_500L -> tie between 2_000 and 5_000 -> 2_000L
-            70_040L,   // raw = 3_502L -> 5_000L
-            100_000L,  // raw = 5_000L -> 5_000L
-            150_000L,  // raw = 7_500L -> tie between 5_000 and 10_000 -> 5_000L
-            150_040L,  // raw = 7_502L -> 10_000L
-            250_000L,  // raw = 12_500L -> tie between 10_000 and 15_000 -> 10_000L
-            250_040L,  // raw = 12_502L -> 15_000L
-            350_000L,  // raw = 17_500L -> tie between 15_000 and 20_000 -> 15_000L
-            350_040L,  // raw = 17_502L -> 20_000L
-            500_000L,  // raw = 25_000L -> tie between 20_000 and 30_000 -> 20_000L
-            500_040L,  // raw = 25_002L -> 30_000L
-            600_000L,
-            3_600_000L,
-            Long.MAX_VALUE
-        )
+        val testDurations =
+            listOf(
+                Long.MIN_VALUE,
+                -5_000L,
+                -1L,
+                0L,
+                1L,
+                5_000L,
+                20_000L,
+                29_999L,
+                30_000L, // raw = 1_500L -> tie between 1_000 and 2_000 -> 1_000L
+                30_040L, // raw = 1_502L -> 2_000L
+                60_000L, // raw = 3_000L -> 2_000L
+                70_000L, // raw = 3_500L -> tie between 2_000 and 5_000 -> 2_000L
+                70_040L, // raw = 3_502L -> 5_000L
+                100_000L, // raw = 5_000L -> 5_000L
+                150_000L, // raw = 7_500L -> tie between 5_000 and 10_000 -> 5_000L
+                150_040L, // raw = 7_502L -> 10_000L
+                250_000L, // raw = 12_500L -> tie between 10_000 and 15_000 -> 10_000L
+                250_040L, // raw = 12_502L -> 15_000L
+                350_000L, // raw = 17_500L -> tie between 15_000 and 20_000 -> 15_000L
+                350_040L, // raw = 17_502L -> 20_000L
+                500_000L, // raw = 25_000L -> tie between 20_000 and 30_000 -> 20_000L
+                500_040L, // raw = 25_002L -> 30_000L
+                600_000L,
+                3_600_000L,
+                Long.MAX_VALUE,
+            )
 
         for (durationMs in testDurations) {
             val expected = legacySeekIntervalMs(durationMs)
             assertEquals(
                 "Mismatch for durationMs=$durationMs",
                 expected,
-                PlayerViewModel.seekIntervalForDuration(durationMs)
+                PlayerViewModel.seekIntervalForDuration(durationMs),
             )
             assertEquals(
                 "State property mismatch for durationMs=$durationMs",
                 expected,
-                PlayerUiState(durationMs = durationMs).seekIntervalMs
+                PlayerUiState(durationMs = durationMs).seekIntervalMs,
             )
             assertEquals(
                 "Copied state property mismatch for durationMs=$durationMs",
                 expected,
-                PlayerUiState().copy(durationMs = durationMs).seekIntervalMs
+                PlayerUiState().copy(durationMs = durationMs).seekIntervalMs,
             )
         }
     }
 
     @Test
-    fun `setVideoUri and clearVideoUri immediately cancel active streaming job without recycling published bitmaps`() = runTest {
-        for (cancelWithNewVideo in listOf(true, false)) {
-            val localViewModel = PlayerViewModel()
-            val localExtractor = mockk<FrameExtractor>(relaxed = true)
-            localViewModel.setDependenciesForTesting(localExtractor, frameExporter)
+    fun `setVideoUri and clearVideoUri immediately cancel active streaming job without recycling published bitmaps`() =
+        runTest {
+            for (cancelWithNewVideo in listOf(true, false)) {
+                val localViewModel = PlayerViewModel()
+                val localExtractor = mockk<FrameExtractor>(relaxed = true)
+                localViewModel.setDependenciesForTesting(localExtractor, frameExporter)
 
-            val uri1 = mockk<Uri>()
-            val uri2 = mockk<Uri>()
-            val publishedBitmaps = List(8) { mockk<Bitmap>(relaxed = true) }
-            val hangGate = CompletableDeferred<Unit>()
-            var wasCancelled = false
+                val uri1 = mockk<Uri>()
+                val uri2 = mockk<Uri>()
+                val publishedBitmaps = List(8) { mockk<Bitmap>(relaxed = true) }
+                val hangGate = CompletableDeferred<Unit>()
+                var wasCancelled = false
 
-            coEvery {
-                localExtractor.extractThumbnails(uri1, any<Int>(), any(), any<ThumbnailCursor>(), any())
-            } coAnswers {
-                val cursor = arg<ThumbnailCursor>(3)
-                val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
-                val firstEight = List(8) { cursor.nextTimestampUs(it > 0) }
-                onChunk(firstEight.zip(publishedBitmaps))
-                try {
-                    hangGate.await()
-                } catch (e: CancellationException) {
-                    wasCancelled = true
-                    throw e
+                coEvery {
+                    localExtractor.extractThumbnails(uri1, any<Int>(), any(), any<ThumbnailCursor>(), any())
+                } coAnswers {
+                    val cursor = arg<ThumbnailCursor>(3)
+                    val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
+                    val firstEight = List(8) { cursor.nextTimestampUs(it > 0) }
+                    onChunk(firstEight.zip(publishedBitmaps))
+                    try {
+                        hangGate.await()
+                    } catch (e: CancellationException) {
+                        wasCancelled = true
+                        throw e
+                    }
+                }
+
+                localViewModel.setVideoUri(uri1)
+                localViewModel.updateDuration(900_000L)
+                assertNotNull(localViewModel.getThumbnail(0))
+
+                if (cancelWithNewVideo) {
+                    localViewModel.setVideoUri(uri2)
+                } else {
+                    localViewModel.clearVideoUri()
+                }
+
+                assertTrue("Expected streaming job to be cancelled immediately", wasCancelled)
+                assertNull(localViewModel.getThumbnail(0))
+                // Published bitmaps must not be eagerly recycled on video switch/clear (recycleBitmaps = false)
+                publishedBitmaps.forEach { bmp ->
+                    verify(exactly = 0) { bmp.recycle() }
                 }
             }
-
-            localViewModel.setVideoUri(uri1)
-            localViewModel.updateDuration(900_000L)
-            assertNotNull(localViewModel.getThumbnail(0))
-
-            if (cancelWithNewVideo) {
-                localViewModel.setVideoUri(uri2)
-            } else {
-                localViewModel.clearVideoUri()
-            }
-
-            assertTrue("Expected streaming job to be cancelled immediately", wasCancelled)
-            assertNull(localViewModel.getThumbnail(0))
-            // Published bitmaps must not be eagerly recycled on video switch/clear (recycleBitmaps = false)
-            publishedBitmaps.forEach { bmp ->
-                verify(exactly = 0) { bmp.recycle() }
-            }
         }
-    }
 
     @Test
     fun `seekIntervalMs bytecode contains no dynamic long array allocation and no Long boxing`() {
-        val uiStateDisassembly = javapMethod(
-            "com.shangjin.frameecho.app.ui.player.PlayerUiState",
-            "getSeekIntervalMs"
-        )
+        val uiStateDisassembly =
+            javapMethod(
+                "com.shangjin.frameecho.app.ui.player.PlayerUiState",
+                "getSeekIntervalMs",
+            )
         assertFalse(
             "PlayerUiState.getSeekIntervalMs must not allocate long[]",
-            uiStateDisassembly.contains("newarray")
+            uiStateDisassembly.contains("newarray"),
         )
         assertFalse(
             "PlayerUiState.getSeekIntervalMs must not box Long",
-            uiStateDisassembly.contains("Long.valueOf")
+            uiStateDisassembly.contains("Long.valueOf"),
         )
 
-        val companionDisassembly = javapMethod(
-            "com.shangjin.frameecho.app.ui.player.PlayerViewModel\$Companion",
-            "seekIntervalForDuration"
-        )
+        val companionDisassembly =
+            javapMethod(
+                "com.shangjin.frameecho.app.ui.player.PlayerViewModel\$Companion",
+                "seekIntervalForDuration",
+            )
         assertFalse(
             "seekIntervalForDuration must not allocate long[]",
-            companionDisassembly.contains("newarray")
+            companionDisassembly.contains("newarray"),
         )
         assertFalse(
             "seekIntervalForDuration must not box Long",
-            companionDisassembly.contains("Long.valueOf")
+            companionDisassembly.contains("Long.valueOf"),
         )
     }
 
-    private fun javapMethod(className: String, methodName: String): String {
+    private fun javapMethod(
+        className: String,
+        methodName: String,
+    ): String {
         val resourcePath = className.replace('.', '/') + ".class"
         val classUrl = PlayerViewModel::class.java.classLoader!!.getResource(resourcePath)
         assertNotNull("Compiled class not found: $resourcePath", classUrl)
-        val javapBin = java.io.File(System.getProperty("java.home"), "bin/javap").let {
-            if (it.exists()) it.absolutePath else "javap"
-        }
-        val command = if (classUrl!!.protocol == "jar") {
-            val jarConn = classUrl.openConnection() as java.net.JarURLConnection
-            val jarFile = java.io.File(jarConn.jarFileURL.toURI())
-            listOf(javapBin, "-cp", jarFile.absolutePath, "-c", "-p", className)
-        } else {
-            listOf(javapBin, "-c", "-p", java.io.File(classUrl.toURI()).absolutePath)
-        }
-        val process = ProcessBuilder(command)
-            .redirectErrorStream(true)
-            .start()
+        val javapBin =
+            java.io.File(System.getProperty("java.home"), "bin/javap").let {
+                if (it.exists()) it.absolutePath else "javap"
+            }
+        val command =
+            if (classUrl!!.protocol == "jar") {
+                val jarConn = classUrl.openConnection() as java.net.JarURLConnection
+                val jarFile = java.io.File(jarConn.jarFileURL.toURI())
+                listOf(javapBin, "-cp", jarFile.absolutePath, "-c", "-p", className)
+            } else {
+                listOf(javapBin, "-c", "-p", java.io.File(classUrl.toURI()).absolutePath)
+            }
+        val process =
+            ProcessBuilder(command)
+                .redirectErrorStream(true)
+                .start()
         val fullOutput = process.inputStream.bufferedReader().readText()
         assertEquals("javap failed: $fullOutput", 0, process.waitFor())
         // Extract target method section
         val lines = fullOutput.lines()
         val startIdx = lines.indexOfFirst { it.contains(" $methodName(") }
         assertTrue("Method $methodName not found in $className", startIdx >= 0)
-        val endIdx = (startIdx + 1 until lines.size).firstOrNull { idx ->
-            val line = lines[idx]
-            line == "}" || (line.startsWith("  ") && !line.startsWith("    ") && line.endsWith(";"))
-        } ?: lines.size
+        val endIdx =
+            (startIdx + 1 until lines.size).firstOrNull { idx ->
+                val line = lines[idx]
+                line == "}" || (line.startsWith("  ") && !line.startsWith("    ") && line.endsWith(";"))
+            } ?: lines.size
         return lines.subList(startIdx, endIdx).joinToString("\n")
     }
 
@@ -535,24 +559,26 @@ class PlayerViewModelTest {
             // 1. Baseline simulation: monolithic 150-frame decode + per-key SnapshotStateMap writes
             val baselineMap: SnapshotStateMap<Int, Bitmap> = mutableStateMapOf()
             var baselineMapWrites = 0
-            val baselineObserver = Snapshot.registerGlobalWriteObserver { obj ->
-                if (obj === baselineMap) {
-                    baselineMapWrites += 1
+            val baselineObserver =
+                Snapshot.registerGlobalWriteObserver { obj ->
+                    if (obj === baselineMap) {
+                        baselineMapWrites += 1
+                    }
                 }
-            }
             val baselineStartMs = currentTime
             var baselineFirstViewportReadyMs = -1L
             try {
-                val baselineJob = launch {
-                    val decoded = mutableListOf<Pair<Int, Bitmap>>()
-                    for (i in 0 until totalFrames) {
-                        delay(perFrameDecodeDelayMs)
-                        decoded.add(i to mockk(relaxed = true))
+                val baselineJob =
+                    launch {
+                        val decoded = mutableListOf<Pair<Int, Bitmap>>()
+                        for (i in 0 until totalFrames) {
+                            delay(perFrameDecodeDelayMs)
+                            decoded.add(i to mockk(relaxed = true))
+                        }
+                        for ((idx, bmp) in decoded) {
+                            baselineMap[idx] = bmp
+                        }
                     }
-                    for ((idx, bmp) in decoded) {
-                        baselineMap[idx] = bmp
-                    }
-                }
                 while (baselineFirstViewportReadyMs < 0L &&
                     currentTime - baselineStartMs < maxSimulatedWaitMs
                 ) {
@@ -564,7 +590,7 @@ class PlayerViewModelTest {
                 }
                 assertTrue(
                     "Baseline viewport slots 0..7 were not populated within ${maxSimulatedWaitMs}ms",
-                    baselineFirstViewportReadyMs >= 0L
+                    baselineFirstViewportReadyMs >= 0L,
                 )
                 baselineJob.join()
             } finally {
@@ -618,11 +644,12 @@ class PlayerViewModelTest {
             assertEquals(totalFrames, allSlotStateObjects.size)
 
             var progressiveSnapshotCommits = 0
-            val progressiveObserver = Snapshot.registerApplyObserver { applied, _ ->
-                if (applied.any { it in allSlotStateObjects }) {
-                    progressiveSnapshotCommits += 1
+            val progressiveObserver =
+                Snapshot.registerApplyObserver { applied, _ ->
+                    if (applied.any { it in allSlotStateObjects }) {
+                        progressiveSnapshotCommits += 1
+                    }
                 }
-            }
             val progressiveStartMs = currentTime
             var progressiveFirstViewportReadyMs = -1L
             try {
@@ -641,7 +668,7 @@ class PlayerViewModelTest {
                 }
                 assertTrue(
                     "Progressive viewport slots 0..7 were not populated within ${maxSimulatedWaitMs}ms",
-                    progressiveFirstViewportReadyMs >= 0L
+                    progressiveFirstViewportReadyMs >= 0L,
                 )
                 advanceUntilIdle()
             } finally {
@@ -660,7 +687,7 @@ class PlayerViewModelTest {
                     baselineFirstViewportReadyMs.toDouble()
             assertTrue(
                 "Expected > 90% latency reduction, got ${latencyReduction * 100}%",
-                latencyReduction > 0.90
+                latencyReduction > 0.90,
             )
 
             // Main-thread snapshot commits drop from 150 per-item writes to 19 atomic chunk commits
@@ -671,174 +698,180 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `streaming 19 chunks isolates per-slot snapshot reads with zero offscreen invalidations for visible slots`() = runTest {
-        val durationMs = 900_000L // 150 thumbnails -> 19 chunks (18 * 8 + 6)
-        val totalFrames = PlayerViewModel.thumbnailCountForDuration(durationMs)
-        assertEquals(150, totalFrames)
+    fun `streaming 19 chunks isolates per-slot snapshot reads with zero offscreen invalidations for visible slots`() =
+        runTest {
+            val durationMs = 900_000L // 150 thumbnails -> 19 chunks (18 * 8 + 6)
+            val totalFrames = PlayerViewModel.thumbnailCountForDuration(durationMs)
+            assertEquals(150, totalFrames)
 
-        val localViewModel = PlayerViewModel()
-        val localExtractor = mockk<FrameExtractor>(relaxed = true)
-        localViewModel.setDependenciesForTesting(localExtractor, frameExporter)
-        val uri = mockk<Uri>()
+            val localViewModel = PlayerViewModel()
+            val localExtractor = mockk<FrameExtractor>(relaxed = true)
+            localViewModel.setDependenciesForTesting(localExtractor, frameExporter)
+            val uri = mockk<Uri>()
 
-        coEvery {
-            localExtractor.extractThumbnails(any(), any<Int>(), any(), any<ThumbnailCursor>(), any())
-        } coAnswers {
-            val chunkSize = arg<Int>(2)
-            val cursor = arg<ThumbnailCursor>(3)
-            val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
-            val pending = ArrayList<Pair<Long, Bitmap>>(chunkSize)
-            while (true) {
-                val step = cursor.nextTimestampUs(pending.isNotEmpty())
-                if (step == ThumbnailCursor.END_OF_STREAM) break
-                if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
-                    if (pending.isNotEmpty()) {
+            coEvery {
+                localExtractor.extractThumbnails(any(), any<Int>(), any(), any<ThumbnailCursor>(), any())
+            } coAnswers {
+                val chunkSize = arg<Int>(2)
+                val cursor = arg<ThumbnailCursor>(3)
+                val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
+                val pending = ArrayList<Pair<Long, Bitmap>>(chunkSize)
+                while (true) {
+                    val step = cursor.nextTimestampUs(pending.isNotEmpty())
+                    if (step == ThumbnailCursor.END_OF_STREAM) break
+                    if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
+                        if (pending.isNotEmpty()) {
+                            val emitted = pending.toList()
+                            pending.clear()
+                            onChunk(emitted)
+                        }
+                        continue
+                    }
+                    pending.add(step to mockk(relaxed = true))
+                    if (pending.size >= chunkSize) {
                         val emitted = pending.toList()
                         pending.clear()
                         onChunk(emitted)
                     }
-                    continue
                 }
-                pending.add(step to mockk(relaxed = true))
-                if (pending.size >= chunkSize) {
-                    val emitted = pending.toList()
-                    pending.clear()
-                    onChunk(emitted)
+                if (pending.isNotEmpty()) {
+                    onChunk(pending.toList())
                 }
             }
-            if (pending.isNotEmpty()) {
-                onChunk(pending.toList())
-            }
-        }
 
-        // Subscribe to each visible slot 0..7 independently via Snapshot.observe
-        val visibleSlotStateObjects = Array(8) { slotIdx ->
-            val reads = mutableSetOf<Any>()
-            Snapshot.observe(readObserver = { reads.add(it) }) {
-                localViewModel.getThumbnail(slotIdx)
-            }
-            assertEquals("Slot $slotIdx must subscribe to exactly 1 StateObject", 1, reads.size)
-            reads.single()
-        }
-        assertEquals(
-            "Visible slots 0..7 must each own a distinct per-slot StateObject",
-            8,
-            visibleSlotStateObjects.toSet().size
-        )
+            // Subscribe to each visible slot 0..7 independently via Snapshot.observe
+            val visibleSlotStateObjects =
+                Array(8) { slotIdx ->
+                    val reads = mutableSetOf<Any>()
+                    Snapshot.observe(readObserver = { reads.add(it) }) {
+                        localViewModel.getThumbnail(slotIdx)
+                    }
+                    assertEquals("Slot $slotIdx must subscribe to exactly 1 StateObject", 1, reads.size)
+                    reads.single()
+                }
+            assertEquals(
+                "Visible slots 0..7 must each own a distinct per-slot StateObject",
+                8,
+                visibleSlotStateObjects.toSet().size,
+            )
 
-        val allSlotStateObjects = mutableSetOf<Any>()
-        Snapshot.observe(readObserver = { allSlotStateObjects.add(it) }) {
-            for (i in 0 until totalFrames) {
-                localViewModel.getThumbnail(i)
+            val allSlotStateObjects = mutableSetOf<Any>()
+            Snapshot.observe(readObserver = { allSlotStateObjects.add(it) }) {
+                for (i in 0 until totalFrames) {
+                    localViewModel.getThumbnail(i)
+                }
             }
-        }
 
-        var totalChunkCommits = 0
-        val visibleSlotInvalidations = IntArray(8)
-        var offscreenChunkVisibleInvalidations = 0
-        val applyObserver = Snapshot.registerApplyObserver { applied, _ ->
-            if (applied.any { it in allSlotStateObjects }) {
-                totalChunkCommits += 1
-                val isOffscreenChunk = totalChunkCommits > 1
-                for (slotIdx in 0 until 8) {
-                    if (visibleSlotStateObjects[slotIdx] in applied) {
-                        visibleSlotInvalidations[slotIdx] += 1
-                        if (isOffscreenChunk) {
-                            offscreenChunkVisibleInvalidations += 1
+            var totalChunkCommits = 0
+            val visibleSlotInvalidations = IntArray(8)
+            var offscreenChunkVisibleInvalidations = 0
+            val applyObserver =
+                Snapshot.registerApplyObserver { applied, _ ->
+                    if (applied.any { it in allSlotStateObjects }) {
+                        totalChunkCommits += 1
+                        val isOffscreenChunk = totalChunkCommits > 1
+                        for (slotIdx in 0 until 8) {
+                            if (visibleSlotStateObjects[slotIdx] in applied) {
+                                visibleSlotInvalidations[slotIdx] += 1
+                                if (isOffscreenChunk) {
+                                    offscreenChunkVisibleInvalidations += 1
+                                }
+                            }
                         }
                     }
                 }
+
+            try {
+                localViewModel.setVideoUri(uri)
+                localViewModel.updateDuration(durationMs)
+                advanceUntilIdle()
+            } finally {
+                applyObserver.dispose()
             }
-        }
 
-        try {
-            localViewModel.setVideoUri(uri)
-            localViewModel.updateDuration(durationMs)
-            advanceUntilIdle()
-        } finally {
-            applyObserver.dispose()
-        }
-
-        assertEquals("Expected 19 atomic chunk commits for 150 thumbnails", 19, totalChunkCommits)
-        for (slotIdx in 0 until 8) {
+            assertEquals("Expected 19 atomic chunk commits for 150 thumbnails", 19, totalChunkCommits)
+            for (slotIdx in 0 until 8) {
+                assertEquals(
+                    "Visible slot $slotIdx must be invalidated exactly once (when its own chunk commits)",
+                    1,
+                    visibleSlotInvalidations[slotIdx],
+                )
+                assertNotNull(localViewModel.getThumbnail(slotIdx))
+            }
             assertEquals(
-                "Visible slot $slotIdx must be invalidated exactly once (when its own chunk commits)",
-                1,
-                visibleSlotInvalidations[slotIdx]
+                "Offscreen chunks 2..19 must trigger zero invalidations on visible slots 0..7",
+                0,
+                offscreenChunkVisibleInvalidations,
             )
-            assertNotNull(localViewModel.getThumbnail(slotIdx))
         }
-        assertEquals(
-            "Offscreen chunks 2..19 must trigger zero invalidations on visible slots 0..7",
-            0,
-            offscreenChunkVisibleInvalidations
-        )
-    }
 
     @Test
-    fun `getThumbnail returns null for out-of-bounds indices and onCleared clears slots before recycling shared bitmaps`() = runTest {
-        val localViewModel = PlayerViewModel()
-        val localExtractor = mockk<FrameExtractor>(relaxed = true)
-        localViewModel.setDependenciesForTesting(localExtractor, frameExporter)
-        val uri = mockk<Uri>()
+    fun `getThumbnail returns null for out-of-bounds indices and onCleared clears slots before recycling shared bitmaps`() =
+        runTest {
+            val localViewModel = PlayerViewModel()
+            val localExtractor = mockk<FrameExtractor>(relaxed = true)
+            localViewModel.setDependenciesForTesting(localExtractor, frameExporter)
+            val uri = mockk<Uri>()
 
-        assertNull(localViewModel.getThumbnail(-1))
-        assertNull(localViewModel.getThumbnail(PlayerViewModel.MAX_THUMBNAIL_COUNT))
-        assertNull(localViewModel.getThumbnail(Int.MAX_VALUE))
+            assertNull(localViewModel.getThumbnail(-1))
+            assertNull(localViewModel.getThumbnail(PlayerViewModel.MAX_THUMBNAIL_COUNT))
+            assertNull(localViewModel.getThumbnail(Int.MAX_VALUE))
 
-        // Very short video (5ms) causes multiple slots to map to the same 0us timestamp and share a Bitmap
-        var recycled = false
-        var slotNullWhenRecycleCalled = false
-        val sharedBitmap = mockk<Bitmap> {
-            every { isRecycled } answers { recycled }
-            every { recycle() } answers {
-                slotNullWhenRecycleCalled = (0 until 10).all { localViewModel.getThumbnail(it) == null }
-                recycled = true
+            // Very short video (5ms) causes multiple slots to map to the same 0us timestamp and share a Bitmap
+            var recycled = false
+            var slotNullWhenRecycleCalled = false
+            val sharedBitmap =
+                mockk<Bitmap> {
+                    every { isRecycled } answers { recycled }
+                    every { recycle() } answers {
+                        slotNullWhenRecycleCalled = (0 until 10).all { localViewModel.getThumbnail(it) == null }
+                        recycled = true
+                    }
+                }
+            coEvery {
+                localExtractor.extractThumbnails(any(), any<Int>(), any(), any<ThumbnailCursor>(), any())
+            } coAnswers {
+                val cursor = arg<ThumbnailCursor>(3)
+                val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
+                val step = cursor.nextTimestampUs(false)
+                if (step >= 0L) {
+                    onChunk(listOf(step to sharedBitmap))
+                }
             }
+
+            localViewModel.setVideoUri(uri)
+            localViewModel.updateDuration(5L)
+            advanceUntilIdle()
+
+            assertEquals(sharedBitmap, localViewModel.getThumbnail(0))
+            assertEquals(sharedBitmap, localViewModel.getThumbnail(1))
+
+            localViewModel.onCleared()
+
+            assertTrue("Slots must be cleared before Bitmap.recycle() executes", slotNullWhenRecycleCalled)
+            verify(exactly = 1) { sharedBitmap.recycle() }
+            assertNull(localViewModel.getThumbnail(0))
+            assertNull(localViewModel.getThumbnail(1))
         }
-        coEvery {
-            localExtractor.extractThumbnails(any(), any<Int>(), any(), any<ThumbnailCursor>(), any())
-        } coAnswers {
-            val cursor = arg<ThumbnailCursor>(3)
-            val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
-            val step = cursor.nextTimestampUs(false)
-            if (step >= 0L) {
-                onChunk(listOf(step to sharedBitmap))
-            }
-        }
-
-        localViewModel.setVideoUri(uri)
-        localViewModel.updateDuration(5L)
-        advanceUntilIdle()
-
-        assertEquals(sharedBitmap, localViewModel.getThumbnail(0))
-        assertEquals(sharedBitmap, localViewModel.getThumbnail(1))
-
-        localViewModel.onCleared()
-
-        assertTrue("Slots must be cleared before Bitmap.recycle() executes", slotNullWhenRecycleCalled)
-        verify(exactly = 1) { sharedBitmap.recycle() }
-        assertNull(localViewModel.getThumbnail(0))
-        assertNull(localViewModel.getThumbnail(1))
-    }
 
     @Test
     fun `getThumbnail bytecode avoids Integer boxing and SnapshotStateMap lookup`() {
-        val disassembly = javapMethod(
-            "com.shangjin.frameecho.app.ui.player.PlayerViewModel",
-            "getThumbnail"
-        )
+        val disassembly =
+            javapMethod(
+                "com.shangjin.frameecho.app.ui.player.PlayerViewModel",
+                "getThumbnail",
+            )
         assertFalse(
             "getThumbnail must not box Int index via Integer.valueOf",
-            disassembly.contains("Integer.valueOf")
+            disassembly.contains("Integer.valueOf"),
         )
         assertFalse(
             "getThumbnail must not read SnapshotStateMap",
-            disassembly.contains("SnapshotStateMap")
+            disassembly.contains("SnapshotStateMap"),
         )
         assertTrue(
             "getThumbnail must index directly into the MutableState slot array",
-            disassembly.contains("aaload") && disassembly.contains("MutableState.getValue")
+            disassembly.contains("aaload") && disassembly.contains("MutableState.getValue"),
         )
     }
 
@@ -890,116 +923,119 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `requestThumbnail at distant slot during active stream steers single session without cancellation and flushes partial chunk`() = runTest {
-        val uri = mockk<Uri>()
-        val durationMs = 900_000L // 150 slots
-        val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
-        val denominator = (totalCount - 1).coerceAtLeast(1)
-        val timestampToIndex = (0 until totalCount).associateBy { idx ->
-            ((durationMs * idx) / denominator) * 1000L
-        }
+    fun `requestThumbnail at distant slot during active stream steers single session without cancellation and flushes partial chunk`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val durationMs = 900_000L // 150 slots
+            val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
+            val denominator = (totalCount - 1).coerceAtLeast(1)
+            val timestampToIndex =
+                (0 until totalCount).associateBy { idx ->
+                    ((durationMs * idx) / denominator) * 1000L
+                }
 
-        val allowFirstChunk = CompletableDeferred<Unit>()
-        val pauseAfterPartialDecode = CompletableDeferred<Unit>()
-        val resumeAfterJump = CompletableDeferred<Unit>()
-        var streamCancelled = false
-        var sessionsStarted = 0
-        val decodedBitmaps = mutableListOf<Bitmap>()
-        val pulledIndices = mutableListOf<Int>()
-        val emittedChunkSizes = mutableListOf<Int>()
+            val allowFirstChunk = CompletableDeferred<Unit>()
+            val pauseAfterPartialDecode = CompletableDeferred<Unit>()
+            val resumeAfterJump = CompletableDeferred<Unit>()
+            var streamCancelled = false
+            var sessionsStarted = 0
+            val decodedBitmaps = mutableListOf<Bitmap>()
+            val pulledIndices = mutableListOf<Int>()
+            val emittedChunkSizes = mutableListOf<Int>()
 
-        coEvery {
-            frameExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
-        } coAnswers {
-            sessionsStarted += 1
-            val chunkSize = arg<Int>(2)
-            val cursor = arg<ThumbnailCursor>(3)
-            val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
-            val pending = ArrayList<Pair<Long, Bitmap>>(chunkSize)
-            try {
-                allowFirstChunk.await()
-                while (true) {
-                    val step = cursor.nextTimestampUs(pending.isNotEmpty())
-                    if (step == ThumbnailCursor.END_OF_STREAM) break
-                    if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
-                        if (pending.isNotEmpty()) {
+            coEvery {
+                frameExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
+            } coAnswers {
+                sessionsStarted += 1
+                val chunkSize = arg<Int>(2)
+                val cursor = arg<ThumbnailCursor>(3)
+                val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
+                val pending = ArrayList<Pair<Long, Bitmap>>(chunkSize)
+                try {
+                    allowFirstChunk.await()
+                    while (true) {
+                        val step = cursor.nextTimestampUs(pending.isNotEmpty())
+                        if (step == ThumbnailCursor.END_OF_STREAM) break
+                        if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
+                            if (pending.isNotEmpty()) {
+                                val chunk = pending.toList()
+                                pending.clear()
+                                emittedChunkSizes.add(chunk.size)
+                                onChunk(chunk)
+                            }
+                            continue
+                        }
+                        val idx = timestampToIndex.getValue(step)
+                        pulledIndices.add(idx)
+                        val bmp =
+                            mockk<Bitmap> {
+                                every { isRecycled } returns false
+                                every { recycle() } returns Unit
+                            }
+                        decodedBitmaps.add(bmp)
+                        pending.add(step to bmp)
+                        if (pending.size >= chunkSize) {
                             val chunk = pending.toList()
                             pending.clear()
                             emittedChunkSizes.add(chunk.size)
                             onChunk(chunk)
                         }
-                        continue
+                        // After chunk 1 (slots 0..7) + 3 offscreen frames (slots 8..10) are in pending, pause for jump
+                        if (pulledIndices.size == 11) {
+                            pauseAfterPartialDecode.complete(Unit)
+                            resumeAfterJump.await()
+                        }
                     }
-                    val idx = timestampToIndex.getValue(step)
-                    pulledIndices.add(idx)
-                    val bmp = mockk<Bitmap> {
-                        every { isRecycled } returns false
-                        every { recycle() } returns Unit
-                    }
-                    decodedBitmaps.add(bmp)
-                    pending.add(step to bmp)
-                    if (pending.size >= chunkSize) {
+                    if (pending.isNotEmpty()) {
                         val chunk = pending.toList()
                         pending.clear()
                         emittedChunkSizes.add(chunk.size)
                         onChunk(chunk)
                     }
-                    // After chunk 1 (slots 0..7) + 3 offscreen frames (slots 8..10) are in pending, pause for jump
-                    if (pulledIndices.size == 11) {
-                        pauseAfterPartialDecode.complete(Unit)
-                        resumeAfterJump.await()
-                    }
+                } catch (e: CancellationException) {
+                    streamCancelled = true
+                    throw e
                 }
-                if (pending.isNotEmpty()) {
-                    val chunk = pending.toList()
-                    pending.clear()
-                    emittedChunkSizes.add(chunk.size)
-                    onChunk(chunk)
-                }
-            } catch (e: CancellationException) {
-                streamCancelled = true
-                throw e
+            }
+
+            viewModel.setVideoUri(uri)
+            viewModel.updateDuration(durationMs)
+
+            // Nearby uncached slot within initial window neither cancels nor triggers a cursor jump
+            assertNull(viewModel.getThumbnail(7))
+            viewModel.requestThumbnail(7)
+            assertFalse(streamCancelled)
+            assertEquals(1, sessionsStarted)
+
+            allowFirstChunk.complete(Unit)
+            pauseAfterPartialDecode.await()
+            for (i in 0 until 8) {
+                assertNotNull(viewModel.getThumbnail(i))
+            }
+            // Slots 8..10 are decoded in pendingChunk (not yet published)
+            assertNull(viewModel.getThumbnail(8))
+
+            // User jumps to distant slot 120 while stream 1 is still active with 3 frames in pendingChunk
+            val distantAnchor = 120
+            viewModel.requestThumbnail(distantAnchor)
+            resumeAfterJump.complete(Unit)
+
+            assertFalse("Same-video viewport jump must NEVER cancel the active session", streamCancelled)
+            assertEquals("Must complete inside 1 underlying session", 1, sessionsStarted)
+            // Partial chunk of 3 frames (slots 8..10) was flushed BEFORE decoding slot 120
+            assertEquals(8, emittedChunkSizes[0])
+            assertEquals(3, emittedChunkSizes[1])
+            assertEquals(distantAnchor, pulledIndices[11])
+            assertEquals((120..127).toList(), pulledIndices.subList(11, 19))
+            assertEquals(150, pulledIndices.size)
+            assertEquals(150, pulledIndices.toSet().size)
+            for (i in 0 until 150) {
+                assertNotNull("Expected slot $i cached", viewModel.getThumbnail(i))
+            }
+            decodedBitmaps.forEach { bmp ->
+                verify(exactly = 0) { bmp.recycle() }
             }
         }
-
-        viewModel.setVideoUri(uri)
-        viewModel.updateDuration(durationMs)
-
-        // Nearby uncached slot within initial window neither cancels nor triggers a cursor jump
-        assertNull(viewModel.getThumbnail(7))
-        viewModel.requestThumbnail(7)
-        assertFalse(streamCancelled)
-        assertEquals(1, sessionsStarted)
-
-        allowFirstChunk.complete(Unit)
-        pauseAfterPartialDecode.await()
-        for (i in 0 until 8) {
-            assertNotNull(viewModel.getThumbnail(i))
-        }
-        // Slots 8..10 are decoded in pendingChunk (not yet published)
-        assertNull(viewModel.getThumbnail(8))
-
-        // User jumps to distant slot 120 while stream 1 is still active with 3 frames in pendingChunk
-        val distantAnchor = 120
-        viewModel.requestThumbnail(distantAnchor)
-        resumeAfterJump.complete(Unit)
-
-        assertFalse("Same-video viewport jump must NEVER cancel the active session", streamCancelled)
-        assertEquals("Must complete inside 1 underlying session", 1, sessionsStarted)
-        // Partial chunk of 3 frames (slots 8..10) was flushed BEFORE decoding slot 120
-        assertEquals(8, emittedChunkSizes[0])
-        assertEquals(3, emittedChunkSizes[1])
-        assertEquals(distantAnchor, pulledIndices[11])
-        assertEquals((120..127).toList(), pulledIndices.subList(11, 19))
-        assertEquals(150, pulledIndices.size)
-        assertEquals(150, pulledIndices.toSet().size)
-        for (i in 0 until 150) {
-            assertNotNull("Expected slot $i cached", viewModel.getThumbnail(i))
-        }
-        decodedBitmaps.forEach { bmp ->
-            verify(exactly = 0) { bmp.recycle() }
-        }
-    }
 
     @Test
     fun `distant viewport jump during in-flight frame decode keeps single session and steers on next pull`() {
@@ -1014,9 +1050,10 @@ class PlayerViewModelTest {
             val durationMs = 900_000L
             val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
             val denominator = (totalCount - 1).coerceAtLeast(1)
-            val timestampToIndex = (0 until totalCount).associateBy { idx ->
-                ((durationMs * idx) / denominator) * 1000L
-            }
+            val timestampToIndex =
+                (0 until totalCount).associateBy { idx ->
+                    ((durationMs * idx) / denominator) * 1000L
+                }
 
             val inFlightNativeDecodeEntered = CompletableDeferred<Unit>()
             val allowInFlightDecodeToFinish = CompletableDeferred<Unit>()
@@ -1098,41 +1135,128 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `wide viewport initial mount merges 0 to 13 and 0 to 20 slots into ascending window with zero jumps or cancellations`() = runTest {
-        for (lastVisibleSlot in listOf(13, 20)) {
-            val localViewModel = PlayerViewModel()
-            val localExtractor = mockk<FrameExtractor>(relaxed = true)
-            localViewModel.setDependenciesForTesting(localExtractor, frameExporter)
+    fun `wide viewport initial mount merges 0 to 13 and 0 to 20 slots into ascending window with zero jumps or cancellations`() =
+        runTest {
+            for (lastVisibleSlot in listOf(13, 20)) {
+                val localViewModel = PlayerViewModel()
+                val localExtractor = mockk<FrameExtractor>(relaxed = true)
+                localViewModel.setDependenciesForTesting(localExtractor, frameExporter)
 
+                val uri = mockk<Uri>()
+                val durationMs = 900_000L // 150 slots
+                val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
+                val denominator = (totalCount - 1).coerceAtLeast(1)
+                val timestampToIndex =
+                    (0 until totalCount).associateBy { idx ->
+                        ((durationMs * idx) / denominator) * 1000L
+                    }
+
+                val mountDone = CompletableDeferred<Unit>()
+                var sessionCount = 0
+                var cancelledCount = 0
+                var flushSignals = 0
+                val extractedIndices = mutableListOf<Int>()
+
+                coEvery {
+                    localExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
+                } coAnswers {
+                    sessionCount += 1
+                    val chunkSize = arg<Int>(2)
+                    val cursor = arg<ThumbnailCursor>(3)
+                    val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
+                    val pending = ArrayList<Pair<Long, Bitmap>>(chunkSize)
+                    try {
+                        mountDone.await()
+                        while (true) {
+                            val step = cursor.nextTimestampUs(pending.isNotEmpty())
+                            if (step == ThumbnailCursor.END_OF_STREAM) break
+                            if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
+                                flushSignals += 1
+                                if (pending.isNotEmpty()) {
+                                    val chunk = pending.toList()
+                                    pending.clear()
+                                    onChunk(chunk)
+                                }
+                                continue
+                            }
+                            extractedIndices.add(timestampToIndex.getValue(step))
+                            pending.add(step to mockk(relaxed = true))
+                            if (pending.size >= chunkSize) {
+                                val chunk = pending.toList()
+                                pending.clear()
+                                onChunk(chunk)
+                            }
+                        }
+                        if (pending.isNotEmpty()) {
+                            onChunk(pending.toList())
+                        }
+                    } catch (e: CancellationException) {
+                        cancelledCount += 1
+                        throw e
+                    }
+                }
+
+                localViewModel.setVideoUri(uri)
+                localViewModel.updateDuration(durationMs)
+                // Simulate LazyRow mounting all visible 60.dp slots on 840.dp (0..13) or 1280.dp (0..20)
+                for (slot in 0..lastVisibleSlot) {
+                    localViewModel.requestThumbnail(slot)
+                }
+                mountDone.complete(Unit)
+
+                assertEquals("Wide viewport (0..$lastVisibleSlot) must use exactly 1 session", 1, sessionCount)
+                assertEquals("Wide viewport must never self-cancel at slot 8+", 0, cancelledCount)
+                assertEquals("Contiguous wide viewport mount must not trigger partial-chunk jump flushes", 0, flushSignals)
+                assertEquals(
+                    "Visible slots 0..$lastVisibleSlot must decode in strict ascending order",
+                    (0..lastVisibleSlot).toList(),
+                    extractedIndices.take(lastVisibleSlot + 1),
+                )
+                assertEquals((0 until totalCount).toList(), extractedIndices)
+                for (slot in 0 until totalCount) {
+                    assertNotNull(localViewModel.getThumbnail(slot))
+                }
+            }
+        }
+
+    @Test
+    fun `150-slot full-timeline continuous re-anchoring uses 1 session, zero cancellations, zero discarded bitmaps, and populates all 150 slots`() =
+        runTest {
             val uri = mockk<Uri>()
             val durationMs = 900_000L // 150 slots
             val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
+            assertEquals(150, totalCount)
             val denominator = (totalCount - 1).coerceAtLeast(1)
-            val timestampToIndex = (0 until totalCount).associateBy { idx ->
-                ((durationMs * idx) / denominator) * 1000L
-            }
+            val timestampToIndex =
+                (0 until totalCount).associateBy { idx ->
+                    ((durationMs * idx) / denominator) * 1000L
+                }
 
-            val mountDone = CompletableDeferred<Unit>()
             var sessionCount = 0
-            var cancelledCount = 0
-            var flushSignals = 0
-            val extractedIndices = mutableListOf<Int>()
+            var cancellations = 0
+            var partialFlushCount = 0
+            val decodedBitmaps = mutableListOf<Bitmap>()
+            val pulledIndices = mutableListOf<Int>()
+            // Jump across 18 distant anchors across the entire 150-slot timeline while partial chunks (3 frames) are buffered
+            val scheduledAnchors = listOf(18, 42, 9, 67, 95, 31, 118, 143, 55, 83, 129, 14, 104, 76, 138, 25, 112, 60)
+            val jumpSchedule = ArrayDeque(scheduledAnchors)
+            val jumpOffsets = mutableListOf<Pair<Int, Int>>()
 
             coEvery {
-                localExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
+                frameExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
             } coAnswers {
                 sessionCount += 1
                 val chunkSize = arg<Int>(2)
                 val cursor = arg<ThumbnailCursor>(3)
                 val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
                 val pending = ArrayList<Pair<Long, Bitmap>>(chunkSize)
+                var sinceLastJump = 0
                 try {
-                    mountDone.await()
                     while (true) {
                         val step = cursor.nextTimestampUs(pending.isNotEmpty())
                         if (step == ThumbnailCursor.END_OF_STREAM) break
                         if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
-                            flushSignals += 1
+                            partialFlushCount += 1
                             if (pending.isNotEmpty()) {
                                 val chunk = pending.toList()
                                 pending.clear()
@@ -1140,216 +1264,137 @@ class PlayerViewModelTest {
                             }
                             continue
                         }
-                        extractedIndices.add(timestampToIndex.getValue(step))
-                        pending.add(step to mockk(relaxed = true))
+                        pulledIndices.add(timestampToIndex.getValue(step))
+                        val bmp =
+                            mockk<Bitmap> {
+                                every { isRecycled } returns false
+                                every { recycle() } returns Unit
+                            }
+                        decodedBitmaps.add(bmp)
+                        pending.add(step to bmp)
+                        sinceLastJump += 1
                         if (pending.size >= chunkSize) {
                             val chunk = pending.toList()
                             pending.clear()
                             onChunk(chunk)
                         }
+                        // Every 3 decoded frames (mid-chunk!), jump to the next scheduled timeline region
+                        if (sinceLastJump == 3 && jumpSchedule.isNotEmpty()) {
+                            sinceLastJump = 0
+                            val nextAnchor = jumpSchedule.removeFirst()
+                            jumpOffsets.add(nextAnchor to pulledIndices.size)
+                            viewModel.requestThumbnail(nextAnchor)
+                        }
                     }
                     if (pending.isNotEmpty()) {
-                        onChunk(pending.toList())
-                    }
-                } catch (e: CancellationException) {
-                    cancelledCount += 1
-                    throw e
-                }
-            }
-
-            localViewModel.setVideoUri(uri)
-            localViewModel.updateDuration(durationMs)
-            // Simulate LazyRow mounting all visible 60.dp slots on 840.dp (0..13) or 1280.dp (0..20)
-            for (slot in 0..lastVisibleSlot) {
-                localViewModel.requestThumbnail(slot)
-            }
-            mountDone.complete(Unit)
-
-            assertEquals("Wide viewport (0..$lastVisibleSlot) must use exactly 1 session", 1, sessionCount)
-            assertEquals("Wide viewport must never self-cancel at slot 8+", 0, cancelledCount)
-            assertEquals("Contiguous wide viewport mount must not trigger partial-chunk jump flushes", 0, flushSignals)
-            assertEquals(
-                "Visible slots 0..$lastVisibleSlot must decode in strict ascending order",
-                (0..lastVisibleSlot).toList(),
-                extractedIndices.take(lastVisibleSlot + 1)
-            )
-            assertEquals((0 until totalCount).toList(), extractedIndices)
-            for (slot in 0 until totalCount) {
-                assertNotNull(localViewModel.getThumbnail(slot))
-            }
-        }
-    }
-
-    @Test
-    fun `150-slot full-timeline continuous re-anchoring uses 1 session, zero cancellations, zero discarded bitmaps, and populates all 150 slots`() = runTest {
-        val uri = mockk<Uri>()
-        val durationMs = 900_000L // 150 slots
-        val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
-        assertEquals(150, totalCount)
-        val denominator = (totalCount - 1).coerceAtLeast(1)
-        val timestampToIndex = (0 until totalCount).associateBy { idx ->
-            ((durationMs * idx) / denominator) * 1000L
-        }
-
-        var sessionCount = 0
-        var cancellations = 0
-        var partialFlushCount = 0
-        val decodedBitmaps = mutableListOf<Bitmap>()
-        val pulledIndices = mutableListOf<Int>()
-        // Jump across 18 distant anchors across the entire 150-slot timeline while partial chunks (3 frames) are buffered
-        val scheduledAnchors = listOf(18, 42, 9, 67, 95, 31, 118, 143, 55, 83, 129, 14, 104, 76, 138, 25, 112, 60)
-        val jumpSchedule = ArrayDeque(scheduledAnchors)
-        val jumpOffsets = mutableListOf<Pair<Int, Int>>()
-
-        coEvery {
-            frameExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
-        } coAnswers {
-            sessionCount += 1
-            val chunkSize = arg<Int>(2)
-            val cursor = arg<ThumbnailCursor>(3)
-            val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
-            val pending = ArrayList<Pair<Long, Bitmap>>(chunkSize)
-            var sinceLastJump = 0
-            try {
-                while (true) {
-                    val step = cursor.nextTimestampUs(pending.isNotEmpty())
-                    if (step == ThumbnailCursor.END_OF_STREAM) break
-                    if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
-                        partialFlushCount += 1
-                        if (pending.isNotEmpty()) {
-                            val chunk = pending.toList()
-                            pending.clear()
-                            onChunk(chunk)
-                        }
-                        continue
-                    }
-                    pulledIndices.add(timestampToIndex.getValue(step))
-                    val bmp = mockk<Bitmap> {
-                        every { isRecycled } returns false
-                        every { recycle() } returns Unit
-                    }
-                    decodedBitmaps.add(bmp)
-                    pending.add(step to bmp)
-                    sinceLastJump += 1
-                    if (pending.size >= chunkSize) {
                         val chunk = pending.toList()
                         pending.clear()
                         onChunk(chunk)
                     }
-                    // Every 3 decoded frames (mid-chunk!), jump to the next scheduled timeline region
-                    if (sinceLastJump == 3 && jumpSchedule.isNotEmpty()) {
-                        sinceLastJump = 0
-                        val nextAnchor = jumpSchedule.removeFirst()
-                        jumpOffsets.add(nextAnchor to pulledIndices.size)
-                        viewModel.requestThumbnail(nextAnchor)
-                    }
+                } catch (e: CancellationException) {
+                    cancellations += 1
+                    throw e
                 }
-                if (pending.isNotEmpty()) {
-                    val chunk = pending.toList()
-                    pending.clear()
-                    onChunk(chunk)
-                }
-            } catch (e: CancellationException) {
-                cancellations += 1
-                throw e
+            }
+
+            viewModel.setVideoUri(uri)
+            viewModel.updateDuration(durationMs)
+
+            assertEquals(1, sessionCount)
+            assertEquals(0, cancellations)
+            assertEquals("Every scheduled mid-chunk re-anchor must flush the 3-frame partial chunk", scheduledAnchors.size, partialFlushCount)
+            assertEquals("Each of the 150 slots must be decoded exactly once", 150, decodedBitmaps.size)
+            assertEquals(150, pulledIndices.size)
+            assertEquals(150, pulledIndices.toSet().size)
+            org.junit.Assert.assertNotEquals(
+                "Scheduled anchor jumps must steer extraction order rather than draining 0..149 sequentially",
+                (0 until 150).toList(),
+                pulledIndices,
+            )
+            assertEquals(listOf(0, 1, 2), pulledIndices.subList(0, 3))
+            for ((anchor, offset) in jumpOffsets) {
+                val expectedWindowStart = anchor.coerceAtMost(totalCount - FrameExtractor.DEFAULT_THUMBNAIL_CHUNK_SIZE)
+                assertEquals(
+                    "Re-anchor to $anchor at pull $offset must immediately steer next window start to $expectedWindowStart",
+                    expectedWindowStart,
+                    pulledIndices[offset],
+                )
+                assertTrue(
+                    "Scheduled anchor $anchor must be decoded in the immediate 3-frame burst after re-anchoring",
+                    anchor in pulledIndices.subList(offset, offset + 3),
+                )
+            }
+            decodedBitmaps.forEach { bmp ->
+                verify(exactly = 0) { bmp.recycle() }
+            }
+            verify(exactly = 0) { frameExtractor.releaseBitmap(any()) }
+            for (slot in 0 until 150) {
+                assertNotNull("Expected slot $slot populated after full re-anchoring tour", viewModel.getThumbnail(slot))
             }
         }
-
-        viewModel.setVideoUri(uri)
-        viewModel.updateDuration(durationMs)
-
-        assertEquals(1, sessionCount)
-        assertEquals(0, cancellations)
-        assertEquals("Every scheduled mid-chunk re-anchor must flush the 3-frame partial chunk", scheduledAnchors.size, partialFlushCount)
-        assertEquals("Each of the 150 slots must be decoded exactly once", 150, decodedBitmaps.size)
-        assertEquals(150, pulledIndices.size)
-        assertEquals(150, pulledIndices.toSet().size)
-        org.junit.Assert.assertNotEquals(
-            "Scheduled anchor jumps must steer extraction order rather than draining 0..149 sequentially",
-            (0 until 150).toList(),
-            pulledIndices
-        )
-        assertEquals(listOf(0, 1, 2), pulledIndices.subList(0, 3))
-        for ((anchor, offset) in jumpOffsets) {
-            val expectedWindowStart = anchor.coerceAtMost(totalCount - FrameExtractor.DEFAULT_THUMBNAIL_CHUNK_SIZE)
-            assertEquals(
-                "Re-anchor to $anchor at pull $offset must immediately steer next window start to $expectedWindowStart",
-                expectedWindowStart,
-                pulledIndices[offset]
-            )
-            assertTrue(
-                "Scheduled anchor $anchor must be decoded in the immediate 3-frame burst after re-anchoring",
-                anchor in pulledIndices.subList(offset, offset + 3)
-            )
-        }
-        decodedBitmaps.forEach { bmp ->
-            verify(exactly = 0) { bmp.recycle() }
-        }
-        verify(exactly = 0) { frameExtractor.releaseBitmap(any()) }
-        for (slot in 0 until 150) {
-            assertNotNull("Expected slot $slot populated after full re-anchoring tour", viewModel.getThumbnail(slot))
-        }
-    }
 
     @Test
-    fun `midpoint anchor 75 trajectory scans visible window ascending then forward and backward with at most 2 reversals and under 300 slot span`() = runTest {
-        val uri = mockk<Uri>()
-        val durationMs = 900_000L // 150 slots
-        val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
-        assertEquals(150, totalCount)
-        val denominator = (totalCount - 1).coerceAtLeast(1)
-        val timestampToIndex = (0 until totalCount).associateBy { idx ->
-            ((durationMs * idx) / denominator) * 1000L
-        }
-
-        val extractedIndices = mutableListOf<Int>()
-        coEvery {
-            frameExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
-        } coAnswers {
-            val cursor = arg<ThumbnailCursor>(3)
-            val timestamps = drainCursorTimestamps(cursor)
-            extractedIndices.addAll(timestamps.map { timestampToIndex.getValue(it) })
-        }
-
-        // Position that resolves to exact midpoint anchor 75: ((149 * posMs / 900_000.0).roundToInt() == 75)
-        val midpointPosMs = (durationMs * 75L) / denominator + 1L
-        viewModel.setVideoUri(uri)
-        viewModel.updatePosition(midpointPosMs)
-        viewModel.updateDuration(durationMs)
-
-        assertEquals(150, extractedIndices.size)
-        assertEquals(75, extractedIndices.first())
-        // 1. Visible viewport window (75..82) strictly ascending
-        val visibleWindow = extractedIndices.take(FrameExtractor.DEFAULT_THUMBNAIL_CHUNK_SIZE)
-        assertEquals((75..82).toList(), visibleWindow)
-        // 2. Offscreen forward (83..149) strictly increasing, then offscreen backward (74 downTo 0) strictly decreasing
-        val forwardPart = extractedIndices.subList(8, 75)
-        val backwardPart = extractedIndices.subList(75, 150)
-        assertEquals((83..149).toList(), forwardPart)
-        assertEquals((74 downTo 0).toList(), backwardPart)
-
-        var reversals = 0
-        var lastDirection = 0
-        var totalSlotDistance = 0
-        for (i in 1 until extractedIndices.size) {
-            val delta = extractedIndices[i] - extractedIndices[i - 1]
-            totalSlotDistance += abs(delta)
-            val dir = when {
-                delta > 0 -> 1
-                delta < 0 -> -1
-                else -> 0
-            }
-            if (dir != 0) {
-                if (lastDirection != 0 && dir != lastDirection) {
-                    reversals += 1
+    fun `midpoint anchor 75 trajectory scans visible window ascending then forward and backward with at most 2 reversals and under 300 slot span`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val durationMs = 900_000L // 150 slots
+            val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
+            assertEquals(150, totalCount)
+            val denominator = (totalCount - 1).coerceAtLeast(1)
+            val timestampToIndex =
+                (0 until totalCount).associateBy { idx ->
+                    ((durationMs * idx) / denominator) * 1000L
                 }
-                lastDirection = dir
-            }
-        }
 
-        assertTrue("Expected <= 2 direction reversals, got $reversals", reversals <= 2)
-        assertTrue("Expected cumulative slot distance <= 297 (< 300), got $totalSlotDistance", totalSlotDistance <= 297)
-    }
+            val extractedIndices = mutableListOf<Int>()
+            coEvery {
+                frameExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
+            } coAnswers {
+                val cursor = arg<ThumbnailCursor>(3)
+                val timestamps = drainCursorTimestamps(cursor)
+                extractedIndices.addAll(timestamps.map { timestampToIndex.getValue(it) })
+            }
+
+            // Position that resolves to exact midpoint anchor 75: ((149 * posMs / 900_000.0).roundToInt() == 75)
+            val midpointPosMs = (durationMs * 75L) / denominator + 1L
+            viewModel.setVideoUri(uri)
+            viewModel.updatePosition(midpointPosMs)
+            viewModel.updateDuration(durationMs)
+
+            assertEquals(150, extractedIndices.size)
+            assertEquals(75, extractedIndices.first())
+            // 1. Visible viewport window (75..82) strictly ascending
+            val visibleWindow = extractedIndices.take(FrameExtractor.DEFAULT_THUMBNAIL_CHUNK_SIZE)
+            assertEquals((75..82).toList(), visibleWindow)
+            // 2. Offscreen forward (83..149) strictly increasing, then offscreen backward (74 downTo 0) strictly decreasing
+            val forwardPart = extractedIndices.subList(8, 75)
+            val backwardPart = extractedIndices.subList(75, 150)
+            assertEquals((83..149).toList(), forwardPart)
+            assertEquals((74 downTo 0).toList(), backwardPart)
+
+            var reversals = 0
+            var lastDirection = 0
+            var totalSlotDistance = 0
+            for (i in 1 until extractedIndices.size) {
+                val delta = extractedIndices[i] - extractedIndices[i - 1]
+                totalSlotDistance += abs(delta)
+                val dir =
+                    when {
+                        delta > 0 -> 1
+                        delta < 0 -> -1
+                        else -> 0
+                    }
+                if (dir != 0) {
+                    if (lastDirection != 0 && dir != lastDirection) {
+                        reversals += 1
+                    }
+                    lastDirection = dir
+                }
+            }
+
+            assertTrue("Expected <= 2 direction reversals, got $reversals", reversals <= 2)
+            assertTrue("Expected cumulative slot distance <= 297 (< 300), got $totalSlotDistance", totalSlotDistance <= 297)
+        }
 
     @Test
     fun `coarse scrub preview suspends offscreen thumbnail pulls after flushing partial chunk and resumes at resting anchor on clearScrubPreview or lease expiry`() {
@@ -1368,9 +1413,10 @@ class PlayerViewModelTest {
             val durationMs = 900_000L // 150 slots
             val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
             val denominator = (totalCount - 1).coerceAtLeast(1)
-            val timestampToIndex = (0 until totalCount).associateBy { idx ->
-                ((durationMs * idx) / denominator) * 1000L
-            }
+            val timestampToIndex =
+                (0 until totalCount).associateBy { idx ->
+                    ((durationMs * idx) / denominator) * 1000L
+                }
 
             val threeFramesDecoded = CompletableDeferred<Unit>()
             val allowScrubCheck = CompletableDeferred<Unit>()
@@ -1452,7 +1498,7 @@ class PlayerViewModelTest {
             assertEquals(
                 "Renewed lease must keep cursor suspended past the original 250ms deadline",
                 3,
-                pulledIndices.size
+                pulledIndices.size,
             )
             assertFalse(sessionClosed)
 
@@ -1549,9 +1595,10 @@ class PlayerViewModelTest {
             val durationMs = 900_000L // 150 slots
             val totalCount = PlayerViewModel.thumbnailCountForDuration(durationMs)
             val denominator = (totalCount - 1).coerceAtLeast(1)
-            val timestampToIndex = (0 until totalCount).associateBy { idx ->
-                ((durationMs * idx) / denominator) * 1000L
-            }
+            val timestampToIndex =
+                (0 until totalCount).associateBy { idx ->
+                    ((durationMs * idx) / denominator) * 1000L
+                }
 
             val initialPullDone = CompletableDeferred<Unit>()
             val allowScrubCheck = CompletableDeferred<Unit>()
@@ -1625,7 +1672,7 @@ class PlayerViewModelTest {
             assertEquals(
                 "Scrub target slot 90 must be the very first slot decoded upon resuming",
                 scrubTarget,
-                pulledIndices[2]
+                pulledIndices[2],
             )
             assertEquals((90..100).toList(), pulledIndices.subList(2, 13))
             assertEquals(150, pulledIndices.size)
@@ -1636,51 +1683,52 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `updateDuration during active stream cancels stale extraction and restarts with updated timeline size`() = runTest {
-        val uri = mockk<Uri>()
-        val hangInitialStream = CompletableDeferred<Unit>()
-        var initialStreamCancelled = false
-        val requestedCounts = mutableListOf<Int>()
+    fun `updateDuration during active stream cancels stale extraction and restarts with updated timeline size`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val hangInitialStream = CompletableDeferred<Unit>()
+            var initialStreamCancelled = false
+            val requestedCounts = mutableListOf<Int>()
 
-        coEvery {
-            frameExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
-        } coAnswers {
-            val cursor = arg<ThumbnailCursor>(3)
-            val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
-            val callIndex = requestedCounts.size + 1
-            if (callIndex == 1) {
-                val firstFour = List(4) { cursor.nextTimestampUs(it > 0) }
-                requestedCounts.add(4 + drainCursorTimestamps(cursor).size)
-                onChunk(firstFour.map { ts -> ts to mockk(relaxed = true) })
-                try {
-                    hangInitialStream.await()
-                } catch (e: CancellationException) {
-                    initialStreamCancelled = true
-                    throw e
+            coEvery {
+                frameExtractor.extractThumbnails(uri, any<Int>(), any(), any<ThumbnailCursor>(), any())
+            } coAnswers {
+                val cursor = arg<ThumbnailCursor>(3)
+                val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
+                val callIndex = requestedCounts.size + 1
+                if (callIndex == 1) {
+                    val firstFour = List(4) { cursor.nextTimestampUs(it > 0) }
+                    requestedCounts.add(4 + drainCursorTimestamps(cursor).size)
+                    onChunk(firstFour.map { ts -> ts to mockk(relaxed = true) })
+                    try {
+                        hangInitialStream.await()
+                    } catch (e: CancellationException) {
+                        initialStreamCancelled = true
+                        throw e
+                    }
+                } else {
+                    val timestamps = drainCursorTimestamps(cursor)
+                    requestedCounts.add(timestamps.size)
+                    onChunk(timestamps.map { ts -> ts to mockk(relaxed = true) })
                 }
-            } else {
-                val timestamps = drainCursorTimestamps(cursor)
-                requestedCounts.add(timestamps.size)
-                onChunk(timestamps.map { ts -> ts to mockk(relaxed = true) })
+            }
+
+            viewModel.setVideoUri(uri)
+            viewModel.updateDuration(10_000L) // 15 thumbnails
+            assertEquals(listOf(PlayerViewModel.thumbnailCountForDuration(10_000L)), requestedCounts)
+
+            // Duration updates to 120_000L (54 thumbnails) while initial stream is still active
+            val updatedDurationMs = 120_000L
+            val expectedNewCount = PlayerViewModel.thumbnailCountForDuration(updatedDurationMs)
+            viewModel.updateDuration(updatedDurationMs)
+
+            assertTrue("Expected stale duration stream to be cancelled", initialStreamCancelled)
+            assertEquals(2, requestedCounts.size)
+            assertEquals(expectedNewCount, requestedCounts.last())
+            for (i in 0 until expectedNewCount) {
+                assertNotNull("Expected slot $i populated for updated duration", viewModel.getThumbnail(i))
             }
         }
-
-        viewModel.setVideoUri(uri)
-        viewModel.updateDuration(10_000L) // 15 thumbnails
-        assertEquals(listOf(PlayerViewModel.thumbnailCountForDuration(10_000L)), requestedCounts)
-
-        // Duration updates to 120_000L (54 thumbnails) while initial stream is still active
-        val updatedDurationMs = 120_000L
-        val expectedNewCount = PlayerViewModel.thumbnailCountForDuration(updatedDurationMs)
-        viewModel.updateDuration(updatedDurationMs)
-
-        assertTrue("Expected stale duration stream to be cancelled", initialStreamCancelled)
-        assertEquals(2, requestedCounts.size)
-        assertEquals(expectedNewCount, requestedCounts.last())
-        for (i in 0 until expectedNewCount) {
-            assertNotNull("Expected slot $i populated for updated duration", viewModel.getThumbnail(i))
-        }
-    }
 
     private suspend fun drainCursorTimestamps(cursor: ThumbnailCursor): List<Long> {
         val result = mutableListOf<Long>()
@@ -1694,415 +1742,430 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `onExternalVideoReceived marks session as external and resets to in-app when setVideoUri is called`() = runTest {
-        val initialInAppUri = mockk<Uri>()
-        val externalUri = mockk<Uri>()
-        val nextInAppUri = mockk<Uri>()
+    fun `onExternalVideoReceived marks session as external and resets to in-app when setVideoUri is called`() =
+        runTest {
+            val initialInAppUri = mockk<Uri>()
+            val externalUri = mockk<Uri>()
+            val nextInAppUri = mockk<Uri>()
 
-        viewModel.setVideoUri(initialInAppUri)
-        viewModel.updatePosition(12_000L)
-        viewModel.updateDuration(60_000L)
-        assertFalse(viewModel.uiState.value.isExternalSession)
+            viewModel.setVideoUri(initialInAppUri)
+            viewModel.updatePosition(12_000L)
+            viewModel.updateDuration(60_000L)
+            assertFalse(viewModel.uiState.value.isExternalSession)
 
-        // Warm switch via external Intent resets position/duration and marks external session
-        viewModel.onExternalVideoReceived(externalUri)
-        assertSame(externalUri, viewModel.uiState.value.videoUri)
-        assertTrue(viewModel.uiState.value.isExternalSession)
-        assertEquals(0L, viewModel.playbackPositionMs.value)
-        assertEquals(0L, viewModel.uiState.value.durationMs)
-        assertNull(viewModel.uiState.value.pendingExternalVideoUri)
+            // Warm switch via external Intent resets position/duration and marks external session
+            viewModel.onExternalVideoReceived(externalUri)
+            assertSame(externalUri, viewModel.uiState.value.videoUri)
+            assertTrue(viewModel.uiState.value.isExternalSession)
+            assertEquals(0L, viewModel.playbackPositionMs.value)
+            assertEquals(0L, viewModel.uiState.value.durationMs)
+            assertNull(viewModel.uiState.value.pendingExternalVideoUri)
 
-        // Switching via top-bar local picker restores standard in-app back behavior
-        viewModel.setVideoUri(nextInAppUri)
-        assertSame(nextInAppUri, viewModel.uiState.value.videoUri)
-        assertFalse(viewModel.uiState.value.isExternalSession)
-    }
+            // Switching via top-bar local picker restores standard in-app back behavior
+            viewModel.setVideoUri(nextInAppUri)
+            assertSame(nextInAppUri, viewModel.uiState.value.videoUri)
+            assertFalse(viewModel.uiState.value.isExternalSession)
+        }
 
     @Test
-    fun `onExternalVideoReceived during ongoing export stages URI without cancelling export and supports keep or immediate replace`() = runTest {
-        val originalUri = mockk<Uri>()
-        val stagedExternalUri1 = mockk<Uri>()
-        val stagedExternalUri2 = mockk<Uri>()
-        val bitmap = mockk<Bitmap>(relaxed = true)
-        val frame = mockk<CapturedFrame>(relaxed = true)
-        val exportGate = CompletableDeferred<ExportResult>()
-        var exportCancelled = false
+    fun `onExternalVideoReceived during ongoing export stages URI without cancelling export and supports keep or immediate replace`() =
+        runTest {
+            val originalUri = mockk<Uri>()
+            val stagedExternalUri1 = mockk<Uri>()
+            val stagedExternalUri2 = mockk<Uri>()
+            val bitmap = mockk<Bitmap>(relaxed = true)
+            val frame = mockk<CapturedFrame>(relaxed = true)
+            val exportGate = CompletableDeferred<ExportResult>()
+            var exportCancelled = false
 
-        coEvery { frameExtractor.extractFrameWithInfo(originalUri, any()) } returns Pair(bitmap, frame)
-        coEvery { frameExporter.exportMotionPhoto(originalUri, bitmap, frame, any(), any()) } coAnswers {
-            try {
-                exportGate.await()
-            } catch (e: CancellationException) {
-                exportCancelled = true
-                throw e
+            coEvery { frameExtractor.extractFrameWithInfo(originalUri, any()) } returns Pair(bitmap, frame)
+            coEvery { frameExporter.exportMotionPhoto(originalUri, bitmap, frame, any(), any()) } coAnswers {
+                try {
+                    exportGate.await()
+                } catch (e: CancellationException) {
+                    exportCancelled = true
+                    throw e
+                }
             }
+
+            viewModel.setVideoUri(originalUri)
+            viewModel.captureAndSave(motionPhoto = true)
+            assertTrue(viewModel.uiState.value.isExporting)
+
+            // External video arrives while export is active -> staged, NOT cancelled
+            viewModel.onExternalVideoReceived(stagedExternalUri1)
+            assertFalse(exportCancelled)
+            assertTrue(viewModel.uiState.value.isExporting)
+            assertSame(originalUri, viewModel.uiState.value.videoUri)
+            assertSame(stagedExternalUri1, viewModel.uiState.value.pendingExternalVideoUri)
+
+            // User chooses "Keep Current" -> clears staged URI and keeps export running
+            viewModel.dismissPendingExternalVideo()
+            assertNull(viewModel.uiState.value.pendingExternalVideoUri)
+            assertFalse(exportCancelled)
+            assertTrue(viewModel.uiState.value.isExporting)
+            assertSame(originalUri, viewModel.uiState.value.videoUri)
+
+            // Another external video arrives and user confirms "Switch Now" -> cancels export and switches
+            viewModel.onExternalVideoReceived(stagedExternalUri2)
+            assertSame(stagedExternalUri2, viewModel.uiState.value.pendingExternalVideoUri)
+
+            viewModel.confirmReplaceWithExternalVideo()
+            assertTrue("Expected ongoing export to be cancelled only upon explicit confirmation", exportCancelled)
+            assertSame(stagedExternalUri2, viewModel.uiState.value.videoUri)
+            assertTrue(viewModel.uiState.value.isExternalSession)
+            assertNull(viewModel.uiState.value.pendingExternalVideoUri)
+            assertFalse(viewModel.uiState.value.isExporting)
         }
 
-        viewModel.setVideoUri(originalUri)
-        viewModel.captureAndSave(motionPhoto = true)
-        assertTrue(viewModel.uiState.value.isExporting)
-
-        // External video arrives while export is active -> staged, NOT cancelled
-        viewModel.onExternalVideoReceived(stagedExternalUri1)
-        assertFalse(exportCancelled)
-        assertTrue(viewModel.uiState.value.isExporting)
-        assertSame(originalUri, viewModel.uiState.value.videoUri)
-        assertSame(stagedExternalUri1, viewModel.uiState.value.pendingExternalVideoUri)
-
-        // User chooses "Keep Current" -> clears staged URI and keeps export running
-        viewModel.dismissPendingExternalVideo()
-        assertNull(viewModel.uiState.value.pendingExternalVideoUri)
-        assertFalse(exportCancelled)
-        assertTrue(viewModel.uiState.value.isExporting)
-        assertSame(originalUri, viewModel.uiState.value.videoUri)
-
-        // Another external video arrives and user confirms "Switch Now" -> cancels export and switches
-        viewModel.onExternalVideoReceived(stagedExternalUri2)
-        assertSame(stagedExternalUri2, viewModel.uiState.value.pendingExternalVideoUri)
-
-        viewModel.confirmReplaceWithExternalVideo()
-        assertTrue("Expected ongoing export to be cancelled only upon explicit confirmation", exportCancelled)
-        assertSame(stagedExternalUri2, viewModel.uiState.value.videoUri)
-        assertTrue(viewModel.uiState.value.isExternalSession)
-        assertNull(viewModel.uiState.value.pendingExternalVideoUri)
-        assertFalse(viewModel.uiState.value.isExporting)
-    }
-
     @Test
-    fun `switchToExternalVideoAfterExport waits for active export completion before loading staged external video`() = runTest {
-        val originalUri = mockk<Uri>()
-        val stagedExternalUri = mockk<Uri>()
-        val bitmap = mockk<Bitmap>(relaxed = true)
-        val frame = mockk<CapturedFrame>(relaxed = true)
-        val finishExport = CompletableDeferred<ExportResult>()
-        val successResult = ExportResult.Success(
-            outputPath = "content://media/external/images/media/99",
-            format = ExportFormat.JPEG,
-            width = 1920,
-            height = 1080,
-            fileSizeBytes = 1024L
-        )
+    fun `switchToExternalVideoAfterExport waits for active export completion before loading staged external video`() =
+        runTest {
+            val originalUri = mockk<Uri>()
+            val stagedExternalUri = mockk<Uri>()
+            val bitmap = mockk<Bitmap>(relaxed = true)
+            val frame = mockk<CapturedFrame>(relaxed = true)
+            val finishExport = CompletableDeferred<ExportResult>()
+            val successResult =
+                ExportResult.Success(
+                    outputPath = "content://media/external/images/media/99",
+                    format = ExportFormat.JPEG,
+                    width = 1920,
+                    height = 1080,
+                    fileSizeBytes = 1024L,
+                )
 
-        coEvery { frameExtractor.extractFrameWithInfo(originalUri, any()) } returns Pair(bitmap, frame)
-        coEvery { frameExporter.exportStaticFrame(bitmap, frame, any(), any()) } coAnswers {
-            finishExport.await()
+            coEvery { frameExtractor.extractFrameWithInfo(originalUri, any()) } returns Pair(bitmap, frame)
+            coEvery { frameExporter.exportStaticFrame(bitmap, frame, any(), any()) } coAnswers {
+                finishExport.await()
+            }
+
+            viewModel.setVideoUri(originalUri)
+            viewModel.captureAndSave(motionPhoto = false)
+            assertTrue(viewModel.uiState.value.isExporting)
+
+            viewModel.onExternalVideoReceived(stagedExternalUri)
+            viewModel.switchToExternalVideoAfterExport()
+
+            // Dialog is dismissed while export continues on original video
+            assertTrue(viewModel.uiState.value.deferPendingExternalSwitchUntilExportEnds)
+            assertSame(originalUri, viewModel.uiState.value.videoUri)
+            assertTrue(viewModel.uiState.value.isExporting)
+
+            // Once export completes, ViewModel preserves exportResult and automatically loads staged video
+            finishExport.complete(successResult)
+            assertFalse(viewModel.uiState.value.isExporting)
+            assertSame(stagedExternalUri, viewModel.uiState.value.videoUri)
+            assertTrue(viewModel.uiState.value.isExternalSession)
+            assertNull(viewModel.uiState.value.pendingExternalVideoUri)
+            assertFalse(viewModel.uiState.value.deferPendingExternalSwitchUntilExportEnds)
+            assertEquals(successResult, viewModel.uiState.value.exportResult)
         }
 
-        viewModel.setVideoUri(originalUri)
-        viewModel.captureAndSave(motionPhoto = false)
-        assertTrue(viewModel.uiState.value.isExporting)
-
-        viewModel.onExternalVideoReceived(stagedExternalUri)
-        viewModel.switchToExternalVideoAfterExport()
-
-        // Dialog is dismissed while export continues on original video
-        assertTrue(viewModel.uiState.value.deferPendingExternalSwitchUntilExportEnds)
-        assertSame(originalUri, viewModel.uiState.value.videoUri)
-        assertTrue(viewModel.uiState.value.isExporting)
-
-        // Once export completes, ViewModel preserves exportResult and automatically loads staged video
-        finishExport.complete(successResult)
-        assertFalse(viewModel.uiState.value.isExporting)
-        assertSame(stagedExternalUri, viewModel.uiState.value.videoUri)
-        assertTrue(viewModel.uiState.value.isExternalSession)
-        assertNull(viewModel.uiState.value.pendingExternalVideoUri)
-        assertFalse(viewModel.uiState.value.deferPendingExternalSwitchUntilExportEnds)
-        assertEquals(successResult, viewModel.uiState.value.exportResult)
-    }
-
     @Test
-    fun `onExternalVideoError surfaces localized error types without clobbering existing video`() = runTest {
-        val existingUri = mockk<Uri>()
-        viewModel.setVideoUri(existingUri)
+    fun `onExternalVideoError surfaces localized error types without clobbering existing video`() =
+        runTest {
+            val existingUri = mockk<Uri>()
+            viewModel.setVideoUri(existingUri)
 
-        viewModel.onExternalVideoError(InboundVideoError.UNSUPPORTED_FORMAT)
-        assertEquals(PlayerError.UnsupportedVideoFormat, viewModel.uiState.value.error)
-        assertSame(existingUri, viewModel.uiState.value.videoUri)
+            viewModel.onExternalVideoError(InboundVideoError.UNSUPPORTED_FORMAT)
+            assertEquals(PlayerError.UnsupportedVideoFormat, viewModel.uiState.value.error)
+            assertSame(existingUri, viewModel.uiState.value.videoUri)
 
-        viewModel.clearError()
-        viewModel.onExternalVideoError(InboundVideoError.ACCESS_FAILED)
-        assertEquals(PlayerError.ExternalVideoAccessFailed, viewModel.uiState.value.error)
-        assertSame(existingUri, viewModel.uiState.value.videoUri)
-    }
-
-    @Test
-    fun `video session transitions and clearVideoUri invalidate FrameExtractor metadata cache`() = runTest {
-        val uri = mockk<Uri>()
-        viewModel.setVideoUri(uri)
-        verify(exactly = 1) { frameExtractor.invalidateCache() }
-
-        // Re-importing the exact same URI (e.g. edited in place externally) invalidates cache again
-        viewModel.onExternalVideoReceived(uri)
-        verify(exactly = 2) { frameExtractor.invalidateCache() }
-
-        viewModel.clearVideoUri()
-        verify(exactly = 3) { frameExtractor.invalidateCache() }
-    }
-
-    @Test
-    fun `switchToExternalVideoAfterExport preserves capture and export failures when switching to staged video`() = runTest {
-        val originalUri = mockk<Uri>()
-        val stagedUri1 = mockk<Uri>()
-        val stagedUri2 = mockk<Uri>()
-        val stagedUri3 = mockk<Uri>()
-        val bitmap = mockk<Bitmap>(relaxed = true)
-        val frame = mockk<CapturedFrame>(relaxed = true)
-
-        // 1. Capture fails (returns null) after "After Export" was selected
-        val captureGate = CompletableDeferred<Pair<Bitmap, CapturedFrame>?>()
-        coEvery { frameExtractor.extractFrameWithInfo(originalUri, any()) } coAnswers {
-            captureGate.await()
-        }
-        viewModel.setVideoUri(originalUri)
-        viewModel.captureAndSave(motionPhoto = false)
-        viewModel.onExternalVideoReceived(stagedUri1)
-        viewModel.switchToExternalVideoAfterExport()
-
-        captureGate.complete(null)
-        assertSame(stagedUri1, viewModel.uiState.value.videoUri)
-        assertEquals(PlayerError.CaptureFailed, viewModel.uiState.value.error)
-
-        // 2. Export throws SecurityException after "After Export" was selected
-        val permissionGate = CompletableDeferred<ExportResult>()
-        coEvery { frameExtractor.extractFrameWithInfo(stagedUri1, any()) } returns Pair(bitmap, frame)
-        coEvery { frameExporter.exportStaticFrame(bitmap, frame, any(), any()) } coAnswers {
-            permissionGate.await()
-        }
-        viewModel.captureAndSave(motionPhoto = false)
-        viewModel.onExternalVideoReceived(stagedUri2)
-        viewModel.switchToExternalVideoAfterExport()
-
-        permissionGate.completeExceptionally(SecurityException("URI grant expired"))
-        assertSame(stagedUri2, viewModel.uiState.value.videoUri)
-        assertEquals(PlayerError.PermissionDenied, viewModel.uiState.value.error)
-
-        // 3. Export throws generic Exception after "After Export" was selected
-        val exportFailGate = CompletableDeferred<ExportResult>()
-        coEvery { frameExtractor.extractFrameWithInfo(stagedUri2, any()) } returns Pair(bitmap, frame)
-        coEvery { frameExporter.exportStaticFrame(bitmap, frame, any(), any()) } coAnswers {
-            exportFailGate.await()
-        }
-        viewModel.captureAndSave(motionPhoto = false)
-        viewModel.onExternalVideoReceived(stagedUri3)
-        viewModel.switchToExternalVideoAfterExport()
-
-        exportFailGate.completeExceptionally(IllegalStateException("Storage full"))
-        assertSame(stagedUri3, viewModel.uiState.value.videoUri)
-        assertEquals(PlayerError.ExportFailed("Storage full"), viewModel.uiState.value.error)
-    }
-
-    @Test
-    fun `onPlaybackError maps corrupt container, unsupported codec, and access errors to localized PlayerError`() = runTest {
-        val externalUri = mockk<Uri>()
-        val inAppUri = mockk<Uri>()
-
-        // No-op when no active video URI is loaded
-        viewModel.onPlaybackError(PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED)
-        assertNull(viewModel.uiState.value.error)
-
-        // External video session: corrupt container / decoder failure -> UnsupportedVideoFormat
-        viewModel.onExternalVideoReceived(externalUri)
-        viewModel.setPlaying(true)
-        viewModel.onPlaybackError(PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED)
-        assertFalse(viewModel.uiState.value.isPlaying)
-        assertEquals(PlayerError.UnsupportedVideoFormat, viewModel.uiState.value.error)
-
-        viewModel.clearError()
-        viewModel.onPlaybackError(PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)
-        assertEquals(PlayerError.UnsupportedVideoFormat, viewModel.uiState.value.error)
-
-        // External video session: permission / file missing -> ExternalVideoAccessFailed
-        viewModel.clearError()
-        viewModel.onPlaybackError(PlaybackException.ERROR_CODE_IO_NO_PERMISSION)
-        assertEquals(PlayerError.ExternalVideoAccessFailed, viewModel.uiState.value.error)
-
-        viewModel.clearError()
-        viewModel.onPlaybackError(PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND)
-        assertEquals(PlayerError.ExternalVideoAccessFailed, viewModel.uiState.value.error)
-
-        // In-app session: SecurityException cause -> PermissionDenied
-        viewModel.setVideoUri(inAppUri)
-        viewModel.onPlaybackError(
-            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
-            RuntimeException("Wrapper", SecurityException("Revoked"))
-        )
-        assertEquals(PlayerError.PermissionDenied, viewModel.uiState.value.error)
-    }
-
-    @Test
-    fun `clearExportResult consumes transient snackbar event while retaining lastExportSuccess and preview thumbnail`() = runTest {
-        val uri = mockk<Uri>()
-        val fullBitmap = mockk<Bitmap>(relaxed = true)
-        val previewBitmap = mockk<Bitmap>(relaxed = true)
-        val frame = mockk<CapturedFrame>(relaxed = true)
-        val exportedSuccess = ExportResult.Success(
-            outputPath = "content://media/external/images/media/512",
-            width = 3840,
-            height = 2160,
-            fileSizeBytes = 2_048_000L,
-            format = ExportFormat.JPEG,
-            isMotionPhoto = true
-        )
-
-        coEvery { frameExtractor.extractFrameWithInfo(uri, any()) } returns Pair(fullBitmap, frame)
-        coEvery { frameExtractor.createPreviewThumbnail(fullBitmap, any()) } returns previewBitmap
-        coEvery { frameExporter.exportMotionPhoto(uri, fullBitmap, frame, any(), any()) } returns exportedSuccess
-
-        viewModel.setVideoUri(uri)
-        viewModel.captureAndSave(motionPhoto = true)
-
-        assertEquals(exportedSuccess, viewModel.uiState.value.exportResult)
-        assertEquals(exportedSuccess, viewModel.uiState.value.lastExportSuccess)
-        assertSame(previewBitmap, viewModel.uiState.value.capturedPreviewBitmap)
-        assertSame(frame, viewModel.uiState.value.capturedFrame)
-        assertTrue(viewModel.uiState.value.isCapturedMotionPhoto)
-
-        // Simulate 4s Snackbar dismissal consuming transient exportResult
-        viewModel.clearExportResult()
-
-        assertNull(viewModel.uiState.value.exportResult)
-        assertEquals(exportedSuccess, viewModel.uiState.value.lastExportSuccess)
-        assertSame(previewBitmap, viewModel.uiState.value.capturedPreviewBitmap)
-        assertSame(frame, viewModel.uiState.value.capturedFrame)
-        assertTrue(viewModel.uiState.value.isCapturedMotionPhoto)
-        verify(exactly = 0) { previewBitmap.recycle() }
-    }
-
-    @Test
-    fun `in-progress second capture clears stale lastExportSuccess until new export finishes and never recycles preview bitmaps`() = runTest {
-        val uri = mockk<Uri>()
-        val bitmap1 = mockk<Bitmap>(relaxed = true)
-        val preview1 = mockk<Bitmap>(relaxed = true)
-        val frame1 = mockk<CapturedFrame>(relaxed = true)
-        val success1 = ExportResult.Success(
-            outputPath = "content://media/external/images/media/101",
-            width = 1920,
-            height = 1080,
-            fileSizeBytes = 500_000L,
-            format = ExportFormat.JPEG,
-            isMotionPhoto = false
-        )
-
-        val bitmap2 = mockk<Bitmap>(relaxed = true)
-        val preview2 = mockk<Bitmap>(relaxed = true)
-        val frame2 = mockk<CapturedFrame>(relaxed = true)
-        val exportGate2 = CompletableDeferred<ExportResult>()
-        val success2 = ExportResult.Success(
-            outputPath = "content://media/external/images/media/102",
-            width = 1920,
-            height = 1080,
-            fileSizeBytes = 650_000L,
-            format = ExportFormat.JPEG,
-            isMotionPhoto = false
-        )
-
-        // Frame 1 capture & export
-        coEvery { frameExtractor.extractFrameWithInfo(uri, 1_000_000L) } returns Pair(bitmap1, frame1)
-        coEvery { frameExtractor.createPreviewThumbnail(bitmap1, any()) } returns preview1
-        coEvery { frameExporter.exportStaticFrame(bitmap1, frame1, any(), any()) } returns success1
-
-        viewModel.setVideoUri(uri)
-        viewModel.updatePosition(1_000L)
-        viewModel.captureAndSave(motionPhoto = false)
-        viewModel.clearExportResult()
-        assertEquals(success1, viewModel.uiState.value.lastExportSuccess)
-        assertSame(preview1, viewModel.uiState.value.capturedPreviewBitmap)
-
-        // Frame 2 capture starts and suspends during export
-        coEvery { frameExtractor.extractFrameWithInfo(uri, 5_000_000L) } returns Pair(bitmap2, frame2)
-        coEvery { frameExtractor.createPreviewThumbnail(bitmap2, any()) } returns preview2
-        coEvery { frameExporter.exportStaticFrame(bitmap2, frame2, any(), any()) } coAnswers {
-            exportGate2.await()
+            viewModel.clearError()
+            viewModel.onExternalVideoError(InboundVideoError.ACCESS_FAILED)
+            assertEquals(PlayerError.ExternalVideoAccessFailed, viewModel.uiState.value.error)
+            assertSame(existingUri, viewModel.uiState.value.videoUri)
         }
 
-        viewModel.updatePosition(5_000L)
-        viewModel.captureAndSave(motionPhoto = false)
+    @Test
+    fun `video session transitions and clearVideoUri invalidate FrameExtractor metadata cache`() =
+        runTest {
+            val uri = mockk<Uri>()
+            viewModel.setVideoUri(uri)
+            verify(exactly = 1) { frameExtractor.invalidateCache() }
 
-        // While Frame 2 is exporting: preview2 is shown, isExporting is true, and stale success1 is cleared
-        assertTrue(viewModel.uiState.value.isExporting)
-        assertSame(preview2, viewModel.uiState.value.capturedPreviewBitmap)
-        assertSame(frame2, viewModel.uiState.value.capturedFrame)
-        assertNull(viewModel.uiState.value.lastExportSuccess)
-        // Old full-res bitmap1 is released, while old UI preview1 is left to GC (never explicitly recycled)
-        verify(exactly = 1) { frameExtractor.releaseBitmap(bitmap1) }
-        verify(exactly = 0) { preview1.recycle() }
-        verify(exactly = 0) { frameExtractor.releaseBitmap(preview1) }
+            // Re-importing the exact same URI (e.g. edited in place externally) invalidates cache again
+            viewModel.onExternalVideoReceived(uri)
+            verify(exactly = 2) { frameExtractor.invalidateCache() }
 
-        // Complete Frame 2 export -> lastExportSuccess activates immediately with new URI
-        exportGate2.complete(success2)
-        assertFalse(viewModel.uiState.value.isExporting)
-        assertEquals(success2, viewModel.uiState.value.lastExportSuccess)
-        assertSame(preview2, viewModel.uiState.value.capturedPreviewBitmap)
-    }
+            viewModel.clearVideoUri()
+            verify(exactly = 3) { frameExtractor.invalidateCache() }
+        }
 
     @Test
-    fun `video switch and clearVideoUri reset lastExportSuccess and capturedPreviewBitmap without recycling preview`() = runTest {
-        val uri1 = mockk<Uri>()
-        val uri2 = mockk<Uri>()
-        val externalUri = mockk<Uri>()
-        val fullBitmap = mockk<Bitmap>(relaxed = true)
-        val previewBitmap = mockk<Bitmap>(relaxed = true)
-        val frame = mockk<CapturedFrame>(relaxed = true)
-        val exportedSuccess = ExportResult.Success(
-            outputPath = "content://media/external/images/media/777",
-            width = 1920,
-            height = 1080,
-            fileSizeBytes = 800_000L,
-            format = ExportFormat.JPEG,
-            isMotionPhoto = true
-        )
+    fun `switchToExternalVideoAfterExport preserves capture and export failures when switching to staged video`() =
+        runTest {
+            val originalUri = mockk<Uri>()
+            val stagedUri1 = mockk<Uri>()
+            val stagedUri2 = mockk<Uri>()
+            val stagedUri3 = mockk<Uri>()
+            val bitmap = mockk<Bitmap>(relaxed = true)
+            val frame = mockk<CapturedFrame>(relaxed = true)
 
-        coEvery { frameExtractor.extractFrameWithInfo(any(), any()) } returns Pair(fullBitmap, frame)
-        coEvery { frameExtractor.createPreviewThumbnail(fullBitmap, any()) } returns previewBitmap
-        coEvery { frameExporter.exportMotionPhoto(any(), fullBitmap, frame, any(), any()) } returns exportedSuccess
+            // 1. Capture fails (returns null) after "After Export" was selected
+            val captureGate = CompletableDeferred<Pair<Bitmap, CapturedFrame>?>()
+            coEvery { frameExtractor.extractFrameWithInfo(originalUri, any()) } coAnswers {
+                captureGate.await()
+            }
+            viewModel.setVideoUri(originalUri)
+            viewModel.captureAndSave(motionPhoto = false)
+            viewModel.onExternalVideoReceived(stagedUri1)
+            viewModel.switchToExternalVideoAfterExport()
 
-        // 1. Switch via setVideoUri clears persistent export state & preview
-        viewModel.setVideoUri(uri1)
-        viewModel.captureAndSave(motionPhoto = true)
-        viewModel.clearExportResult()
-        assertNotNull(viewModel.uiState.value.lastExportSuccess)
-        assertSame(previewBitmap, viewModel.uiState.value.capturedPreviewBitmap)
+            captureGate.complete(null)
+            assertSame(stagedUri1, viewModel.uiState.value.videoUri)
+            assertEquals(PlayerError.CaptureFailed, viewModel.uiState.value.error)
 
-        viewModel.setVideoUri(uri2)
-        assertNull(viewModel.uiState.value.lastExportSuccess)
-        assertNull(viewModel.uiState.value.capturedPreviewBitmap)
-        assertNull(viewModel.uiState.value.capturedFrame)
-        assertFalse(viewModel.uiState.value.isCapturedMotionPhoto)
-        verify(exactly = 0) { previewBitmap.recycle() }
+            // 2. Export throws SecurityException after "After Export" was selected
+            val permissionGate = CompletableDeferred<ExportResult>()
+            coEvery { frameExtractor.extractFrameWithInfo(stagedUri1, any()) } returns Pair(bitmap, frame)
+            coEvery { frameExporter.exportStaticFrame(bitmap, frame, any(), any()) } coAnswers {
+                permissionGate.await()
+            }
+            viewModel.captureAndSave(motionPhoto = false)
+            viewModel.onExternalVideoReceived(stagedUri2)
+            viewModel.switchToExternalVideoAfterExport()
 
-        // 2. Switch via external video Intent clears persistent export state & preview
-        val fullBitmap2 = mockk<Bitmap>(relaxed = true)
-        val previewBitmap2 = mockk<Bitmap>(relaxed = true)
-        coEvery { frameExtractor.extractFrameWithInfo(uri2, any()) } returns Pair(fullBitmap2, frame)
-        coEvery { frameExtractor.createPreviewThumbnail(fullBitmap2, any()) } returns previewBitmap2
-        coEvery { frameExporter.exportStaticFrame(fullBitmap2, frame, any(), any()) } returns exportedSuccess.copy(isMotionPhoto = false)
+            permissionGate.completeExceptionally(SecurityException("URI grant expired"))
+            assertSame(stagedUri2, viewModel.uiState.value.videoUri)
+            assertEquals(PlayerError.PermissionDenied, viewModel.uiState.value.error)
 
-        viewModel.captureAndSave(motionPhoto = false)
-        assertNotNull(viewModel.uiState.value.lastExportSuccess)
-        assertSame(previewBitmap2, viewModel.uiState.value.capturedPreviewBitmap)
+            // 3. Export throws generic Exception after "After Export" was selected
+            val exportFailGate = CompletableDeferred<ExportResult>()
+            coEvery { frameExtractor.extractFrameWithInfo(stagedUri2, any()) } returns Pair(bitmap, frame)
+            coEvery { frameExporter.exportStaticFrame(bitmap, frame, any(), any()) } coAnswers {
+                exportFailGate.await()
+            }
+            viewModel.captureAndSave(motionPhoto = false)
+            viewModel.onExternalVideoReceived(stagedUri3)
+            viewModel.switchToExternalVideoAfterExport()
 
-        viewModel.onExternalVideoReceived(externalUri)
-        assertNull(viewModel.uiState.value.lastExportSuccess)
-        assertNull(viewModel.uiState.value.capturedPreviewBitmap)
-        verify(exactly = 0) { previewBitmap2.recycle() }
+            exportFailGate.completeExceptionally(IllegalStateException("Storage full"))
+            assertSame(stagedUri3, viewModel.uiState.value.videoUri)
+            assertEquals(PlayerError.ExportFailed("Storage full"), viewModel.uiState.value.error)
+        }
 
-        // 3. Return home via clearVideoUri clears persistent export state & preview
-        val fullBitmap3 = mockk<Bitmap>(relaxed = true)
-        val previewBitmap3 = mockk<Bitmap>(relaxed = true)
-        coEvery { frameExtractor.extractFrameWithInfo(externalUri, any()) } returns Pair(fullBitmap3, frame)
-        coEvery { frameExtractor.createPreviewThumbnail(fullBitmap3, any()) } returns previewBitmap3
-        coEvery { frameExporter.exportStaticFrame(fullBitmap3, frame, any(), any()) } returns exportedSuccess
+    @Test
+    fun `onPlaybackError maps corrupt container, unsupported codec, and access errors to localized PlayerError`() =
+        runTest {
+            val externalUri = mockk<Uri>()
+            val inAppUri = mockk<Uri>()
 
-        viewModel.captureAndSave(motionPhoto = false)
-        assertNotNull(viewModel.uiState.value.lastExportSuccess)
-        assertSame(previewBitmap3, viewModel.uiState.value.capturedPreviewBitmap)
+            // No-op when no active video URI is loaded
+            viewModel.onPlaybackError(PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED)
+            assertNull(viewModel.uiState.value.error)
 
-        viewModel.clearVideoUri()
-        assertNull(viewModel.uiState.value.lastExportSuccess)
-        assertNull(viewModel.uiState.value.capturedPreviewBitmap)
-        assertNull(viewModel.uiState.value.capturedFrame)
-        verify(exactly = 0) { previewBitmap3.recycle() }
-    }
+            // External video session: corrupt container / decoder failure -> UnsupportedVideoFormat
+            viewModel.onExternalVideoReceived(externalUri)
+            viewModel.setPlaying(true)
+            viewModel.onPlaybackError(PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED)
+            assertFalse(viewModel.uiState.value.isPlaying)
+            assertEquals(PlayerError.UnsupportedVideoFormat, viewModel.uiState.value.error)
+
+            viewModel.clearError()
+            viewModel.onPlaybackError(PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)
+            assertEquals(PlayerError.UnsupportedVideoFormat, viewModel.uiState.value.error)
+
+            // External video session: permission / file missing -> ExternalVideoAccessFailed
+            viewModel.clearError()
+            viewModel.onPlaybackError(PlaybackException.ERROR_CODE_IO_NO_PERMISSION)
+            assertEquals(PlayerError.ExternalVideoAccessFailed, viewModel.uiState.value.error)
+
+            viewModel.clearError()
+            viewModel.onPlaybackError(PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND)
+            assertEquals(PlayerError.ExternalVideoAccessFailed, viewModel.uiState.value.error)
+
+            // In-app session: SecurityException cause -> PermissionDenied
+            viewModel.setVideoUri(inAppUri)
+            viewModel.onPlaybackError(
+                PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+                RuntimeException("Wrapper", SecurityException("Revoked")),
+            )
+            assertEquals(PlayerError.PermissionDenied, viewModel.uiState.value.error)
+        }
+
+    @Test
+    fun `clearExportResult consumes transient snackbar event while retaining lastExportSuccess and preview thumbnail`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val fullBitmap = mockk<Bitmap>(relaxed = true)
+            val previewBitmap = mockk<Bitmap>(relaxed = true)
+            val frame = mockk<CapturedFrame>(relaxed = true)
+            val exportedSuccess =
+                ExportResult.Success(
+                    outputPath = "content://media/external/images/media/512",
+                    width = 3840,
+                    height = 2160,
+                    fileSizeBytes = 2_048_000L,
+                    format = ExportFormat.JPEG,
+                    isMotionPhoto = true,
+                )
+
+            coEvery { frameExtractor.extractFrameWithInfo(uri, any()) } returns Pair(fullBitmap, frame)
+            coEvery { frameExtractor.createPreviewThumbnail(fullBitmap, any()) } returns previewBitmap
+            coEvery { frameExporter.exportMotionPhoto(uri, fullBitmap, frame, any(), any()) } returns exportedSuccess
+
+            viewModel.setVideoUri(uri)
+            viewModel.captureAndSave(motionPhoto = true)
+
+            assertEquals(exportedSuccess, viewModel.uiState.value.exportResult)
+            assertEquals(exportedSuccess, viewModel.uiState.value.lastExportSuccess)
+            assertSame(previewBitmap, viewModel.uiState.value.capturedPreviewBitmap)
+            assertSame(frame, viewModel.uiState.value.capturedFrame)
+            assertTrue(viewModel.uiState.value.isCapturedMotionPhoto)
+
+            // Simulate 4s Snackbar dismissal consuming transient exportResult
+            viewModel.clearExportResult()
+
+            assertNull(viewModel.uiState.value.exportResult)
+            assertEquals(exportedSuccess, viewModel.uiState.value.lastExportSuccess)
+            assertSame(previewBitmap, viewModel.uiState.value.capturedPreviewBitmap)
+            assertSame(frame, viewModel.uiState.value.capturedFrame)
+            assertTrue(viewModel.uiState.value.isCapturedMotionPhoto)
+            verify(exactly = 0) { previewBitmap.recycle() }
+        }
+
+    @Test
+    fun `in-progress second capture clears stale lastExportSuccess until new export finishes and never recycles preview bitmaps`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val bitmap1 = mockk<Bitmap>(relaxed = true)
+            val preview1 = mockk<Bitmap>(relaxed = true)
+            val frame1 = mockk<CapturedFrame>(relaxed = true)
+            val success1 =
+                ExportResult.Success(
+                    outputPath = "content://media/external/images/media/101",
+                    width = 1920,
+                    height = 1080,
+                    fileSizeBytes = 500_000L,
+                    format = ExportFormat.JPEG,
+                    isMotionPhoto = false,
+                )
+
+            val bitmap2 = mockk<Bitmap>(relaxed = true)
+            val preview2 = mockk<Bitmap>(relaxed = true)
+            val frame2 = mockk<CapturedFrame>(relaxed = true)
+            val exportGate2 = CompletableDeferred<ExportResult>()
+            val success2 =
+                ExportResult.Success(
+                    outputPath = "content://media/external/images/media/102",
+                    width = 1920,
+                    height = 1080,
+                    fileSizeBytes = 650_000L,
+                    format = ExportFormat.JPEG,
+                    isMotionPhoto = false,
+                )
+
+            // Frame 1 capture & export
+            coEvery { frameExtractor.extractFrameWithInfo(uri, 1_000_000L) } returns Pair(bitmap1, frame1)
+            coEvery { frameExtractor.createPreviewThumbnail(bitmap1, any()) } returns preview1
+            coEvery { frameExporter.exportStaticFrame(bitmap1, frame1, any(), any()) } returns success1
+
+            viewModel.setVideoUri(uri)
+            viewModel.updatePosition(1_000L)
+            viewModel.captureAndSave(motionPhoto = false)
+            viewModel.clearExportResult()
+            assertEquals(success1, viewModel.uiState.value.lastExportSuccess)
+            assertSame(preview1, viewModel.uiState.value.capturedPreviewBitmap)
+
+            // Frame 2 capture starts and suspends during export
+            coEvery { frameExtractor.extractFrameWithInfo(uri, 5_000_000L) } returns Pair(bitmap2, frame2)
+            coEvery { frameExtractor.createPreviewThumbnail(bitmap2, any()) } returns preview2
+            coEvery { frameExporter.exportStaticFrame(bitmap2, frame2, any(), any()) } coAnswers {
+                exportGate2.await()
+            }
+
+            viewModel.updatePosition(5_000L)
+            viewModel.captureAndSave(motionPhoto = false)
+
+            // While Frame 2 is exporting: preview2 is shown, isExporting is true, and stale success1 is cleared
+            assertTrue(viewModel.uiState.value.isExporting)
+            assertSame(preview2, viewModel.uiState.value.capturedPreviewBitmap)
+            assertSame(frame2, viewModel.uiState.value.capturedFrame)
+            assertNull(viewModel.uiState.value.lastExportSuccess)
+            // Old full-res bitmap1 is released, while old UI preview1 is left to GC (never explicitly recycled)
+            verify(exactly = 1) { frameExtractor.releaseBitmap(bitmap1) }
+            verify(exactly = 0) { preview1.recycle() }
+            verify(exactly = 0) { frameExtractor.releaseBitmap(preview1) }
+
+            // Complete Frame 2 export -> lastExportSuccess activates immediately with new URI
+            exportGate2.complete(success2)
+            assertFalse(viewModel.uiState.value.isExporting)
+            assertEquals(success2, viewModel.uiState.value.lastExportSuccess)
+            assertSame(preview2, viewModel.uiState.value.capturedPreviewBitmap)
+        }
+
+    @Test
+    fun `video switch and clearVideoUri reset lastExportSuccess and capturedPreviewBitmap without recycling preview`() =
+        runTest {
+            val uri1 = mockk<Uri>()
+            val uri2 = mockk<Uri>()
+            val externalUri = mockk<Uri>()
+            val fullBitmap = mockk<Bitmap>(relaxed = true)
+            val previewBitmap = mockk<Bitmap>(relaxed = true)
+            val frame = mockk<CapturedFrame>(relaxed = true)
+            val exportedSuccess =
+                ExportResult.Success(
+                    outputPath = "content://media/external/images/media/777",
+                    width = 1920,
+                    height = 1080,
+                    fileSizeBytes = 800_000L,
+                    format = ExportFormat.JPEG,
+                    isMotionPhoto = true,
+                )
+
+            coEvery { frameExtractor.extractFrameWithInfo(any(), any()) } returns Pair(fullBitmap, frame)
+            coEvery { frameExtractor.createPreviewThumbnail(fullBitmap, any()) } returns previewBitmap
+            coEvery { frameExporter.exportMotionPhoto(any(), fullBitmap, frame, any(), any()) } returns exportedSuccess
+
+            // 1. Switch via setVideoUri clears persistent export state & preview
+            viewModel.setVideoUri(uri1)
+            viewModel.captureAndSave(motionPhoto = true)
+            viewModel.clearExportResult()
+            assertNotNull(viewModel.uiState.value.lastExportSuccess)
+            assertSame(previewBitmap, viewModel.uiState.value.capturedPreviewBitmap)
+
+            viewModel.setVideoUri(uri2)
+            assertNull(viewModel.uiState.value.lastExportSuccess)
+            assertNull(viewModel.uiState.value.capturedPreviewBitmap)
+            assertNull(viewModel.uiState.value.capturedFrame)
+            assertFalse(viewModel.uiState.value.isCapturedMotionPhoto)
+            verify(exactly = 0) { previewBitmap.recycle() }
+
+            // 2. Switch via external video Intent clears persistent export state & preview
+            val fullBitmap2 = mockk<Bitmap>(relaxed = true)
+            val previewBitmap2 = mockk<Bitmap>(relaxed = true)
+            coEvery { frameExtractor.extractFrameWithInfo(uri2, any()) } returns Pair(fullBitmap2, frame)
+            coEvery { frameExtractor.createPreviewThumbnail(fullBitmap2, any()) } returns previewBitmap2
+            coEvery { frameExporter.exportStaticFrame(fullBitmap2, frame, any(), any()) } returns exportedSuccess.copy(isMotionPhoto = false)
+
+            viewModel.captureAndSave(motionPhoto = false)
+            assertNotNull(viewModel.uiState.value.lastExportSuccess)
+            assertSame(previewBitmap2, viewModel.uiState.value.capturedPreviewBitmap)
+
+            viewModel.onExternalVideoReceived(externalUri)
+            assertNull(viewModel.uiState.value.lastExportSuccess)
+            assertNull(viewModel.uiState.value.capturedPreviewBitmap)
+            verify(exactly = 0) { previewBitmap2.recycle() }
+
+            // 3. Return home via clearVideoUri clears persistent export state & preview
+            val fullBitmap3 = mockk<Bitmap>(relaxed = true)
+            val previewBitmap3 = mockk<Bitmap>(relaxed = true)
+            coEvery { frameExtractor.extractFrameWithInfo(externalUri, any()) } returns Pair(fullBitmap3, frame)
+            coEvery { frameExtractor.createPreviewThumbnail(fullBitmap3, any()) } returns previewBitmap3
+            coEvery { frameExporter.exportStaticFrame(fullBitmap3, frame, any(), any()) } returns exportedSuccess
+
+            viewModel.captureAndSave(motionPhoto = false)
+            assertNotNull(viewModel.uiState.value.lastExportSuccess)
+            assertSame(previewBitmap3, viewModel.uiState.value.capturedPreviewBitmap)
+
+            viewModel.clearVideoUri()
+            assertNull(viewModel.uiState.value.lastExportSuccess)
+            assertNull(viewModel.uiState.value.capturedPreviewBitmap)
+            assertNull(viewModel.uiState.value.capturedFrame)
+            verify(exactly = 0) { previewBitmap3.recycle() }
+        }
 
     @Test
     fun `captureAndSave releases FrameExtractor GPU session after idle timeout and resets timer on new capture`() {
@@ -2118,13 +2181,14 @@ class PlayerViewModelTest {
             val bmp1 = mockk<Bitmap>(relaxed = true)
             val bmp2 = mockk<Bitmap>(relaxed = true)
             val frame = mockk<CapturedFrame>(relaxed = true)
-            val success = ExportResult.Success(
-                outputPath = "content://media/external/images/media/55",
-                width = 3840,
-                height = 2160,
-                fileSizeBytes = 1024L,
-                format = ExportFormat.JPEG
-            )
+            val success =
+                ExportResult.Success(
+                    outputPath = "content://media/external/images/media/55",
+                    width = 3840,
+                    height = 2160,
+                    fileSizeBytes = 1024L,
+                    format = ExportFormat.JPEG,
+                )
 
             coEvery { localExtractor.extractFrameWithInfo(uri, 1_000_000L) } returns Pair(bmp1, frame)
             coEvery { localExtractor.extractFrameWithInfo(uri, 2_000_000L) } returns Pair(bmp2, frame)
@@ -2158,48 +2222,51 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `onCleared deterministically releases FrameExtractor GPU session`() = runTest {
-        val uri = mockk<Uri>()
-        viewModel.setVideoUri(uri)
+    fun `onCleared deterministically releases FrameExtractor GPU session`() =
+        runTest {
+            val uri = mockk<Uri>()
+            viewModel.setVideoUri(uri)
 
-        viewModel.onCleared()
+            viewModel.onCleared()
 
-        verify(atLeast = 1) { frameExtractor.releaseSession() }
-    }
-
-    @Test
-    fun `beginScrubPreview prepares extractor and runs warmUp when no target frame is queued`() = runTest {
-        val uri = mockk<Uri>()
-        val previewBitmap = mockk<Bitmap>(relaxed = true)
-        coEvery { scrubPreviewExtractor.frameAt(3_500L) } returns previewBitmap
-
-        viewModel.setVideoUri(uri)
-        viewModel.beginScrubPreview()
-
-        verify(exactly = 1) { scrubPreviewExtractor.prepare(uri) }
-        coVerify(exactly = 1) { scrubPreviewExtractor.warmUp() }
-        coVerify(exactly = 0) { scrubPreviewExtractor.frameAt(any()) }
-
-        viewModel.requestScrubPreview(3_500L)
-        coVerify(exactly = 1) { scrubPreviewExtractor.warmUp() }
-        coVerify(exactly = 1) { scrubPreviewExtractor.frameAt(3_500L) }
-        assertSame(previewBitmap, viewModel.scrubPreview.value)
-    }
+            verify(atLeast = 1) { frameExtractor.releaseSession() }
+        }
 
     @Test
-    fun `requestScrubPreview skips redundant warmUp when target timestamp is already queued`() = runTest {
-        val uri = mockk<Uri>()
-        val previewBitmap = mockk<Bitmap>(relaxed = true)
-        coEvery { scrubPreviewExtractor.frameAt(6_000L) } returns previewBitmap
+    fun `beginScrubPreview prepares extractor and runs warmUp when no target frame is queued`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val previewBitmap = mockk<Bitmap>(relaxed = true)
+            coEvery { scrubPreviewExtractor.frameAt(3_500L) } returns previewBitmap
 
-        viewModel.setVideoUri(uri)
-        viewModel.requestScrubPreview(6_000L)
+            viewModel.setVideoUri(uri)
+            viewModel.beginScrubPreview()
 
-        verify(exactly = 1) { scrubPreviewExtractor.prepare(uri) }
-        coVerify(exactly = 0) { scrubPreviewExtractor.warmUp() }
-        coVerify(exactly = 1) { scrubPreviewExtractor.frameAt(6_000L) }
-        assertSame(previewBitmap, viewModel.scrubPreview.value)
-    }
+            verify(exactly = 1) { scrubPreviewExtractor.prepare(uri) }
+            coVerify(exactly = 1) { scrubPreviewExtractor.warmUp() }
+            coVerify(exactly = 0) { scrubPreviewExtractor.frameAt(any()) }
+
+            viewModel.requestScrubPreview(3_500L)
+            coVerify(exactly = 1) { scrubPreviewExtractor.warmUp() }
+            coVerify(exactly = 1) { scrubPreviewExtractor.frameAt(3_500L) }
+            assertSame(previewBitmap, viewModel.scrubPreview.value)
+        }
+
+    @Test
+    fun `requestScrubPreview skips redundant warmUp when target timestamp is already queued`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val previewBitmap = mockk<Bitmap>(relaxed = true)
+            coEvery { scrubPreviewExtractor.frameAt(6_000L) } returns previewBitmap
+
+            viewModel.setVideoUri(uri)
+            viewModel.requestScrubPreview(6_000L)
+
+            verify(exactly = 1) { scrubPreviewExtractor.prepare(uri) }
+            coVerify(exactly = 0) { scrubPreviewExtractor.warmUp() }
+            coVerify(exactly = 1) { scrubPreviewExtractor.frameAt(6_000L) }
+            assertSame(previewBitmap, viewModel.scrubPreview.value)
+        }
 
     @Test
     fun `beginScrubPreview followed by queued request before worker dispatch skips warmUp`() {

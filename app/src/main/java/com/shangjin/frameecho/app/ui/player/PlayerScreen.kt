@@ -3,7 +3,6 @@
 package com.shangjin.frameecho.app.ui.player
 
 import android.Manifest
-import androidx.media3.common.util.UnstableApi
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -38,6 +37,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,13 +54,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.shangjin.frameecho.core.media.utils.LogUtils
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -81,11 +81,11 @@ import com.shangjin.frameecho.app.ui.player.components.PlaybackControls
 import com.shangjin.frameecho.app.ui.player.components.PlayerBottomBar
 import com.shangjin.frameecho.app.ui.player.components.PlayerTopBar
 import com.shangjin.frameecho.app.ui.player.components.VideoSurface
+import com.shangjin.frameecho.core.media.utils.LogUtils
 import com.shangjin.frameecho.core.model.ExportResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import androidx.compose.runtime.rememberCoroutineScope
 
 /**
  * Main player screen with M3 design — video playback and frame capture controls.
@@ -105,7 +105,7 @@ fun PlayerScreen(
     isResolvingInboundVideo: Boolean = false,
     onInboundVideoEventConsumed: (Long) -> Unit = {},
     onExitExternalSession: () -> Unit = {},
-    onNavigateToAbout: () -> Unit = {}
+    onNavigateToAbout: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -116,7 +116,9 @@ fun PlayerScreen(
     // Onboarding state — version-based, only shows unseen steps
     val onboardingManager = remember { OnboardingManager(context) }
     val allOnboardingSteps = rememberAllOnboardingSteps()
-    var unseenSteps by remember { mutableStateOf<List<com.shangjin.frameecho.app.ui.components.OnboardingStep>>(emptyList()) }
+    var unseenSteps by remember {
+        mutableStateOf<List<com.shangjin.frameecho.app.ui.components.OnboardingStep>>(emptyList())
+    }
     var showOnboarding by remember { mutableStateOf(false) }
     var onboardingStep by remember { mutableIntStateOf(0) }
 
@@ -151,28 +153,30 @@ fun PlayerScreen(
     }
 
     // Video picker launcher
-    val videoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        uri?.let { viewModel.setVideoUri(it) }
-    }
+    val videoPickerLauncher =
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.GetContent(),
+        ) { uri: Uri? ->
+            uri?.let { viewModel.setVideoUri(it) }
+        }
 
     // SAF folder picker launcher for custom export directory
-    val folderPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
-            } catch (e: SecurityException) {
-                LogUtils.w(context, "PlayerScreen", "Failed to take persistable URI permission", e)
+    val folderPickerLauncher =
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocumentTree(),
+        ) { uri: Uri? ->
+            if (uri != null) {
+                try {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                } catch (e: SecurityException) {
+                    LogUtils.w(context, "PlayerScreen", "Failed to take persistable URI permission", e)
+                }
+                viewModel.setCustomExportTreeUri(uri)
             }
-            viewModel.setCustomExportTreeUri(uri)
         }
-    }
 
     // Playback position collected without `by` so 250ms position polling never invalidates
     // this root scope — only leaf composables read `.value` via lambdas.
@@ -188,16 +192,17 @@ fun PlayerScreen(
 
     var pendingCaptureAfterPermission by remember { mutableStateOf(false) }
 
-    val writePermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted: Boolean ->
-        if (granted && pendingCaptureAfterPermission) {
-            pendingCaptureAfterPermission = false
-            captureBridge.onCapture?.invoke()
-        } else {
-            pendingCaptureAfterPermission = false
+    val writePermissionLauncher =
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission(),
+        ) { granted: Boolean ->
+            if (granted && pendingCaptureAfterPermission) {
+                pendingCaptureAfterPermission = false
+                captureBridge.onCapture?.invoke()
+            } else {
+                pendingCaptureAfterPermission = false
+            }
         }
-    }
 
     // Localized strings for snackbar & exported media actions
     val exportSuccessMsg = stringResource(R.string.export_success_message)
@@ -230,14 +235,15 @@ fun PlayerScreen(
         shareActionLabel = shareActionLabel,
         onClearExportResult = viewModel::clearExportResult,
         onShareExportedResult = { result ->
-            val dispatchResult = ExportedMediaDispatcher.Default.share(
-                context = context,
-                outputPath = result.outputPath,
-                mimeType = result.format.mimeType,
-                chooserTitle = shareFrameChooserTitle
-            )
+            val dispatchResult =
+                ExportedMediaDispatcher.Default.share(
+                    context = context,
+                    outputPath = result.outputPath,
+                    mimeType = result.format.mimeType,
+                    chooserTitle = shareFrameChooserTitle,
+                )
             resolveDispatchErrorMessage(dispatchResult)
-        }
+        },
     )
 
     // Show errors
@@ -248,16 +254,17 @@ fun PlayerScreen(
     val externalVideoAccessFailedMsg = stringResource(R.string.error_external_video_access_failed)
     LaunchedEffect(uiState.error) {
         uiState.error?.let { error ->
-            val message = when (error) {
-                is PlayerError.CaptureFailed -> captureErrorMsg
-                is PlayerError.PermissionDenied -> permissionErrorMsg
-                is PlayerError.UnsupportedVideoFormat -> unsupportedVideoFormatMsg
-                is PlayerError.ExternalVideoAccessFailed -> externalVideoAccessFailedMsg
-                is PlayerError.ExportFailed -> error.detail ?: exportErrorMsgGeneric
-            }
+            val message =
+                when (error) {
+                    is PlayerError.CaptureFailed -> captureErrorMsg
+                    is PlayerError.PermissionDenied -> permissionErrorMsg
+                    is PlayerError.UnsupportedVideoFormat -> unsupportedVideoFormatMsg
+                    is PlayerError.ExternalVideoAccessFailed -> externalVideoAccessFailedMsg
+                    is PlayerError.ExportFailed -> error.detail ?: exportErrorMsgGeneric
+                }
             snackbarHostState.showSnackbar(
                 message = message,
-                duration = SnackbarDuration.Long
+                duration = SnackbarDuration.Long,
             )
             viewModel.clearError()
         }
@@ -272,7 +279,7 @@ fun PlayerScreen(
                     scrollBehavior = scrollBehavior,
                     onSelectVideo = { videoPickerLauncher.launch("video/*") },
                     onOpenSettings = { viewModel.toggleExportSettings() },
-                    onNavigateToAbout = onNavigateToAbout
+                    onNavigateToAbout = onNavigateToAbout,
                 )
             },
             bottomBar = {
@@ -287,46 +294,48 @@ fun PlayerScreen(
                         onToggleMotionPhoto = {
                             viewModel.updateExportConfig(
                                 uiState.exportConfig.copy(
-                                    motionPhoto = !uiState.exportConfig.motionPhoto
-                                )
+                                    motionPhoto = !uiState.exportConfig.motionPhoto,
+                                ),
                             )
                         },
                         onToggleMetadata = {
                             viewModel.updateExportConfig(
                                 uiState.exportConfig.copy(
-                                    preserveMetadata = !uiState.exportConfig.preserveMetadata
-                                )
+                                    preserveMetadata = !uiState.exportConfig.preserveMetadata,
+                                ),
                             )
                         },
                         onCapture = {
                             if (uiState.isCapturing || uiState.isExporting) return@PlayerBottomBar
-                            val requiresLegacyWritePermission = shouldRequestLegacyWritePermission(
-                                sdkInt = Build.VERSION.SDK_INT,
-                                hasCustomExportTreeUri = uiState.customExportTreeUri != null,
-                                hasWriteExternalStoragePermission = {
-                                    ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.WRITE_EXTERNAL_STORAGE
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                }
-                            )
+                            val requiresLegacyWritePermission =
+                                shouldRequestLegacyWritePermission(
+                                    sdkInt = Build.VERSION.SDK_INT,
+                                    hasCustomExportTreeUri = uiState.customExportTreeUri != null,
+                                    hasWriteExternalStoragePermission = {
+                                        ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                    },
+                                )
                             if (requiresLegacyWritePermission) {
                                 pendingCaptureAfterPermission = true
                                 writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                                 return@PlayerBottomBar
                             }
                             captureBridge.onCapture?.invoke()
-                        }
+                        },
                     )
                 }
             },
             snackbarHost = { SnackbarHost(snackbarHostState) },
-            containerColor = MaterialTheme.colorScheme.background
+            containerColor = MaterialTheme.colorScheme.background,
         ) { paddingValues ->
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(paddingValues)
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .padding(paddingValues),
             ) {
                 val activeVideoUri = uiState.videoUri
                 if (activeVideoUri != null) {
@@ -342,22 +351,22 @@ fun PlayerScreen(
                         shareFrameChooserTitle = shareFrameChooserTitle,
                         viewFrameChooserTitle = viewFrameChooserTitle,
                         resolveDispatchErrorMessage = resolveDispatchErrorMessage,
-                        onExitExternalSession = onExitExternalSession
+                        onExitExternalSession = onExitExternalSession,
                     )
                 } else if (isResolvingInboundVideo || inboundVideoEvent is InboundVideoEvent.OpenVideo) {
                     val loadingLabel = stringResource(R.string.video_loading)
                     Box(
                         modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
+                        contentAlignment = Alignment.Center,
                     ) {
                         CircularProgressIndicator(
-                            modifier = Modifier.semantics { contentDescription = loadingLabel }
+                            modifier = Modifier.semantics { contentDescription = loadingLabel },
                         )
                     }
                 } else {
                     // Empty state
                     EmptyState(
-                        onSelectVideo = { videoPickerLauncher.launch("video/*") }
+                        onSelectVideo = { videoPickerLauncher.launch("video/*") },
                     )
                 }
             }
@@ -369,7 +378,7 @@ fun PlayerScreen(
                     isExportStillRunning = uiState.isCapturing || uiState.isExporting,
                     onSwitchNow = { viewModel.confirmReplaceWithExternalVideo() },
                     onSwitchAfterExport = { viewModel.switchToExternalVideoAfterExport() },
-                    onKeepCurrent = { viewModel.dismissPendingExternalVideo() }
+                    onKeepCurrent = { viewModel.dismissPendingExternalVideo() },
                 )
             }
 
@@ -383,7 +392,7 @@ fun PlayerScreen(
                     onDismiss = { viewModel.toggleExportSettings() },
                     customExportTreeUri = uiState.customExportTreeUri,
                     onPickCustomFolder = { folderPickerLauncher.launch(null) },
-                    onClearCustomFolder = { viewModel.setCustomExportTreeUri(null) }
+                    onClearCustomFolder = { viewModel.setCustomExportTreeUri(null) },
                 )
             }
         }
@@ -412,7 +421,7 @@ fun PlayerScreen(
                         onboardingManager.markAllSeen(allOnboardingSteps.map { it.key })
                         onboardingManager.markOnboardingCompleted()
                     }
-                }
+                },
             )
         }
     }
@@ -457,7 +466,7 @@ private fun ColumnScope.ActiveVideoSessionContent(
     shareFrameChooserTitle: String,
     viewFrameChooserTitle: String,
     resolveDispatchErrorMessage: (ExportedMediaActionResult) -> String?,
-    onExitExternalSession: () -> Unit
+    onExitExternalSession: () -> Unit,
 ) {
     val context = LocalContext.current
     val playerContext = context.applicationContext ?: context
@@ -466,22 +475,26 @@ private fun ColumnScope.ActiveVideoSessionContent(
 
     // ExoPlayer instance — created lazily only when a video session is active,
     // and released automatically in DisposableEffect.onDispose when leaving composition.
-    val exoPlayer = remember(playerContext) {
-        val renderersFactory = DefaultRenderersFactory(playerContext)
-            .setEnableDecoderFallback(true)
-        val mediaSourceFactory = DefaultMediaSourceFactory(playerContext)
-            .experimentalSetCodecsToParseWithinGopSampleDependencies(
-                C.VIDEO_CODEC_FLAG_H264 or C.VIDEO_CODEC_FLAG_H265
-            )
-        ExoPlayer.Builder(playerContext)
-            .setRenderersFactory(renderersFactory)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .experimentalSetDynamicSchedulingEnabled(true)
-            .build()
-            .apply {
-                playWhenReady = false
-            }
-    }
+    val exoPlayer =
+        remember(playerContext) {
+            val renderersFactory =
+                DefaultRenderersFactory(playerContext)
+                    .setEnableDecoderFallback(true)
+            val mediaSourceFactory =
+                DefaultMediaSourceFactory(playerContext)
+                    .experimentalSetCodecsToParseWithinGopSampleDependencies(
+                        C.VIDEO_CODEC_FLAG_H264 or C.VIDEO_CODEC_FLAG_H265,
+                    )
+            ExoPlayer
+                .Builder(playerContext)
+                .setRenderersFactory(renderersFactory)
+                .setMediaSourceFactory(mediaSourceFactory)
+                .experimentalSetDynamicSchedulingEnabled(true)
+                .build()
+                .apply {
+                    playWhenReady = false
+                }
+        }
 
     // Scrub sync state (shared between PlaybackControls and ThumbnailTimeline)
     var isScrubbing by remember { mutableStateOf(false) }
@@ -495,13 +508,14 @@ private fun ColumnScope.ActiveVideoSessionContent(
 
     // Coordinates seek precision, GOP pre-warm anchors, preview handoff, and initial-only
     // buffering indicator without subscribing this scope to transient seek states.
-    val seekCoordinator = remember(exoPlayer, viewModel) {
-        PlayerSeekCoordinator(
-            scope = sessionScope,
-            isScrubPreviewLive = { scrubPreviewState.value != null },
-            onClearScrubPreview = { viewModel.clearScrubPreview() }
-        )
-    }
+    val seekCoordinator =
+        remember(exoPlayer, viewModel) {
+            PlayerSeekCoordinator(
+                scope = sessionScope,
+                isScrubPreviewLive = { scrubPreviewState.value != null },
+                onClearScrubPreview = { viewModel.clearScrubPreview() },
+            )
+        }
 
     // Back handler: end external Intent session to return to caller app, or return to in-app home.
     // Stop and clear playback immediately so audio cannot linger while recomposition unmounts
@@ -526,10 +540,11 @@ private fun ColumnScope.ActiveVideoSessionContent(
             hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
             val wasPlaying = exoPlayer.isPlaying
             exoPlayer.pause()
-            val capturePositionMs = seekCoordinator.resolveCapturePositionMs(
-                exoPlayer = exoPlayer,
-                wasPlayingBeforeCapture = wasPlaying
-            )
+            val capturePositionMs =
+                seekCoordinator.resolveCapturePositionMs(
+                    exoPlayer = exoPlayer,
+                    wasPlayingBeforeCapture = wasPlaying,
+                )
             viewModel.updatePosition(capturePositionMs)
             viewModel.captureAndSave(uiState.exportConfig.motionPhoto)
         }
@@ -580,65 +595,66 @@ private fun ColumnScope.ActiveVideoSessionContent(
 
     // Listen to player state changes + extract frame rate from video track
     DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                seekCoordinator.onPlaybackStateChanged(playbackState)
-                if (playbackState == Player.STATE_READY) {
-                    val duration = exoPlayer.duration
-                    if (duration > 0L && duration != seekCoordinator.lastReportedDurationMs) {
-                        seekCoordinator.lastReportedDurationMs = duration
-                        viewModel.updateDuration(duration)
-                    }
-                    // Extract frame rate from ExoPlayer's selected video track only when changed
-                    val frameRate = exoPlayer.videoFormat?.frameRate ?: 0f
-                    if (frameRate > 0f && frameRate != seekCoordinator.lastReportedFrameRate) {
-                        seekCoordinator.lastReportedFrameRate = frameRate
-                        viewModel.updateVideoFrameRate(frameRate)
+        val listener =
+            object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    seekCoordinator.onPlaybackStateChanged(playbackState)
+                    if (playbackState == Player.STATE_READY) {
+                        val duration = exoPlayer.duration
+                        if (duration > 0L && duration != seekCoordinator.lastReportedDurationMs) {
+                            seekCoordinator.lastReportedDurationMs = duration
+                            viewModel.updateDuration(duration)
+                        }
+                        // Extract frame rate from ExoPlayer's selected video track only when changed
+                        val frameRate = exoPlayer.videoFormat?.frameRate ?: 0f
+                        if (frameRate > 0f && frameRate != seekCoordinator.lastReportedFrameRate) {
+                            seekCoordinator.lastReportedFrameRate = frameRate
+                            viewModel.updateVideoFrameRate(frameRate)
+                        }
                     }
                 }
-            }
 
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int
-            ) {
-                seekCoordinator.onPositionDiscontinuity(reason, newPosition.positionMs)
-                // While scrubbing or while a newer exact seek target is settling, ignore stale
-                // seek discontinuities so coarse pre-warm keyframes never clobber the locked target.
-                if (reason == Player.DISCONTINUITY_REASON_SEEK &&
-                    !seekCoordinator.isScrubbing &&
-                    !seekCoordinator.hasPendingExactSeekOtherThan(newPosition.positionMs)
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int,
                 ) {
-                    viewModel.updatePosition(newPosition.positionMs)
+                    seekCoordinator.onPositionDiscontinuity(reason, newPosition.positionMs)
+                    // While scrubbing or while a newer exact seek target is settling, ignore stale
+                    // seek discontinuities so coarse pre-warm keyframes never clobber the locked target.
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK &&
+                        !seekCoordinator.isScrubbing &&
+                        !seekCoordinator.hasPendingExactSeekOtherThan(newPosition.positionMs)
+                    ) {
+                        viewModel.updatePosition(newPosition.positionMs)
+                    }
+                }
+
+                override fun onRenderedFirstFrame() {
+                    seekCoordinator.onRenderedFirstFrame(exoPlayer)
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    seekCoordinator.onIsPlayingChanged(exoPlayer, isPlaying)
+                    viewModel.setPlaying(isPlaying)
+                    if (!isPlaying && !seekCoordinator.isScrubbing && !seekCoordinator.hasPendingSeek) {
+                        viewModel.updatePosition(exoPlayer.currentPosition.coerceAtLeast(0L))
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    isScrubbing = false
+                    playbackErrorGeneration++
+                    seekCoordinator.onPlayerError(exoPlayer)
+                    LogUtils.w(
+                        context,
+                        "PlayerScreen",
+                        "ExoPlayer playback error (code=${error.errorCode})",
+                        error,
+                    )
+                    viewModel.onPlaybackError(error.errorCode, error.cause)
                 }
             }
-
-            override fun onRenderedFirstFrame() {
-                seekCoordinator.onRenderedFirstFrame(exoPlayer)
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                seekCoordinator.onIsPlayingChanged(exoPlayer, isPlaying)
-                viewModel.setPlaying(isPlaying)
-                if (!isPlaying && !seekCoordinator.isScrubbing && !seekCoordinator.hasPendingSeek) {
-                    viewModel.updatePosition(exoPlayer.currentPosition.coerceAtLeast(0L))
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                isScrubbing = false
-                playbackErrorGeneration++
-                seekCoordinator.onPlayerError(exoPlayer)
-                LogUtils.w(
-                    context,
-                    "PlayerScreen",
-                    "ExoPlayer playback error (code=${error.errorCode})",
-                    error
-                )
-                viewModel.onPlaybackError(error.errorCode, error.cause)
-            }
-        }
         exoPlayer.addListener(listener)
 
         onDispose {
@@ -652,16 +668,17 @@ private fun ColumnScope.ActiveVideoSessionContent(
     // stop playback fully on ON_DESTROY to release codec resources promptly
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, exoPlayer) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> exoPlayer.pause()
-                Lifecycle.Event.ON_DESTROY -> {
-                    exoPlayer.stop()
-                    exoPlayer.clearMediaItems()
+        val observer =
+            LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_STOP -> exoPlayer.pause()
+                    Lifecycle.Event.ON_DESTROY -> {
+                        exoPlayer.stop()
+                        exoPlayer.clearMediaItems()
+                    }
+                    else -> { /* no-op */ }
                 }
-                else -> { /* no-op */ }
             }
-        }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
@@ -683,10 +700,11 @@ private fun ColumnScope.ActiveVideoSessionContent(
         },
         onCancelExport = { viewModel.cancelExport() },
         scrubPreview = { scrubPreviewState.value },
-        modifier = Modifier
-            .fillMaxWidth()
-            .weight(1f)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow),
     )
 
     // Playback controls with fine scrubbing
@@ -711,7 +729,7 @@ private fun ColumnScope.ActiveVideoSessionContent(
             seekCoordinator.issueExactSeek(
                 exoPlayer = exoPlayer,
                 targetMs = targetMs,
-                holdPreviewUntilRendered = false
+                holdPreviewUntilRendered = false,
             )
         },
         // Pre-warm the preview decoding session on pointer-down before touch-slop
@@ -760,45 +778,46 @@ private fun ColumnScope.ActiveVideoSessionContent(
                 seekCoordinator.onDragReleaseExactSeek(
                     exoPlayer = exoPlayer,
                     targetMs = targetMs,
-                    shouldResumePlayback = shouldResumePlayback
+                    shouldResumePlayback = shouldResumePlayback,
                 )
             } else {
                 seekCoordinator.issueExactSeek(
                     exoPlayer = exoPlayer,
                     targetMs = targetMs,
-                    holdPreviewUntilRendered = isScrubbing && scrubPreviewState.value != null
+                    holdPreviewUntilRendered = isScrubbing && scrubPreviewState.value != null,
                 )
             }
         },
         onScrubModeAborted = { restoreStartPosition ->
             seekCoordinator.onScrubAborted(
                 exoPlayer = exoPlayer,
-                restoreStartPosition = restoreStartPosition
+                restoreStartPosition = restoreStartPosition,
             )
             viewModel.clearScrubPreview()
-        }
+        },
     )
 
     // Thumbnail timeline strip
     if (uiState.thumbnailCount > 0) {
         Surface(
             tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            val onThumbnailClick = remember(exoPlayer, viewModel, seekCoordinator) {
-                { index: Int ->
-                    val state = viewModel.uiState.value
-                    val denominator =
-                        (state.thumbnailCount - 1).coerceAtLeast(1)
-                    val newPosition = (state.durationMs * index) / denominator
-                    seekCoordinator.issueExactSeek(
-                        exoPlayer = exoPlayer,
-                        targetMs = newPosition,
-                        holdPreviewUntilRendered = false
-                    )
-                    viewModel.updatePosition(newPosition)
+            val onThumbnailClick =
+                remember(exoPlayer, viewModel, seekCoordinator) {
+                    { index: Int ->
+                        val state = viewModel.uiState.value
+                        val denominator =
+                            (state.thumbnailCount - 1).coerceAtLeast(1)
+                        val newPosition = (state.durationMs * index) / denominator
+                        seekCoordinator.issueExactSeek(
+                            exoPlayer = exoPlayer,
+                            targetMs = newPosition,
+                            holdPreviewUntilRendered = false,
+                        )
+                        viewModel.updatePosition(newPosition)
+                    }
                 }
-            }
 
             ThumbnailTimeline(
                 thumbnailCount = uiState.thumbnailCount,
@@ -811,15 +830,18 @@ private fun ColumnScope.ActiveVideoSessionContent(
                         val posMs =
                             if (isScrubbing) scrubPreviewPositionMs.longValue else playbackPositionState.value
                         (posMs.toFloat() / durationMs).coerceIn(0f, 1f)
-                    } else 0f
+                    } else {
+                        0f
+                    }
                 },
                 isScrubbing = isScrubbing,
                 getThumbnail = viewModel::getThumbnail,
                 requestThumbnail = viewModel::requestThumbnail,
                 onThumbnailClick = onThumbnailClick,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
             )
         }
     }
@@ -832,24 +854,26 @@ private fun ColumnScope.ActiveVideoSessionContent(
         previewBitmap = uiState.capturedPreviewBitmap,
         isMotionPhoto = lastExported?.isMotionPhoto ?: uiState.isCapturedMotionPhoto,
         isExporting = isBusyExporting,
-        canOpenOrShare = !isBusyExporting &&
-            lastExported != null &&
-            lastExported.outputPath.isNotBlank(),
+        canOpenOrShare =
+            !isBusyExporting &&
+                lastExported != null &&
+                lastExported.outputPath.isNotBlank(),
         onShareClick = {
             val target = uiState.lastExportSuccess
             if (target != null && !uiState.isCapturing && !uiState.isExporting) {
-                val dispatchResult = ExportedMediaDispatcher.Default.share(
-                    context = context,
-                    outputPath = target.outputPath,
-                    mimeType = target.format.mimeType,
-                    chooserTitle = shareFrameChooserTitle
-                )
+                val dispatchResult =
+                    ExportedMediaDispatcher.Default.share(
+                        context = context,
+                        outputPath = target.outputPath,
+                        mimeType = target.format.mimeType,
+                        chooserTitle = shareFrameChooserTitle,
+                    )
                 resolveDispatchErrorMessage(dispatchResult)?.let { errorText ->
                     snackbarScope.launch {
                         snackbarHostState.currentSnackbarData?.dismiss()
                         snackbarHostState.showSnackbar(
                             message = errorText,
-                            duration = SnackbarDuration.Long
+                            duration = SnackbarDuration.Long,
                         )
                     }
                 }
@@ -858,30 +882,31 @@ private fun ColumnScope.ActiveVideoSessionContent(
         onViewClick = {
             val target = uiState.lastExportSuccess
             if (target != null && !uiState.isCapturing && !uiState.isExporting) {
-                val dispatchResult = ExportedMediaDispatcher.Default.view(
-                    context = context,
-                    outputPath = target.outputPath,
-                    mimeType = target.format.mimeType,
-                    chooserTitle = viewFrameChooserTitle
-                )
+                val dispatchResult =
+                    ExportedMediaDispatcher.Default.view(
+                        context = context,
+                        outputPath = target.outputPath,
+                        mimeType = target.format.mimeType,
+                        chooserTitle = viewFrameChooserTitle,
+                    )
                 resolveDispatchErrorMessage(dispatchResult)?.let { errorText ->
                     snackbarScope.launch {
                         snackbarHostState.currentSnackbarData?.dismiss()
                         snackbarHostState.showSnackbar(
                             message = errorText,
-                            duration = SnackbarDuration.Long
+                            duration = SnackbarDuration.Long,
                         )
                     }
                 }
             }
-        }
+        },
     )
 }
 
 internal fun shouldRequestLegacyWritePermission(
     sdkInt: Int,
     hasCustomExportTreeUri: Boolean,
-    hasWriteExternalStoragePermission: () -> Boolean
+    hasWriteExternalStoragePermission: () -> Boolean,
 ): Boolean =
     sdkInt <= Build.VERSION_CODES.P &&
         !hasCustomExportTreeUri &&
@@ -898,7 +923,7 @@ internal fun ExportResultSnackbarEffect(
     exportFallbackAudioDroppedMsg: String,
     shareActionLabel: String,
     onClearExportResult: () -> Unit,
-    onShareExportedResult: (ExportResult.Success) -> String?
+    onShareExportedResult: (ExportResult.Success) -> String?,
 ) {
     val currentOnClearExportResult by rememberUpdatedState(onClearExportResult)
     val currentOnShareExportedResult by rememberUpdatedState(onShareExportedResult)
@@ -906,24 +931,27 @@ internal fun ExportResultSnackbarEffect(
     LaunchedEffect(exportResult) {
         when (exportResult) {
             is ExportResult.Success -> {
-                val message = when {
-                    exportResult.formatFallbackOccurred && exportResult.audioDropped ->
-                        exportFallbackAudioDroppedMsg.format(
-                            exportResult.requestedFormat!!.name,
-                            exportResult.format.name
-                        )
-                    exportResult.audioDropped -> exportAudioDroppedMsg
-                    exportResult.formatFallbackOccurred -> exportFallbackMsg.format(
-                        exportResult.requestedFormat!!.name,
-                        exportResult.format.name
+                val message =
+                    when {
+                        exportResult.formatFallbackOccurred && exportResult.audioDropped ->
+                            exportFallbackAudioDroppedMsg.format(
+                                exportResult.requestedFormat!!.name,
+                                exportResult.format.name,
+                            )
+                        exportResult.audioDropped -> exportAudioDroppedMsg
+                        exportResult.formatFallbackOccurred ->
+                            exportFallbackMsg.format(
+                                exportResult.requestedFormat!!.name,
+                                exportResult.format.name,
+                            )
+                        else -> exportSuccessMsg
+                    }
+                val snackbarResult =
+                    snackbarHostState.showSnackbar(
+                        message = message,
+                        actionLabel = shareActionLabel,
+                        duration = SnackbarDuration.Short,
                     )
-                    else -> exportSuccessMsg
-                }
-                val snackbarResult = snackbarHostState.showSnackbar(
-                    message = message,
-                    actionLabel = shareActionLabel,
-                    duration = SnackbarDuration.Short
-                )
                 currentOnClearExportResult()
                 if (snackbarResult == SnackbarResult.ActionPerformed) {
                     currentOnShareExportedResult(exportResult)?.let { errorText ->
@@ -931,7 +959,7 @@ internal fun ExportResultSnackbarEffect(
                             snackbarHostState.currentSnackbarData?.dismiss()
                             snackbarHostState.showSnackbar(
                                 message = errorText,
-                                duration = SnackbarDuration.Long
+                                duration = SnackbarDuration.Long,
                             )
                         }
                     }
@@ -940,7 +968,7 @@ internal fun ExportResultSnackbarEffect(
             is ExportResult.Error -> {
                 snackbarHostState.showSnackbar(
                     message = exportResult.message,
-                    duration = SnackbarDuration.Long
+                    duration = SnackbarDuration.Long,
                 )
                 currentOnClearExportResult()
             }

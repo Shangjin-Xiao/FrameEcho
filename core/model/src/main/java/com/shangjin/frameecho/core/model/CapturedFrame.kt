@@ -12,5 +12,5 @@ data class CapturedFrame(
     val format: ExportFormat = ExportFormat.JPEG,
     val quality: Int = 100,
     /** Whether HDR-to-SDR tone mapping to sRGB has already been applied during extraction */
-    val isToneMapped: Boolean = false
+    val isToneMapped: Boolean = false,
 )

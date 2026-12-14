@@ -21,7 +21,7 @@ data class ReleaseInfo(
     val tagName: String,
     val name: String,
     val htmlUrl: String,
-    val body: String
+    val body: String,
 ) {
     /** Extracts the version string by stripping the leading 'v' if present. */
     val versionName: String
@@ -36,7 +36,6 @@ data class ReleaseInfo(
  * simple semantic version comparison.
  */
 object UpdateChecker {
-
     private const val GITHUB_API_URL =
         "https://api.github.com/repos/Shangjin-Xiao/FrameEcho/releases/latest"
 
@@ -51,62 +50,65 @@ object UpdateChecker {
      *
      * @return [ReleaseInfo] if a release was found, or `null` on any error.
      */
-    suspend fun fetchLatestRelease(): ReleaseInfo? =
-        fetchLatestReleaseInternal()
+    suspend fun fetchLatestRelease(): ReleaseInfo? = fetchLatestReleaseInternal()
 
     internal suspend fun fetchLatestReleaseInternal(
         isInAppUpdateEnabled: Boolean = BuildConfig.ENABLE_IN_APP_UPDATE,
         connectionFactory: (String) -> HttpURLConnection = { url ->
             URL(url).openConnection() as HttpURLConnection
-        }
-    ): ReleaseInfo? = withContext(Dispatchers.IO) {
-        if (!isInAppUpdateEnabled) {
-            return@withContext null
-        }
-        try {
-            val connection = connectionFactory(GITHUB_API_URL)
-            connection.apply {
-                requestMethod = "GET"
-                setRequestProperty("Accept", "application/vnd.github.v3+json")
-                connectTimeout = 10_000
-                readTimeout = 10_000
-            }
-
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-                connection.disconnect()
+        },
+    ): ReleaseInfo? =
+        withContext(Dispatchers.IO) {
+            if (!isInAppUpdateEnabled) {
                 return@withContext null
             }
-
-            // Impose a 1MB limit to prevent Unbounded HTTP Response Reading (DoS/OOM)
-            val maxBytes = 1024 * 1024
-            val responseBody = buildString {
-                connection.inputStream.bufferedReader().use { reader ->
-                    val buffer = CharArray(8192)
-                    var charsRead: Int
-                    var totalChars = 0
-                    while (reader.read(buffer).also { charsRead = it } != -1) {
-                        totalChars += charsRead
-                        if (totalChars > maxBytes) {
-                            throw java.io.IOException("Response exceeded maximum size limit of $maxBytes bytes")
-                        }
-                        append(buffer, 0, charsRead)
-                    }
+            try {
+                val connection = connectionFactory(GITHUB_API_URL)
+                connection.apply {
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/vnd.github.v3+json")
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
                 }
-            }
-            connection.disconnect()
 
-            val json = JSONObject(responseBody)
-            val safeHtmlUrl = sanitizeReleaseUrl(json.optString("html_url", ""))
-            ReleaseInfo(
-                tagName = json.optString("tag_name", ""),
-                name = json.optString("name", ""),
-                htmlUrl = safeHtmlUrl,
-                body = json.optString("body", "")
-            )
-        } catch (_: Exception) {
-            null
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) {
+                    connection.disconnect()
+                    return@withContext null
+                }
+
+                // Impose a 1MB limit to prevent Unbounded HTTP Response Reading (DoS/OOM)
+                val maxBytes = 1024 * 1024
+                val responseBody =
+                    buildString {
+                        connection.inputStream.bufferedReader().use { reader ->
+                            val buffer = CharArray(8192)
+                            var charsRead: Int
+                            var totalChars = 0
+                            while (reader.read(buffer).also { charsRead = it } != -1) {
+                                totalChars += charsRead
+                                if (totalChars > maxBytes) {
+                                    throw java.io.IOException("Response exceeded maximum size limit of $maxBytes bytes")
+                                }
+                                append(buffer, 0, charsRead)
+                            }
+                        }
+                    }
+                connection.disconnect()
+
+                val json = JSONObject(responseBody)
+                val safeHtmlUrl = sanitizeReleaseUrl(json.optString("html_url", ""))
+                ReleaseInfo(
+                    tagName = json.optString("tag_name", ""),
+                    name = json.optString("name", ""),
+                    htmlUrl = safeHtmlUrl,
+                    body = json.optString("body", ""),
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (ignored: Exception) {
+                null
+            }
         }
-    }
 
     /**
      * Validates that [rawUrl] points strictly to the official FrameEcho GitHub Releases page
@@ -116,30 +118,40 @@ object UpdateChecker {
         val candidate = rawUrl.trim()
         if (candidate.isEmpty()) return false
 
-        val uri = try {
-            URI(candidate)
-        } catch (_: URISyntaxException) {
-            return false
-        }
+        val uri =
+            try {
+                URI(candidate)
+            } catch (ignored: URISyntaxException) {
+                return false
+            }
 
-        if (uri.isOpaque) return false
-        if (!uri.scheme.equals("https", ignoreCase = true)) return false
-        if (!uri.host.equals(OFFICIAL_RELEASES_HOST, ignoreCase = true)) return false
-        if (uri.userInfo != null || uri.rawUserInfo != null) return false
-        if (uri.rawAuthority?.contains('@') == true) return false
-        if (uri.port != -1) return false
+        val hasTrustedAuthority =
+            !uri.isOpaque &&
+                uri.scheme.equals("https", ignoreCase = true) &&
+                uri.host.equals(OFFICIAL_RELEASES_HOST, ignoreCase = true) &&
+                uri.userInfo == null &&
+                uri.rawUserInfo == null &&
+                uri.rawAuthority?.contains('@') != true &&
+                uri.port == -1
+        if (!hasTrustedAuthority) return false
 
         val rawPath = uri.rawPath ?: return false
         val decodedPath = uri.path ?: return false
-        if (rawPath.contains('\\') || decodedPath.contains('\\')) return false
-        if (rawPath.split('/').any { it == ".." }) return false
-        if (decodedPath.split('/').any { it == ".." }) return false
+        val hasTraversalOrBackslash =
+            rawPath.contains('\\') ||
+                decodedPath.contains('\\') ||
+                rawPath.split('/').any { it == ".." } ||
+                decodedPath.split('/').any { it == ".." }
+        if (hasTraversalOrBackslash) return false
 
         val normalizedPath = uri.normalize().path ?: return false
-        if (normalizedPath.split('/').any { it == ".." }) return false
-
-        return normalizedPath == OFFICIAL_RELEASES_PATH ||
-            normalizedPath.startsWith("$OFFICIAL_RELEASES_PATH/")
+        val isTrustedPath =
+            !normalizedPath.split('/').any { it == ".." } &&
+                (
+                    normalizedPath == OFFICIAL_RELEASES_PATH ||
+                        normalizedPath.startsWith("$OFFICIAL_RELEASES_PATH/")
+                )
+        return isTrustedPath
     }
 
     /**
@@ -157,7 +169,10 @@ object UpdateChecker {
      * Both versions are expected to be in semantic-versioning format (e.g., "1.2.3").
      * Non-numeric suffixes (e.g., "-beta") are ignored during comparison.
      */
-    fun isNewerVersion(currentVersion: String, remoteVersion: String): Boolean {
+    fun isNewerVersion(
+        currentVersion: String,
+        remoteVersion: String,
+    ): Boolean {
         val current = parseVersion(currentVersion)
         val remote = parseVersion(remoteVersion)
 
@@ -172,7 +187,8 @@ object UpdateChecker {
 
     private fun parseVersion(version: String): List<Int> =
         version
-            .removePrefix("v").removePrefix("V")
+            .removePrefix("v")
+            .removePrefix("V")
             .split(".")
             .map { segment ->
                 // Strip non-numeric suffixes like "-beta", "-rc1"
