@@ -23,6 +23,11 @@ async function makeBanner() {
         
         // Extract the core of the icon SVG to embed
         const iconContent = iconSvg.replace(/<svg[^>]*>/, '').replace(/<\/svg>/, '');
+        const defsMatch = iconSvg.match(/<defs>([\s\S]*?)<\/defs>/);
+        if (!defsMatch) {
+            throw new Error('Missing <defs> block in icon.svg');
+        }
+        const iconDefs = defsMatch[1];
 
         const svg = `
 <svg viewBox="0 0 ${bannerWidth} ${bannerHeight}" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
@@ -50,7 +55,7 @@ async function makeBanner() {
         </clipPath>
         
         <!-- Reuse icon gradients -->
-        ${iconSvg.match(/<defs>([\s\S]*?)<\/defs>/)[1]}
+        ${iconDefs}
     </defs>
     
     <!-- Background Base -->
@@ -113,10 +118,19 @@ async function makeBanner() {
     </g>
 </svg>`;
 
-        await fs.writeFile(path.join(__dirname, '..', 'assets', 'banner.svg'), svg);
+        const outputPath = path.join(__dirname, '..', 'assets', 'banner.svg');
+        const tempPath = `${outputPath}.${process.pid}.${Date.now()}.tmp`;
+        try {
+            await fs.writeFile(tempPath, svg, 'utf8');
+            await fs.rename(tempPath, outputPath);
+        } catch (writeErr) {
+            await fs.rm(tempPath, { force: true }).catch(() => {});
+            throw writeErr;
+        }
         console.log("Banner created successfully with premium design!");
     } catch (e) {
         console.error("Error creating banner:", e);
+        process.exit(1);
     }
 }
 

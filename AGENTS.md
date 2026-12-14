@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本文档为 `FrameEcho` 仓库提供本地研发与自动化代理的代码格式、静态分析、Android Lint、单元测试与构建指引，与 `.github/workflows/ci.yml` 及 `.github/workflows/release.yml` 门禁保持完全对齐。
+本文档为 `FrameEcho` 仓库提供本地研发与自动化代理的代码格式、静态分析、Android Lint、单元测试、构建及 `scripts/` 资源生成脚本指引，与 `.github/workflows/ci.yml` 及 `.github/workflows/release.yml` 门禁保持完全对齐。
 
 ## 模块与分发风味
 
@@ -68,3 +68,17 @@
 
 - **严禁**使用 `./gradlew testReleaseUnitTest`（或 `./gradlew testDebugUnitTest`）代替上述显式双风味测试命令。
 - 原因：`:app` 模块定义了 `github` 与 `play` 两个产品风味，生成的单元测试任务名为 `testGithubReleaseUnitTest` 与 `testPlayReleaseUnitTest`（Debug 同理）。直接调用无风味的 `testReleaseUnitTest` 时，Gradle 仅会匹配没有风味维度的 `:core:common`、`:core:media`、`:core:model` 模块，从而**静默跳过 `:app` 模块的全部单元测试文件**（包括 `DistributionAndPermissionPolicyTest` 等双风味权限与策略校验测试）。
+
+## `scripts/` 独立 Node.js 清单约定
+
+- **隔离前端依赖**：横幅生成脚本 `scripts/make_banner.js` 所需的 `sharp` 依赖仅声明并锁定在 `scripts/package.json` 与 `scripts/package-lock.json` 中，请勿在仓库根目录新增 `package.json` 或 `package-lock.json`，以免干扰 Android Gradle 构建流水线（`.github/workflows/ci.yml`）。
+- **忽略规则复用**：根目录 `.gitignore` 已包含 `node_modules/` 规则，自动覆盖 `scripts/node_modules/`，请勿将 `scripts/node_modules/` 纳入版本控制。
+- **失败显式返回非零退出码**：`scripts/make_banner.js` 在依赖缺失、源截图缺失、`icon.svg` 缺少 `<defs>` 块或文件写入失败时必须以退出码 `1` 终止，且通过临时文件原子重命名覆盖 `assets/banner.svg`，防止异常中断留下损坏文件。
+
+## 横幅脚本本地验证流程
+
+当修改 `scripts/make_banner.js`、`icon.svg`、`assets/screenshot_*.jpg` 或 `scripts/package.json` / `scripts/package-lock.json` 后，请在仓库根目录按顺序执行以下命令进行验证：
+
+```bash
+npm --prefix scripts ci && npm --prefix scripts run banner && npm --prefix scripts test
+```
