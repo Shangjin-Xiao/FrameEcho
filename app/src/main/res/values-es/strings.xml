@@ -7,7 +7,6 @@
     <string name="capture_frame">Capturar fotograma</string>
     <string name="export_settings">Ajustes de exportación</string>
     <string name="quality">Calidad</string>
-    <string name="format">Formato</string>
     <string name="motion_duration">Duración del movimiento (segundos)</string>
     <string name="preserve_metadata">Conservar metadatos</string>
     <string name="remember_quick_settings">Recordar ajustes rápidos</string>
@@ -62,9 +61,6 @@
     <string name="app_version">Versión</string>
     <string name="location_custom">Carpeta personalizada…</string>
     <string name="custom_folder_active">Usando carpeta personalizada</string>
-
-    <!-- Format descriptions -->
-    <string name="format_desc_jpeg">Compatibilidad universal, archivo pequeño</string>
 
     <!-- Quality hints -->
     <string name="quality_hint">Los valores más altos producen mejor calidad, pero archivos más grandes</string>
