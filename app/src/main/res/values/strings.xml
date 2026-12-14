@@ -6,7 +6,6 @@
     <string name="capture_frame">Capture Frame</string>
     <string name="export_settings">Export Settings</string>
     <string name="quality">Quality</string>
-    <string name="format">Format</string>
     <string name="motion_duration">Motion Duration (seconds)</string>
     <string name="preserve_metadata">Preserve Metadata</string>
     <string name="remember_quick_settings">Remember Player Toggles</string>
@@ -56,14 +55,12 @@
     <string name="developer">Developer</string>
     <string name="project_homepage">Project Homepage</string>
     <string name="official_website">Official Website</string>
+    <string name="privacy_policy">Privacy Policy</string>
     <string name="feedback">Feedback &amp; Issues</string>
     <string name="license">License</string>
     <string name="app_version">Version</string>
     <string name="location_custom">Custom Folder…</string>
     <string name="custom_folder_active">Using custom folder</string>
-
-    <!-- Format descriptions -->
-    <string name="format_desc_jpeg">Universal compatibility, small file size</string>
 
     <!-- Quality hints -->
     <string name="quality_hint">Higher values produce better quality but larger files</string>
