@@ -3,7 +3,10 @@ package com.shangjin.frameecho.app.ui.player
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.PlaybackException
@@ -136,8 +139,9 @@ class PlayerViewModel : ViewModel() {
     private var preferencesStore: PlayerPreferencesStore? = null
     private var appContext: Context? = null
 
-    /** Thumbnail cache: index → Bitmap. Kept outside UiState to avoid serialization issues. */
-    private val thumbnailCache = mutableStateMapOf<Int, Bitmap>()
+    /** Per-slot thumbnail cache: index → Bitmap. Pre-allocated to isolate snapshot reads per slot. */
+    private val thumbnailSlots: Array<MutableState<Bitmap?>> =
+        Array(MAX_THUMBNAIL_COUNT) { mutableStateOf(null) }
     private val thumbnailSessionMutex = Mutex()
     private var batchThumbnailJob: Job? = null
     private var activeThumbnailCursor: DynamicThumbnailCursor? = null
@@ -171,6 +175,9 @@ class PlayerViewModel : ViewModel() {
     companion object {
         /** Width of each thumbnail in the timeline strip (px) */
         const val THUMBNAIL_WIDTH_PX = 120
+
+        /** Upper bound on timeline thumbnail slots. */
+        const val MAX_THUMBNAIL_COUNT = 150
 
         /** Fixed nice seek step candidates (ms): 1s, 2s, 5s, 10s, 15s, 20s, 30s. */
         private val NICE_SEEK_STEPS =
@@ -214,7 +221,7 @@ class PlayerViewModel : ViewModel() {
             if (durationMs <= 0) return 10
             val durationS = durationMs / 1000.0
             // sqrt curve: gives ~10 for 5s, ~28 for 30s, ~55 for 2min, ~77 for 5min, ~110 for 10min
-            return (5.0 * kotlin.math.sqrt(durationS)).toInt().coerceIn(10, 150)
+            return (5.0 * kotlin.math.sqrt(durationS)).toInt().coerceIn(10, MAX_THUMBNAIL_COUNT)
         }
 
         /**
@@ -528,7 +535,15 @@ class PlayerViewModel : ViewModel() {
     /**
      * Get a cached thumbnail, or null if not yet loaded.
      */
-    fun getThumbnail(index: Int): Bitmap? = thumbnailCache[index]
+    fun getThumbnail(index: Int): Bitmap? {
+        if (index !in 0 until MAX_THUMBNAIL_COUNT) return null
+        return thumbnailSlots[index].value
+    }
+
+    private fun isThumbnailCached(index: Int): Boolean {
+        if (index !in 0 until MAX_THUMBNAIL_COUNT) return false
+        return Snapshot.withoutReadObservation { thumbnailSlots[index].value != null }
+    }
 
     /**
      * Request a thumbnail for the given timeline index.
@@ -536,7 +551,7 @@ class PlayerViewModel : ViewModel() {
      */
     fun requestThumbnail(index: Int) {
         if (index !in 0 until _uiState.value.thumbnailCount) return
-        if (thumbnailCache.containsKey(index)) return
+        if (isThumbnailCached(index)) return
         loadThumbnailsForFullVideo(anchorIndex = index)
     }
 
@@ -605,7 +620,7 @@ class PlayerViewModel : ViewModel() {
                 initialAnchorIndex = resolvedAnchor,
                 chunkSize = FrameExtractor.DEFAULT_THUMBNAIL_CHUNK_SIZE,
                 isCoarseScrubActive = isCoarseScrubActive,
-                isAlreadyCached = { idx -> thumbnailCache.containsKey(idx) },
+                isAlreadyCached = { idx -> isThumbnailCached(idx) },
             )
         if (cursor.isExhausted()) return
 
@@ -623,7 +638,7 @@ class PlayerViewModel : ViewModel() {
                     previousJob?.join()
                     thumbnailSessionMutex.withLock {
                         ensureActive()
-                        cursor.syncCachedSlots { idx -> thumbnailCache.containsKey(idx) }
+                        cursor.syncCachedSlots { idx -> isThumbnailCached(idx) }
                         if (cursor.isExhausted()) return@withLock
 
                         val slotTimestampsUs = cursor.slotTimestampsUs
@@ -641,17 +656,16 @@ class PlayerViewModel : ViewModel() {
                                 try {
                                     withContext(callerContext) {
                                         ensureActive()
-                                        val batchMap = HashMap<Int, Bitmap>(chunk.size)
-                                        for ((timestampUs, bitmap) in chunk) {
-                                            putMatchingSlotsForTimestamp(
-                                                slotTimestampsUs = slotTimestampsUs,
-                                                timestampUs = timestampUs,
-                                                bitmap = bitmap,
-                                                outBatch = batchMap,
-                                            )
-                                        }
-                                        if (batchMap.isNotEmpty()) {
-                                            thumbnailCache.putAll(batchMap)
+                                        if (chunk.isNotEmpty()) {
+                                            Snapshot.withMutableSnapshot {
+                                                for ((timestampUs, bitmap) in chunk) {
+                                                    putMatchingSlotsForTimestamp(
+                                                        slotTimestampsUs = slotTimestampsUs,
+                                                        timestampUs = timestampUs,
+                                                        bitmap = bitmap,
+                                                    )
+                                                }
+                                            }
                                         }
                                         for ((_, bitmap) in chunk) {
                                             publishedBitmaps.add(bitmap)
@@ -690,19 +704,24 @@ class PlayerViewModel : ViewModel() {
         slotTimestampsUs: LongArray,
         timestampUs: Long,
         bitmap: Bitmap,
-        outBatch: MutableMap<Int, Bitmap>,
     ) {
         val found = slotTimestampsUs.binarySearch(timestampUs)
         if (found < 0) return
-        outBatch[found] = bitmap
+        if (found < MAX_THUMBNAIL_COUNT) {
+            thumbnailSlots[found].value = bitmap
+        }
         var left = found - 1
         while (left >= 0 && slotTimestampsUs[left] == timestampUs) {
-            outBatch[left] = bitmap
+            if (left < MAX_THUMBNAIL_COUNT) {
+                thumbnailSlots[left].value = bitmap
+            }
             left -= 1
         }
         var right = found + 1
         while (right < slotTimestampsUs.size && slotTimestampsUs[right] == timestampUs) {
-            outBatch[right] = bitmap
+            if (right < MAX_THUMBNAIL_COUNT) {
+                thumbnailSlots[right].value = bitmap
+            }
             right += 1
         }
     }
@@ -738,14 +757,26 @@ class PlayerViewModel : ViewModel() {
         activeThumbnailDurationMs = 0L
         activeThumbnailCount = 0
         activeThumbnailAnchorIndex = 0
-        if (recycleBitmaps) {
-            thumbnailCache.values.forEach { bitmap ->
-                if (!bitmap.isRecycled) {
-                    bitmap.recycle()
+        val bitmapsToRecycle: MutableSet<Bitmap>? =
+            if (recycleBitmaps) {
+                Collections.newSetFromMap(IdentityHashMap<Bitmap, Boolean>())
+            } else {
+                null
+            }
+        Snapshot.withMutableSnapshot {
+            for (slot in thumbnailSlots) {
+                val bitmap = slot.value
+                if (bitmap != null) {
+                    slot.value = null
+                    bitmapsToRecycle?.add(bitmap)
                 }
             }
         }
-        thumbnailCache.clear()
+        bitmapsToRecycle?.forEach { bitmap ->
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
+        }
     }
 
     // ── Scrub preview ───────────────────────────────────────────────────
@@ -1296,7 +1327,7 @@ class PlayerViewModel : ViewModel() {
                     val savedTreeUriStr = persisted.customExportTreeUri
                     val validatedUri =
                         if (!savedTreeUriStr.isNullOrEmpty()) {
-                            val parsed = Uri.parse(savedTreeUriStr)
+                            val parsed = savedTreeUriStr.toUri()
                             val hasPermission =
                                 try {
                                     context.contentResolver.persistedUriPermissions.any { perm ->

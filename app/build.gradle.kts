@@ -95,6 +95,13 @@ android {
         compose = true
         buildConfig = true
     }
+
+    lint {
+        warningsAsErrors = true
+        abortOnError = true
+        checkDependencies = true
+        lintConfig = rootProject.file("lint.xml")
+    }
 }
 
 kotlin {

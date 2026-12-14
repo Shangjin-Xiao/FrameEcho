@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URISyntaxException
 import java.net.URL
 
 /**
@@ -36,6 +38,12 @@ data class ReleaseInfo(
 object UpdateChecker {
     private const val GITHUB_API_URL =
         "https://api.github.com/repos/Shangjin-Xiao/FrameEcho/releases/latest"
+
+    private const val OFFICIAL_RELEASES_HOST = "github.com"
+    private const val OFFICIAL_RELEASES_PATH = "/Shangjin-Xiao/FrameEcho/releases"
+
+    const val OFFICIAL_RELEASES_URL =
+        "https://github.com/Shangjin-Xiao/FrameEcho/releases"
 
     /**
      * Fetches the latest release from GitHub.
@@ -88,10 +96,11 @@ object UpdateChecker {
                 connection.disconnect()
 
                 val json = JSONObject(responseBody)
+                val safeHtmlUrl = sanitizeReleaseUrl(json.optString("html_url", ""))
                 ReleaseInfo(
                     tagName = json.optString("tag_name", ""),
                     name = json.optString("name", ""),
-                    htmlUrl = json.optString("html_url", ""),
+                    htmlUrl = safeHtmlUrl,
                     body = json.optString("body", ""),
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -100,6 +109,59 @@ object UpdateChecker {
                 null
             }
         }
+
+    /**
+     * Validates that [rawUrl] points strictly to the official FrameEcho GitHub Releases page
+     * over HTTPS without userInfo, custom ports, or path traversal segments.
+     */
+    fun isTrustedReleaseUrl(rawUrl: String): Boolean {
+        val candidate = rawUrl.trim()
+        if (candidate.isEmpty()) return false
+
+        val uri =
+            try {
+                URI(candidate)
+            } catch (ignored: URISyntaxException) {
+                return false
+            }
+
+        val hasTrustedAuthority =
+            !uri.isOpaque &&
+                uri.scheme.equals("https", ignoreCase = true) &&
+                uri.host.equals(OFFICIAL_RELEASES_HOST, ignoreCase = true) &&
+                uri.userInfo == null &&
+                uri.rawUserInfo == null &&
+                uri.rawAuthority?.contains('@') != true &&
+                uri.port == -1
+        if (!hasTrustedAuthority) return false
+
+        val rawPath = uri.rawPath ?: return false
+        val decodedPath = uri.path ?: return false
+        val hasTraversalOrBackslash =
+            rawPath.contains('\\') ||
+                decodedPath.contains('\\') ||
+                rawPath.split('/').any { it == ".." } ||
+                decodedPath.split('/').any { it == ".." }
+        if (hasTraversalOrBackslash) return false
+
+        val normalizedPath = uri.normalize().path ?: return false
+        val isTrustedPath =
+            !normalizedPath.split('/').any { it == ".." } &&
+                (
+                    normalizedPath == OFFICIAL_RELEASES_PATH ||
+                        normalizedPath.startsWith("$OFFICIAL_RELEASES_PATH/")
+                )
+        return isTrustedPath
+    }
+
+    /**
+     * Returns [rawUrl] (trimmed) if it passes [isTrustedReleaseUrl], or [OFFICIAL_RELEASES_URL]
+     * as a safe fallback otherwise.
+     */
+    fun sanitizeReleaseUrl(rawUrl: String): String {
+        val candidate = rawUrl.trim()
+        return if (isTrustedReleaseUrl(candidate)) candidate else OFFICIAL_RELEASES_URL
+    }
 
     /**
      * Returns `true` when [remoteVersion] is strictly newer than [currentVersion].

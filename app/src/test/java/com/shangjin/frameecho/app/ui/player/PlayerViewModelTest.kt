@@ -542,7 +542,7 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `progressive 8-frame chunking cuts simulated virtual-time first viewport cache latency over 90 percent and reduces state map writes from 150 to 19`() {
+    fun `progressive 8-frame chunking cuts simulated virtual-time first viewport cache latency over 90 percent and reduces snapshot commits from 150 to 19`() {
         val standardDispatcher = StandardTestDispatcher()
         Dispatchers.setMain(standardDispatcher)
         runTest(standardDispatcher) {
@@ -554,7 +554,7 @@ class PlayerViewModelTest {
 
             // Note: Measures deterministic virtual-time cache readiness under a simulated fixed
             // 20ms per-frame decode delay (not physical device codec/GPU rendering time) and
-            // exact Compose SnapshotStateMap write counts.
+            // exact Compose Snapshot write/apply commit counts.
 
             // 1. Baseline simulation: monolithic 150-frame decode + per-key SnapshotStateMap writes
             val baselineMap: SnapshotStateMap<Int, Bitmap> = mutableStateMapOf()
@@ -597,7 +597,7 @@ class PlayerViewModelTest {
                 baselineObserver.dispose()
             }
 
-            // 2. Optimized progressive mode: 8-frame chunks + putAll batch state commits
+            // 2. Optimized progressive mode: 8-frame chunks + atomic Snapshot.withMutableSnapshot slot commits
             val benchViewModel = PlayerViewModel()
             val benchExtractor = mockk<FrameExtractor>(relaxed = true)
             benchViewModel.setDependenciesForTesting(benchExtractor, frameExporter)
@@ -634,11 +634,20 @@ class PlayerViewModelTest {
                 }
             }
 
-            var progressiveMapWrites = 0
+            // Record every per-slot StateObject owned by benchViewModel so we only count its commits
+            val allSlotStateObjects = mutableSetOf<Any>()
+            Snapshot.observe(readObserver = { allSlotStateObjects.add(it) }) {
+                for (i in 0 until totalFrames) {
+                    benchViewModel.getThumbnail(i)
+                }
+            }
+            assertEquals(totalFrames, allSlotStateObjects.size)
+
+            var progressiveSnapshotCommits = 0
             val progressiveObserver =
-                Snapshot.registerGlobalWriteObserver { obj ->
-                    if (obj is SnapshotStateMap<*, *>) {
-                        progressiveMapWrites += 1
+                Snapshot.registerApplyObserver { applied, _ ->
+                    if (applied.any { it in allSlotStateObjects }) {
+                        progressiveSnapshotCommits += 1
                     }
                 }
             val progressiveStartMs = currentTime
@@ -681,11 +690,189 @@ class PlayerViewModelTest {
                 latencyReduction > 0.90,
             )
 
-            // Main-thread SnapshotStateMap writes drop from 150 per-item writes to 19 chunked putAll commits
+            // Main-thread snapshot commits drop from 150 per-item writes to 19 atomic chunk commits
             assertEquals(150, baselineMapWrites)
-            assertEquals(19, progressiveMapWrites)
-            assertTrue(progressiveMapWrites <= 19)
+            assertEquals(19, progressiveSnapshotCommits)
+            assertTrue(progressiveSnapshotCommits <= 19)
         }
+    }
+
+    @Test
+    fun `streaming 19 chunks isolates per-slot snapshot reads with zero offscreen invalidations for visible slots`() =
+        runTest {
+            val durationMs = 900_000L // 150 thumbnails -> 19 chunks (18 * 8 + 6)
+            val totalFrames = PlayerViewModel.thumbnailCountForDuration(durationMs)
+            assertEquals(150, totalFrames)
+
+            val localViewModel = PlayerViewModel()
+            val localExtractor = mockk<FrameExtractor>(relaxed = true)
+            localViewModel.setDependenciesForTesting(localExtractor, frameExporter)
+            val uri = mockk<Uri>()
+
+            coEvery {
+                localExtractor.extractThumbnails(any(), any<Int>(), any(), any<ThumbnailCursor>(), any())
+            } coAnswers {
+                val chunkSize = arg<Int>(2)
+                val cursor = arg<ThumbnailCursor>(3)
+                val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
+                val pending = ArrayList<Pair<Long, Bitmap>>(chunkSize)
+                while (true) {
+                    val step = cursor.nextTimestampUs(pending.isNotEmpty())
+                    if (step == ThumbnailCursor.END_OF_STREAM) break
+                    if (step == ThumbnailCursor.FLUSH_PARTIAL_CHUNK) {
+                        if (pending.isNotEmpty()) {
+                            val emitted = pending.toList()
+                            pending.clear()
+                            onChunk(emitted)
+                        }
+                        continue
+                    }
+                    pending.add(step to mockk(relaxed = true))
+                    if (pending.size >= chunkSize) {
+                        val emitted = pending.toList()
+                        pending.clear()
+                        onChunk(emitted)
+                    }
+                }
+                if (pending.isNotEmpty()) {
+                    onChunk(pending.toList())
+                }
+            }
+
+            // Subscribe to each visible slot 0..7 independently via Snapshot.observe
+            val visibleSlotStateObjects =
+                Array(8) { slotIdx ->
+                    val reads = mutableSetOf<Any>()
+                    Snapshot.observe(readObserver = { reads.add(it) }) {
+                        localViewModel.getThumbnail(slotIdx)
+                    }
+                    assertEquals("Slot $slotIdx must subscribe to exactly 1 StateObject", 1, reads.size)
+                    reads.single()
+                }
+            assertEquals(
+                "Visible slots 0..7 must each own a distinct per-slot StateObject",
+                8,
+                visibleSlotStateObjects.toSet().size,
+            )
+
+            val allSlotStateObjects = mutableSetOf<Any>()
+            Snapshot.observe(readObserver = { allSlotStateObjects.add(it) }) {
+                for (i in 0 until totalFrames) {
+                    localViewModel.getThumbnail(i)
+                }
+            }
+
+            var totalChunkCommits = 0
+            val visibleSlotInvalidations = IntArray(8)
+            var offscreenChunkVisibleInvalidations = 0
+            val applyObserver =
+                Snapshot.registerApplyObserver { applied, _ ->
+                    if (applied.any { it in allSlotStateObjects }) {
+                        totalChunkCommits += 1
+                        val isOffscreenChunk = totalChunkCommits > 1
+                        for (slotIdx in 0 until 8) {
+                            if (visibleSlotStateObjects[slotIdx] in applied) {
+                                visibleSlotInvalidations[slotIdx] += 1
+                                if (isOffscreenChunk) {
+                                    offscreenChunkVisibleInvalidations += 1
+                                }
+                            }
+                        }
+                    }
+                }
+
+            try {
+                localViewModel.setVideoUri(uri)
+                localViewModel.updateDuration(durationMs)
+                advanceUntilIdle()
+            } finally {
+                applyObserver.dispose()
+            }
+
+            assertEquals("Expected 19 atomic chunk commits for 150 thumbnails", 19, totalChunkCommits)
+            for (slotIdx in 0 until 8) {
+                assertEquals(
+                    "Visible slot $slotIdx must be invalidated exactly once (when its own chunk commits)",
+                    1,
+                    visibleSlotInvalidations[slotIdx],
+                )
+                assertNotNull(localViewModel.getThumbnail(slotIdx))
+            }
+            assertEquals(
+                "Offscreen chunks 2..19 must trigger zero invalidations on visible slots 0..7",
+                0,
+                offscreenChunkVisibleInvalidations,
+            )
+        }
+
+    @Test
+    fun `getThumbnail returns null for out-of-bounds indices and onCleared clears slots before recycling shared bitmaps`() =
+        runTest {
+            val localViewModel = PlayerViewModel()
+            val localExtractor = mockk<FrameExtractor>(relaxed = true)
+            localViewModel.setDependenciesForTesting(localExtractor, frameExporter)
+            val uri = mockk<Uri>()
+
+            assertNull(localViewModel.getThumbnail(-1))
+            assertNull(localViewModel.getThumbnail(PlayerViewModel.MAX_THUMBNAIL_COUNT))
+            assertNull(localViewModel.getThumbnail(Int.MAX_VALUE))
+
+            // Very short video (5ms) causes multiple slots to map to the same 0us timestamp and share a Bitmap
+            var recycled = false
+            var slotNullWhenRecycleCalled = false
+            val sharedBitmap =
+                mockk<Bitmap> {
+                    every { isRecycled } answers { recycled }
+                    every { recycle() } answers {
+                        slotNullWhenRecycleCalled = (0 until 10).all { localViewModel.getThumbnail(it) == null }
+                        recycled = true
+                    }
+                }
+            coEvery {
+                localExtractor.extractThumbnails(any(), any<Int>(), any(), any<ThumbnailCursor>(), any())
+            } coAnswers {
+                val cursor = arg<ThumbnailCursor>(3)
+                val onChunk = arg<suspend (List<Pair<Long, Bitmap>>) -> Unit>(4)
+                val step = cursor.nextTimestampUs(false)
+                if (step >= 0L) {
+                    onChunk(listOf(step to sharedBitmap))
+                }
+            }
+
+            localViewModel.setVideoUri(uri)
+            localViewModel.updateDuration(5L)
+            advanceUntilIdle()
+
+            assertEquals(sharedBitmap, localViewModel.getThumbnail(0))
+            assertEquals(sharedBitmap, localViewModel.getThumbnail(1))
+
+            localViewModel.onCleared()
+
+            assertTrue("Slots must be cleared before Bitmap.recycle() executes", slotNullWhenRecycleCalled)
+            verify(exactly = 1) { sharedBitmap.recycle() }
+            assertNull(localViewModel.getThumbnail(0))
+            assertNull(localViewModel.getThumbnail(1))
+        }
+
+    @Test
+    fun `getThumbnail bytecode avoids Integer boxing and SnapshotStateMap lookup`() {
+        val disassembly =
+            javapMethod(
+                "com.shangjin.frameecho.app.ui.player.PlayerViewModel",
+                "getThumbnail",
+            )
+        assertFalse(
+            "getThumbnail must not box Int index via Integer.valueOf",
+            disassembly.contains("Integer.valueOf"),
+        )
+        assertFalse(
+            "getThumbnail must not read SnapshotStateMap",
+            disassembly.contains("SnapshotStateMap"),
+        )
+        assertTrue(
+            "getThumbnail must index directly into the MutableState slot array",
+            disassembly.contains("aaload") && disassembly.contains("MutableState.getValue"),
+        )
     }
 
     @Test

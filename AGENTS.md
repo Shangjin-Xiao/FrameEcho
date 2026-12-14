@@ -1,62 +1,70 @@
-# FrameEcho 研发与编码代理指南
+# AGENTS.md
 
-本仓库采用多模块 Android Gradle 架构，包含 `:app`（`github` 与 `play` 双渠道）及 `:core:common`、`:core:media`、`:core:model` 三个核心库模块，构建基线为 JDK 17、Gradle 8.11.1、AGP 8.9.1 与 Kotlin 2.1.10。
+本文档为 `FrameEcho` 仓库提供本地研发与自动化代理的代码格式、静态分析、Android Lint、单元测试与构建指引，与 `.github/workflows/ci.yml` 及 `.github/workflows/release.yml` 门禁保持完全对齐。
 
-## 代码质量门禁与常用命令
+## 模块与分发风味
 
-提交代码或发起 Pull Request 前，请按顺序执行以下检查，确保与 `.github/workflows/ci.yml` 保持一致：
+根据 `settings.gradle.kts` 与 `app/build.gradle.kts`，项目包含以下 4 个 Gradle 模块（构建基线：JDK 17+、`minSdk = 26`、`compileSdk = 36`、Gradle 8.11.1、AGP 8.9.1、Kotlin 2.1.10）：
 
-### 1. 一键自动格式化（Spotless + ktlint）
+- `:app`：Android 应用模块，配置了 `distribution` 风味维度，包含 `github`（GitHub Releases 渠道，启用应用内更新）与 `play`（Google Play 渠道，离线、禁用应用内更新、裁剪多余媒体与网络权限）两个分发风味。
+- `:core:common`：通用工具与基础能力库模块。
+- `:core:media`：视频抽帧、缩略图游标、HDR 色彩与导出核心模块。
+- `:core:model`：跨模块共享数据模型。
 
-自动按官方 Kotlin 代码风格（`.editorconfig`）移除未使用导入、清理同包冗余导入、排序导入并统一 `.kt` / `.kts` 缩进排版：
+## 编码规范与门禁约束
+
+1. **严格编译告警拦截**：四个模块均已迁移至类型安全的 `kotlin { compilerOptions { ... } }`，并强制启用 `JvmTarget.JVM_17` 与 `allWarningsAsErrors.set(true)`，任何 Kotlin 编译器告警均会导致构建失败。
+2. **严格 Android Lint 门禁**：四个模块均启用 `warningsAsErrors = true` 与 `abortOnError = true`，并引用根目录共享的 `lint.xml`（仅将外部发版触发的 `GradleDependency` 与 `AndroidGradlePluginVersion` 设为 `informational`）。严禁以 `@SuppressLint` 或 `lint-baseline.xml` 掩盖真实缺陷；修改 `app/src/main/res/values/strings.xml` 时必须同步更新 `values-es`、`values-ja`、`values-zh-rCN`。
+3. **禁止静默空 `catch` 块**：Detekt 已收紧 `EmptyCatchBlock` 与 `SwallowedException` 规则（不再放行 `catch (_: Exception) { }`）。捕获异常时应记录脱敏日志（如复用 `LogUtils.w` / `LogUtils.e`），或在确属预期降级探测时显式命名为 `ignored` / `expected` 并说明原因。
+4. **禁止吞没协程取消异常**：在挂起函数或协程上下文中捕获泛化 `Exception` 时，必须先显式重新抛出 `CancellationException`。
+5. **遵循仓库依赖模式**：`settings.gradle.kts` 启用了 `RepositoriesMode.FAIL_ON_PROJECT_REPOS`，禁止在子模块构建脚本中声明项目级 `repositories`。
+
+## 标准检查、测试与构建命令
+
+请在仓库根目录**分步顺序执行**以下命令（避免并发任务争用或内存峰值过高）：
+
+### 1. 自动格式化与格式校验（Spotless + ktlint）
 
 ```bash
 ./gradlew spotlessApply
-```
-
-### 2. 格式校验（Spotless）
-
-```bash
 ./gradlew spotlessCheck
 ```
 
-### 3. Kotlin AST 静态分析（Detekt）
-
-覆盖全部四个模块，配置位于 `config/detekt/detekt.yml`：
-
-```bash
-./gradlew detekt
-```
-
-也可与格式检查合并执行（与 CI 严格门禁命令一致）：
+### 2. Kotlin AST 静态分析（Detekt，与 CI 一致）
 
 ```bash
 ./gradlew spotlessCheck detekt --no-daemon --stacktrace
 ```
 
-### 4. Android Lint 检查
+### 3. Android Lint 静态检查（双风味 + 全部核心模块）
 
 ```bash
 ./gradlew lintGithubDebug lintPlayDebug :core:common:lintDebug :core:media:lintDebug :core:model:lintDebug --no-daemon --stacktrace
 ```
 
-### 5. 单元测试
+### 4. 双风味 Debug 单元测试（与 `ci.yml` 一致）
 
 ```bash
 ./gradlew testGithubDebugUnitTest testPlayDebugUnitTest :core:common:testDebugUnitTest :core:media:testDebugUnitTest :core:model:testDebugUnitTest --no-daemon --stacktrace
 ```
 
-### 6. 构建 Debug APK
+### 5. 双风味 Release 单元测试（与 `release.yml` 前置 `verify` 作业一致）
+
+```bash
+./gradlew testGithubReleaseUnitTest testPlayReleaseUnitTest :core:common:testReleaseUnitTest :core:media:testReleaseUnitTest :core:model:testReleaseUnitTest --no-daemon --stacktrace
+```
+
+> 说明：`app/build.gradle.kts` 仅在任务图包含 `:app:assembleRelease`、`:app:assembleGithubRelease`、`:app:assemblePlayRelease`、`:app:bundleRelease`、`:app:bundleGithubRelease` 或 `:app:bundlePlayRelease` 等打包任务时才强制要求生产签名属性，因此上述 Release 单元测试命令可在无生产签名密钥的本地环境及只读 `verify` 作业中安全执行。
+
+### 6. 双风味 Debug 构建（与 `ci.yml` 一致）
 
 ```bash
 ./gradlew assembleGithubDebug assemblePlayDebug --no-daemon --stacktrace
 ```
 
-> 提示：在内存受限环境（如 `-Xmx2048m`）构建双渠道 APK 时，可附加 `--max-workers=2` 降低并发峰值内存。
+> 提示：在内存受限环境（默认 `-Xmx2048m`）执行构建时，可附加 `--max-workers=2` 降低并发峰值内存。
 
-## 编码规范与约束
+## 重要约束：禁止单独调用无风味 `testReleaseUnitTest`
 
-1. **严格编译告警拦截**：四个模块均已迁移至类型安全的 `kotlin { compilerOptions { ... } }`，并强制启用 `JvmTarget.JVM_17` 与 `allWarningsAsErrors.set(true)`，任何 Kotlin 编译器告警均会导致构建失败。
-2. **禁止静默空 `catch` 块**：Detekt 已收紧 `EmptyCatchBlock` 与 `SwallowedException` 规则（不再放行 `catch (_: Exception) { }`）。捕获异常时应记录脱敏日志（如复用 `LogUtils.w` / `LogUtils.e`），或在确属预期降级探测时显式命名为 `ignored` / `expected` 并说明原因。
-3. **禁止吞没协程取消异常**：在挂起函数或协程上下文中捕获泛化 `Exception` 时，必须先显式重新抛出 `CancellationException`。
-4. **遵循仓库依赖模式**：`settings.gradle.kts` 启用了 `RepositoriesMode.FAIL_ON_PROJECT_REPOS`，禁止在子模块构建脚本中声明项目级 `repositories`。
+- **严禁**使用 `./gradlew testReleaseUnitTest`（或 `./gradlew testDebugUnitTest`）代替上述显式双风味测试命令。
+- 原因：`:app` 模块定义了 `github` 与 `play` 两个产品风味，生成的单元测试任务名为 `testGithubReleaseUnitTest` 与 `testPlayReleaseUnitTest`（Debug 同理）。直接调用无风味的 `testReleaseUnitTest` 时，Gradle 仅会匹配没有风味维度的 `:core:common`、`:core:media`、`:core:model` 模块，从而**静默跳过 `:app` 模块的全部单元测试文件**（包括 `DistributionAndPermissionPolicyTest` 等双风味权限与策略校验测试）。

@@ -1,5 +1,6 @@
 package com.shangjin.frameecho.app.ui.about
 
+import android.content.ActivityNotFoundException
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
@@ -54,6 +56,33 @@ import com.shangjin.frameecho.R
 import com.shangjin.frameecho.app.ui.components.OnboardingManager
 import com.shangjin.frameecho.app.ui.components.TooltipWrapper
 import kotlinx.coroutines.launch
+import java.util.Locale
+
+private const val WEBSITE_BASE_URL = "https://frameecho.shangjinyun.cn"
+
+internal data class AboutWebsiteLinks(
+    val officialWebsiteUrl: String,
+    val officialWebsiteLabel: String,
+    val privacyPolicyUrl: String,
+    val privacyPolicyLabel: String,
+)
+
+internal fun resolveAboutWebsiteLinks(locale: Locale): AboutWebsiteLinks =
+    if (locale.language.equals("zh", ignoreCase = true)) {
+        AboutWebsiteLinks(
+            officialWebsiteUrl = "$WEBSITE_BASE_URL/",
+            officialWebsiteLabel = "frameecho.shangjinyun.cn",
+            privacyPolicyUrl = "$WEBSITE_BASE_URL/privacy",
+            privacyPolicyLabel = "frameecho.shangjinyun.cn/privacy",
+        )
+    } else {
+        AboutWebsiteLinks(
+            officialWebsiteUrl = "$WEBSITE_BASE_URL/en",
+            officialWebsiteLabel = "frameecho.shangjinyun.cn/en",
+            privacyPolicyUrl = "$WEBSITE_BASE_URL/privacy-en",
+            privacyPolicyLabel = "frameecho.shangjinyun.cn/privacy-en",
+        )
+    }
 
 private val ModifierFillMaxWidth = Modifier.fillMaxWidth()
 private val ModifierHeight12 = Modifier.height(12.dp)
@@ -66,9 +95,18 @@ private val ModifierPaddingVertical4 = Modifier.padding(vertical = 4.dp)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AboutScreen(onNavigateBack: () -> Unit = {}) {
+fun AboutScreen(
+    onNavigateBack: () -> Unit = {},
+) {
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val activeLocale =
+        remember(configuration) {
+            val locales = configuration.locales
+            if (!locales.isEmpty) locales[0] else Locale.getDefault()
+        }
+    val websiteLinks = remember(activeLocale) { resolveAboutWebsiteLinks(activeLocale) }
     val onboardingManager = remember { OnboardingManager(context) }
     val updatePreferences =
         remember {
@@ -86,6 +124,20 @@ fun AboutScreen(onNavigateBack: () -> Unit = {}) {
     val msgAlreadyLatest = stringResource(R.string.update_already_latest)
     val msgIgnoredVersionTemplate = stringResource(R.string.update_ignored_version)
     val msgCheckFailed = stringResource(R.string.update_check_failed)
+    val msgOpenUrlFailed = stringResource(R.string.error_no_app_to_open_media)
+    val openExternalUri: (String) -> Unit = { url ->
+        try {
+            uriHandler.openUri(url)
+        } catch (ignored: ActivityNotFoundException) {
+            scope.launch {
+                snackbarHostState.showSnackbar(msgOpenUrlFailed)
+            }
+        } catch (ignored: IllegalArgumentException) {
+            scope.launch {
+                snackbarHostState.showSnackbar(msgOpenUrlFailed)
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -260,7 +312,7 @@ fun AboutScreen(onNavigateBack: () -> Unit = {}) {
                             },
                             modifier =
                                 Modifier.clickable(role = Role.Button) {
-                                    uriHandler.openUri("https://github.com/Shangjin-Xiao")
+                                    openExternalUri("https://github.com/Shangjin-Xiao")
                                 },
                         )
 
@@ -284,7 +336,7 @@ fun AboutScreen(onNavigateBack: () -> Unit = {}) {
                             },
                             modifier =
                                 Modifier.clickable(role = Role.Button) {
-                                    uriHandler.openUri("https://github.com/Shangjin-Xiao/FrameEcho")
+                                    openExternalUri("https://github.com/Shangjin-Xiao/FrameEcho")
                                 },
                         )
 
@@ -294,7 +346,7 @@ fun AboutScreen(onNavigateBack: () -> Unit = {}) {
                             headlineContent = { Text(stringResource(R.string.official_website)) },
                             supportingContent = {
                                 Text(
-                                    text = "frameecho.shangjinyun.cn",
+                                    text = websiteLinks.officialWebsiteLabel,
                                     color = MaterialTheme.colorScheme.primary,
                                     textDecoration = TextDecoration.Underline,
                                 )
@@ -308,7 +360,31 @@ fun AboutScreen(onNavigateBack: () -> Unit = {}) {
                             },
                             modifier =
                                 Modifier.clickable(role = Role.Button) {
-                                    uriHandler.openUri("https://frameecho.shangjinyun.cn")
+                                    openExternalUri(websiteLinks.officialWebsiteUrl)
+                                },
+                        )
+
+                        HorizontalDivider(modifier = ModifierPaddingHorizontal16)
+
+                        ListItem(
+                            headlineContent = { Text(stringResource(R.string.privacy_policy)) },
+                            supportingContent = {
+                                Text(
+                                    text = websiteLinks.privacyPolicyLabel,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    textDecoration = TextDecoration.Underline,
+                                )
+                            },
+                            trailingContent = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            modifier =
+                                Modifier.clickable(role = Role.Button) {
+                                    openExternalUri(websiteLinks.privacyPolicyUrl)
                                 },
                         )
 
@@ -332,7 +408,7 @@ fun AboutScreen(onNavigateBack: () -> Unit = {}) {
                             },
                             modifier =
                                 Modifier.clickable(role = Role.Button) {
-                                    uriHandler.openUri("https://github.com/Shangjin-Xiao/FrameEcho/issues")
+                                    openExternalUri("https://github.com/Shangjin-Xiao/FrameEcho/issues")
                                 },
                         )
                     }
@@ -398,7 +474,7 @@ fun AboutScreen(onNavigateBack: () -> Unit = {}) {
                         },
                         modifier =
                             Modifier.clickable(role = Role.Button) {
-                                uriHandler.openUri("https://github.com/Shangjin-Xiao/FrameEcho/blob/main/LICENSE")
+                                openExternalUri("https://github.com/Shangjin-Xiao/FrameEcho/blob/main/LICENSE")
                             },
                     )
                 }
@@ -407,12 +483,14 @@ fun AboutScreen(onNavigateBack: () -> Unit = {}) {
         }
 
         // ── Update Dialog ─────────────────────────────────────────
-        if (BuildConfig.ENABLE_IN_APP_UPDATE && showUpdateDialog && latestRelease != null) {
+        val currentRelease = latestRelease
+        if (BuildConfig.ENABLE_IN_APP_UPDATE && showUpdateDialog && currentRelease != null) {
             UpdateDialog(
-                releaseInfo = latestRelease!!,
+                releaseInfo = currentRelease,
                 onGoToRelease = {
                     showUpdateDialog = false
-                    uriHandler.openUri(latestRelease!!.htmlUrl)
+                    val targetUrl = UpdateChecker.sanitizeReleaseUrl(currentRelease.htmlUrl)
+                    openExternalUri(targetUrl)
                 },
                 onIgnoreThisTime = {
                     showUpdateDialog = false
@@ -420,7 +498,7 @@ fun AboutScreen(onNavigateBack: () -> Unit = {}) {
                 onIgnorePermanently = {
                     showUpdateDialog = false
                     scope.launch {
-                        updatePreferences?.ignoreVersionPermanently(latestRelease!!.tagName)
+                        updatePreferences?.ignoreVersionPermanently(currentRelease.tagName)
                     }
                 },
             )
