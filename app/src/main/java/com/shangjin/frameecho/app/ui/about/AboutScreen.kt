@@ -1,5 +1,6 @@
 package com.shangjin.frameecho.app.ui.about
 
+import android.content.ActivityNotFoundException
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -87,6 +88,7 @@ fun AboutScreen(
     val msgAlreadyLatest = stringResource(R.string.update_already_latest)
     val msgIgnoredVersionTemplate = stringResource(R.string.update_ignored_version)
     val msgCheckFailed = stringResource(R.string.update_check_failed)
+    val msgOpenUrlFailed = stringResource(R.string.error_no_app_to_open_media)
 
     Scaffold(
         topBar = {
@@ -394,12 +396,24 @@ fun AboutScreen(
         }
 
         // ── Update Dialog ─────────────────────────────────────────
-        if (BuildConfig.ENABLE_IN_APP_UPDATE && showUpdateDialog && latestRelease != null) {
+        val currentRelease = latestRelease
+        if (BuildConfig.ENABLE_IN_APP_UPDATE && showUpdateDialog && currentRelease != null) {
             UpdateDialog(
-                releaseInfo = latestRelease!!,
+                releaseInfo = currentRelease,
                 onGoToRelease = {
                     showUpdateDialog = false
-                    uriHandler.openUri(latestRelease!!.htmlUrl)
+                    val targetUrl = UpdateChecker.sanitizeReleaseUrl(currentRelease.htmlUrl)
+                    try {
+                        uriHandler.openUri(targetUrl)
+                    } catch (_: ActivityNotFoundException) {
+                        scope.launch {
+                            snackbarHostState.showSnackbar(msgOpenUrlFailed)
+                        }
+                    } catch (_: IllegalArgumentException) {
+                        scope.launch {
+                            snackbarHostState.showSnackbar(msgOpenUrlFailed)
+                        }
+                    }
                 },
                 onIgnoreThisTime = {
                     showUpdateDialog = false
@@ -407,7 +421,7 @@ fun AboutScreen(
                 onIgnorePermanently = {
                     showUpdateDialog = false
                     scope.launch {
-                        updatePreferences?.ignoreVersionPermanently(latestRelease!!.tagName)
+                        updatePreferences?.ignoreVersionPermanently(currentRelease.tagName)
                     }
                 }
             )
