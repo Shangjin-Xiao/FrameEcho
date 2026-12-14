@@ -132,7 +132,10 @@ class UpdateCheckerTest {
             "https://github.com/Shangjin-Xiao/FrameEcho/releases/%2e%2e/%2e%2e/other-org/repo",
             "https://github.com/Shangjin-Xiao/FrameEcho/releases-evil/tag/v1.2.0",
             "https://github.com/Shangjin-Xiao/FrameEcho/issues",
-            "https://github.com/other-org/FrameEcho/releases/tag/v1.2.0"
+            "https://github.com/other-org/FrameEcho/releases/tag/v1.2.0",
+            "/releases/latest",
+            "https:///Shangjin-Xiao/FrameEcho/releases",
+            "https://github.com:abc/Shangjin-Xiao/FrameEcho/releases"
         )
 
         for (url in invalidUrls) {
