@@ -50,9 +50,9 @@ fun ThumbnailTimeline(
     getThumbnail: (index: Int) -> Bitmap?,
     requestThumbnail: (index: Int) -> Unit,
     onThumbnailClick: (index: Int) -> Unit,
+    modifier: Modifier = Modifier,
     /** True while the user is dragging the seek bar — auto-scroll then follows without animating. */
-    isScrubbing: Boolean = false,
-    modifier: Modifier = Modifier
+    isScrubbing: Boolean = false
 ) {
     val listState = rememberLazyListState()
     val fractionProvider by rememberUpdatedState(currentPositionFraction)
