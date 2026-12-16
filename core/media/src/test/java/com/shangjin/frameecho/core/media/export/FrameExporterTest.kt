@@ -4264,4 +4264,445 @@ class FrameExporterTest {
                 io.mockk.unmockkObject(com.shangjin.frameecho.core.media.colorspace.HdrToneMapper)
             }
         }
+
+    @Test
+    fun `writeMotionPhotoXmpToStream matches injectMotionPhotoXmp byte for byte`() {
+        val context = mockk<Context>()
+        val exporter = FrameExporter(context)
+        val validJpegBytes =
+            byteArrayOf(
+                0xFF.toByte(),
+                0xD8.toByte(),
+                0xFF.toByte(),
+                0xDB.toByte(),
+                0x00,
+                0x04,
+                0x11,
+                0x22,
+                0xFF.toByte(),
+                0xD9.toByte(),
+            )
+
+        val expected = exporter.injectMotionPhotoXmp(validJpegBytes, 24680L, 1_234_567L)
+        val actual = ByteArrayOutputStream()
+        java.io.ByteArrayInputStream(validJpegBytes).use { input ->
+            exporter.writeMotionPhotoXmpToStream(
+                jpegInputStream = input,
+                outputStream = actual,
+                videoLength = 24680L,
+                presentationTimestampUs = 1_234_567L,
+            )
+        }
+
+        assertArrayEquals(expected, actual.toByteArray())
+    }
+
+    @Test
+    fun `writeMotionPhotoXmpToStream streams multi-chunk JPEG payloads larger than 64 KB`() {
+        val context = mockk<Context>()
+        val exporter = FrameExporter(context)
+        val payloadSize = 200 * 1024 // > 3 x 64 KB chunks
+        val largeJpeg = ByteArray(payloadSize)
+        largeJpeg[0] = 0xFF.toByte()
+        largeJpeg[1] = 0xD8.toByte()
+        for (i in 2 until payloadSize - 2) {
+            largeJpeg[i] = ((i * 31) and 0xFF).toByte()
+        }
+        largeJpeg[payloadSize - 2] = 0xFF.toByte()
+        largeJpeg[payloadSize - 1] = 0xD9.toByte()
+
+        val expected = exporter.injectMotionPhotoXmp(largeJpeg, 512_000L, 750_000L)
+        val actual = ByteArrayOutputStream()
+        java.io.ByteArrayInputStream(largeJpeg).use { input ->
+            exporter.writeMotionPhotoXmpToStream(
+                jpegInputStream = input,
+                outputStream = actual,
+                videoLength = 512_000L,
+                presentationTimestampUs = 750_000L,
+            )
+        }
+
+        val actualBytes = actual.toByteArray()
+        assertEquals(expected.size, actualBytes.size)
+        assertArrayEquals(expected, actualBytes)
+    }
+
+    @Test
+    fun `writeMotionPhotoXmpToStream rejects invalid SOI before writing any bytes`() {
+        val context = mockk<Context>()
+        val exporter = FrameExporter(context)
+        val invalidInputs =
+            listOf(
+                ByteArray(0),
+                byteArrayOf(0xFF.toByte()),
+                byteArrayOf(0x00, 0x01, 0x02, 0x03),
+                byteArrayOf(0xFF.toByte(), 0xD9.toByte(), 0x00, 0x00),
+            )
+
+        for (invalid in invalidInputs) {
+            val output = ByteArrayOutputStream()
+            assertThrows(IllegalArgumentException::class.java) {
+                java.io.ByteArrayInputStream(invalid).use { input ->
+                    exporter.writeMotionPhotoXmpToStream(
+                        jpegInputStream = input,
+                        outputStream = output,
+                        videoLength = 1000L,
+                        presentationTimestampUs = 500L,
+                    )
+                }
+            }
+            assertEquals("No bytes should be written before SOI validation passes", 0, output.size())
+        }
+    }
+
+    @Test
+    fun `writeMotionPhotoXmpToStream avoids whole-image ByteArray heap allocations`() {
+        val context = mockk<Context>()
+        val exporter = FrameExporter(context)
+        val jpegSizeBytes = 4 * 1024 * 1024 // 4 MiB simulated 4K JPEG
+        val jpegFile = tempFolder.newFile("large_4k_primary.jpg")
+        FileOutputStream(jpegFile).use { fos ->
+            fos.write(byteArrayOf(0xFF.toByte(), 0xD8.toByte()))
+            val chunk = ByteArray(64 * 1024) { 0x5A }
+            var remaining = jpegSizeBytes - 4
+            while (remaining > 0) {
+                val toWrite = minOf(remaining, chunk.size)
+                fos.write(chunk, 0, toWrite)
+                remaining -= toWrite
+            }
+            fos.write(byteArrayOf(0xFF.toByte(), 0xD9.toByte()))
+        }
+
+        val countingSink =
+            object : OutputStream() {
+                var totalBytes = 0L
+
+                override fun write(b: Int) {
+                    totalBytes += 1
+                }
+
+                override fun write(
+                    b: ByteArray,
+                    off: Int,
+                    len: Int,
+                ) {
+                    totalBytes += len
+                }
+            }
+
+        // Warm up XML serializer and classloading
+        java.io.FileInputStream(jpegFile).use { input ->
+            exporter.writeMotionPhotoXmpToStream(input, countingSink, 2_000_000L, 1_500_000L)
+        }
+        countingSink.totalBytes = 0L
+
+        val allocatedBefore = currentThreadAllocatedBytesOrNull()
+        java.io.FileInputStream(jpegFile).use { input ->
+            exporter.writeMotionPhotoXmpToStream(input, countingSink, 2_000_000L, 1_500_000L)
+        }
+        val allocatedAfter = currentThreadAllocatedBytesOrNull()
+
+        assertTrue("Expected streamed output larger than input JPEG", countingSink.totalBytes > jpegSizeBytes)
+        if (allocatedBefore != null && allocatedAfter != null) {
+            val allocatedDelta = allocatedAfter - allocatedBefore
+            // Streaming uses a 64 KB copy buffer + ~1 KB XMP header; must stay well below 1 MiB
+            // (whereas whole-image ByteArray copies would allocate >= 8 MiB for a 4 MiB JPEG).
+            assertTrue(
+                "Expected streaming heap allocation < 1 MiB for 4 MiB JPEG, got $allocatedDelta bytes",
+                allocatedDelta < 1024L * 1024L,
+            )
+        }
+    }
+
+    @Test
+    fun `exportMotionPhoto recycles intermediate bitmaps before extractVideoClip and cleans up primary temp file`() =
+        runBlocking {
+            io.mockk.mockkObject(com.shangjin.frameecho.core.media.colorspace.HdrToneMapper)
+            mockkStatic(Bitmap::class, DocumentFile::class, DocumentsContract::class)
+            try {
+                val cacheDir = tempFolder.newFolder("early_recycle_cache")
+                val context = mockk<Context>(relaxed = true)
+                val resolver = mockk<ContentResolver>(relaxed = true)
+                val treeUri = mockk<Uri>(relaxed = true)
+                val createdUri = mockk<Uri>(relaxed = true)
+                val tree = mockk<DocumentFile>(relaxed = true)
+                val document = mockk<DocumentFile>(relaxed = true)
+                val videoUri = mockk<Uri>(relaxed = true)
+                val outputBytes = ByteArrayOutputStream()
+
+                every { context.cacheDir } returns cacheDir
+                every { context.contentResolver } returns resolver
+                every { DocumentFile.fromTreeUri(context, treeUri) } returns tree
+                every { tree.createFile(any(), any()) } returns document
+                every { document.uri } returns createdUri
+                every { treeUri.authority } returns "selected.provider"
+                every { createdUri.scheme } returns ContentResolver.SCHEME_CONTENT
+                every { createdUri.authority } returns "selected.provider"
+                every { DocumentsContract.isDocumentUri(context, createdUri) } returns true
+                every { DocumentsContract.isTreeUri(createdUri) } returns true
+                every { DocumentsContract.getTreeDocumentId(treeUri) } returns "selected-tree"
+                every { DocumentsContract.getTreeDocumentId(createdUri) } returns "selected-tree"
+                every { resolver.openOutputStream(createdUri) } returns outputBytes
+                every { resolver.openAssetFileDescriptor(videoUri, "r") } returns null
+                every { resolver.openFileDescriptor(any(), "r") } returns null
+
+                val validJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+                val inputBitmap = mockk<Bitmap>(relaxed = true)
+                val softBitmap = mockk<Bitmap>(relaxed = true)
+                val processedBitmap = mockk<Bitmap>(relaxed = true)
+                val finalBitmap = mockk<Bitmap>(relaxed = true)
+
+                var softRecycled = false
+                var processedRecycled = false
+                var finalRecycled = false
+                var inputRecycled = false
+
+                every { inputBitmap.config } returns Bitmap.Config.HARDWARE
+                every { inputBitmap.copy(Bitmap.Config.ARGB_8888, false) } returns softBitmap
+                every { inputBitmap.recycle() } answers { inputRecycled = true }
+                every { softBitmap.recycle() } answers { softRecycled = true }
+                every { processedBitmap.width } returns 3840
+                every { processedBitmap.height } returns 2160
+                every { processedBitmap.recycle() } answers { processedRecycled = true }
+                every { finalBitmap.width } returns 1920
+                every { finalBitmap.height } returns 1080
+                every { finalBitmap.compress(Bitmap.CompressFormat.JPEG, any(), any()) } answers {
+                    thirdArg<OutputStream>().write(validJpeg)
+                    true
+                }
+                every { finalBitmap.recycle() } answers { finalRecycled = true }
+
+                every {
+                    com.shangjin.frameecho.core.media.colorspace.HdrToneMapper.process(
+                        bitmap = softBitmap,
+                        colorSpaceInfo = any(),
+                        isAlreadyToneMapped = any(),
+                    )
+                } returns processedBitmap
+                every { Bitmap.createScaledBitmap(processedBitmap, 1920, 1080, true) } returns finalBitmap
+
+                var recycledBeforeExtract = false
+                var primaryExistsDuringExtract = false
+
+                val videoFormat = buildMockFormat(mime = MediaFormat.MIMETYPE_VIDEO_AVC, maxInputSize = 65_536)
+                val videoSample = FakeSample(1_500_000L, 16L, ByteArray(16) { 0x11 })
+                val tracks = listOf(FakeTrack(videoFormat, listOf(videoSample)))
+
+                val exporter =
+                    FrameExporter(context).apply {
+                        extractorFactory = {
+                            recycledBeforeExtract = softRecycled && processedRecycled && finalRecycled && !inputRecycled
+                            primaryExistsDuringExtract =
+                                cacheDir.listFiles()?.any { it.name.startsWith("primary_") } == true
+                            var cursor = ExtractorCursor(tracks)
+                            val ext = mockk<MediaExtractor>(relaxed = true)
+                            every { ext.trackCount } returns 1
+                            every { ext.getTrackFormat(0) } returns videoFormat
+                            every { ext.selectTrack(any()) } answers {
+                                cursor.selectedTrack = firstArg()
+                                cursor.sampleIndex = 0
+                            }
+                            every { ext.seekTo(any(), any()) } answers { cursor.sampleIndex = 0 }
+                            every { ext.sampleTrackIndex } answers { if (cursor.currentSample() != null) 0 else -1 }
+                            every { ext.sampleTime } answers { cursor.currentSample()?.timeUs ?: -1L }
+                            every { ext.sampleSize } answers { cursor.currentSample()?.reportedSampleSize ?: -1L }
+                            every { ext.sampleFlags } answers { cursor.currentSample()?.flags ?: 0 }
+                            every { ext.readSampleData(any(), any()) } answers {
+                                val buf = firstArg<ByteBuffer>()
+                                val off = secondArg<Int>()
+                                val sample = cursor.currentSample() ?: return@answers -1
+                                buf.limit(off + sample.payload.size)
+                                buf.position(off)
+                                buf.duplicate().put(sample.payload)
+                                sample.payload.size
+                            }
+                            every { ext.advance() } answers {
+                                cursor.sampleIndex++
+                                cursor.currentSample() != null
+                            }
+                            ext
+                        }
+                        muxerFactory = { path ->
+                            val clipFile = java.io.File(path)
+                            val muxer = mockk<MediaMuxer>(relaxed = true)
+                            every { muxer.addTrack(any()) } returns 0
+                            every { muxer.writeSampleData(any(), any(), any()) } answers {
+                                clipFile.writeBytes(byteArrayOf(0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70))
+                            }
+                            muxer
+                        }
+                    }
+
+                val result =
+                    exporter.exportMotionPhoto(
+                        videoUri = videoUri,
+                        bitmap = inputBitmap,
+                        frame =
+                            CapturedFrame(
+                                timestampUs = 1_500_000L,
+                                width = 3840,
+                                height = 2160,
+                                colorSpace = ColorSpaceInfo(),
+                                metadata = VideoMetadata(durationMs = 3_000L),
+                            ),
+                        config =
+                            ExportConfig(
+                                motionPhoto = true,
+                                preserveMetadata = false,
+                                maxResolution = 1920,
+                            ),
+                        customExportTreeUri = treeUri,
+                    )
+
+                assertTrue("Expected ExportResult.Success, got $result", result is ExportResult.Success)
+                assertTrue(
+                    "Intermediate bitmaps must be recycled before extractVideoClip starts",
+                    recycledBeforeExtract,
+                )
+                assertTrue("Primary JPEG cache file should exist during extractVideoClip", primaryExistsDuringExtract)
+                verify(exactly = 1) { finalBitmap.recycle() }
+                verify(exactly = 1) { processedBitmap.recycle() }
+                verify(exactly = 1) { softBitmap.recycle() }
+                verify(exactly = 0) { inputBitmap.recycle() }
+                assertTrue(
+                    "All temporary primary_*.jpg and motion_clip_*.mp4 files must be deleted after export",
+                    cacheDir.listFiles().isNullOrEmpty(),
+                )
+            } finally {
+                io.mockk.unmockkObject(com.shangjin.frameecho.core.media.colorspace.HdrToneMapper)
+                unmockkStatic(Bitmap::class, DocumentFile::class, DocumentsContract::class)
+            }
+        }
+
+    @Test
+    fun `exportMotionPhoto degrades metadataPreserved to false when ExifInterface fails on intact primaryFile`() =
+        runBlocking {
+            mockkConstructor(ExifInterface::class)
+            mockkStatic(DocumentFile::class, DocumentsContract::class)
+            try {
+                every { anyConstructed<ExifInterface>().saveAttributes() } throws IOException("Simulated EXIF error")
+
+                val cacheDir = tempFolder.newFolder("exif_fallback_cache")
+                val context = mockk<Context>(relaxed = true)
+                val resolver = mockk<ContentResolver>(relaxed = true)
+                val treeUri = mockk<Uri>(relaxed = true)
+                val createdUri = mockk<Uri>(relaxed = true)
+                val tree = mockk<DocumentFile>(relaxed = true)
+                val document = mockk<DocumentFile>(relaxed = true)
+                val videoUri = mockk<Uri>(relaxed = true)
+                val outputBytes = ByteArrayOutputStream()
+
+                every { context.cacheDir } returns cacheDir
+                every { context.contentResolver } returns resolver
+                every { DocumentFile.fromTreeUri(context, treeUri) } returns tree
+                every { tree.createFile(any(), any()) } returns document
+                every { document.uri } returns createdUri
+                every { treeUri.authority } returns "selected.provider"
+                every { createdUri.scheme } returns ContentResolver.SCHEME_CONTENT
+                every { createdUri.authority } returns "selected.provider"
+                every { DocumentsContract.isDocumentUri(context, createdUri) } returns true
+                every { DocumentsContract.isTreeUri(createdUri) } returns true
+                every { DocumentsContract.getTreeDocumentId(treeUri) } returns "selected-tree"
+                every { DocumentsContract.getTreeDocumentId(createdUri) } returns "selected-tree"
+                every { resolver.openOutputStream(createdUri) } returns outputBytes
+                every { resolver.openAssetFileDescriptor(videoUri, "r") } returns null
+                every { resolver.openFileDescriptor(any(), "r") } returns null
+
+                val validJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+                val bitmap = mockSoftwareBitmap(64, 64, validJpeg)
+                val videoFormat = buildMockFormat(mime = MediaFormat.MIMETYPE_VIDEO_AVC, maxInputSize = 65_536)
+                val videoSample = FakeSample(1_500_000L, 16L, ByteArray(16) { 0x11 })
+                val tracks = listOf(FakeTrack(videoFormat, listOf(videoSample)))
+
+                val exporter =
+                    FrameExporter(context).apply {
+                        extractorFactory = {
+                            var cursor = ExtractorCursor(tracks)
+                            val ext = mockk<MediaExtractor>(relaxed = true)
+                            every { ext.trackCount } returns 1
+                            every { ext.getTrackFormat(0) } returns videoFormat
+                            every { ext.selectTrack(any()) } answers {
+                                cursor.selectedTrack = firstArg()
+                                cursor.sampleIndex = 0
+                            }
+                            every { ext.seekTo(any(), any()) } answers { cursor.sampleIndex = 0 }
+                            every { ext.sampleTrackIndex } answers { if (cursor.currentSample() != null) 0 else -1 }
+                            every { ext.sampleTime } answers { cursor.currentSample()?.timeUs ?: -1L }
+                            every { ext.sampleSize } answers { cursor.currentSample()?.reportedSampleSize ?: -1L }
+                            every { ext.sampleFlags } answers { cursor.currentSample()?.flags ?: 0 }
+                            every { ext.readSampleData(any(), any()) } answers {
+                                val buf = firstArg<ByteBuffer>()
+                                val off = secondArg<Int>()
+                                val sample = cursor.currentSample() ?: return@answers -1
+                                buf.limit(off + sample.payload.size)
+                                buf.position(off)
+                                buf.duplicate().put(sample.payload)
+                                sample.payload.size
+                            }
+                            every { ext.advance() } answers {
+                                cursor.sampleIndex++
+                                cursor.currentSample() != null
+                            }
+                            ext
+                        }
+                        muxerFactory = { path ->
+                            val clipFile = java.io.File(path)
+                            val muxer = mockk<MediaMuxer>(relaxed = true)
+                            every { muxer.addTrack(any()) } returns 0
+                            every { muxer.writeSampleData(any(), any(), any()) } answers {
+                                clipFile.writeBytes(byteArrayOf(0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70))
+                            }
+                            muxer
+                        }
+                    }
+
+                val result =
+                    exporter.exportMotionPhoto(
+                        videoUri = videoUri,
+                        bitmap = bitmap,
+                        frame =
+                            CapturedFrame(
+                                timestampUs = 1_500_000L,
+                                width = 64,
+                                height = 64,
+                                colorSpace = ColorSpaceInfo(),
+                                metadata = VideoMetadata(durationMs = 3_000L),
+                            ),
+                        config = ExportConfig(motionPhoto = true, preserveMetadata = true),
+                        customExportTreeUri = treeUri,
+                    )
+
+                assertTrue("Expected ExportResult.Success, got $result", result is ExportResult.Success)
+                assertFalse((result as ExportResult.Success).metadataPreserved)
+                assertTrue(outputBytes.size() > validJpeg.size)
+                assertTrue(cacheDir.listFiles().isNullOrEmpty())
+            } finally {
+                unmockkConstructor(ExifInterface::class)
+                unmockkStatic(DocumentFile::class, DocumentsContract::class)
+            }
+        }
+
+    private fun currentThreadAllocatedBytesOrNull(): Long? =
+        try {
+            val mgmtFactory = Class.forName("java.lang.management.ManagementFactory")
+            val threadBean = mgmtFactory.getMethod("getThreadMXBean").invoke(null)
+            val sunThreadBeanClass = Class.forName("com.sun.management.ThreadMXBean")
+            if (!sunThreadBeanClass.isInstance(threadBean)) {
+                null
+            } else {
+                val isSupported =
+                    sunThreadBeanClass
+                        .getMethod("isThreadAllocatedMemorySupported")
+                        .invoke(threadBean) as Boolean
+                if (!isSupported) {
+                    null
+                } else {
+                    sunThreadBeanClass
+                        .getMethod("getCurrentThreadAllocatedBytes")
+                        .invoke(threadBean) as Long
+                }
+            }
+        } catch (ignored: Exception) {
+            null
+        }
 }
