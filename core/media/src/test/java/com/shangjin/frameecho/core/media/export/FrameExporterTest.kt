@@ -2825,6 +2825,295 @@ class FrameExporterTest {
         }
 
     @Test
+    fun `streamRawPcmToAac falls back to output drain when input slots stay occupied and clears stale latch on next feed`() =
+        runTest {
+            val context = createTestContext()
+            val exporter = FrameExporter(context)
+            val sampleRate = 48_000
+            val channelCount = 2
+            val bytesPerFrame = 2 * channelCount
+            val framesPerChunk = 512
+            val chunkBytes = framesPerChunk * bytesPerFrame
+            // 10 chunks = 5,120 frames: after 4 chunks (2,048 frames), pending output holds all 4 input slots
+            // until timed output drain frees a slot; subsequent non-blocking feed must clear the latch.
+            val totalChunks = 10
+            val expectedPcm = ByteArray(totalChunks * chunkBytes) { ((it * 19 + 5) and 0xFF).toByte() }
+            val clipStartUs = 1_000_000L
+            val firstSamplePtsUs = 1_050_000L
+            val expectedBasePtsUs = firstSamplePtsUs - clipStartUs
+            val chunks =
+                List(totalChunks) { idx ->
+                    val offset = idx * chunkBytes
+                    SampleChunk(
+                        timeUs = firstSamplePtsUs + pcmFramesToUs(idx.toLong() * framesPerChunk, sampleRate),
+                        bytes = expectedPcm.copyOfRange(offset, offset + chunkBytes),
+                    )
+                }
+
+            val encoderFormat = mockk<MediaFormat>(relaxed = true)
+            val fallbackEncoder =
+                SubFrameWarmupAacEncoder(
+                    outputFormat = encoderFormat,
+                    inputBufferCapacity = chunkBytes,
+                    inputSlotCount = 4,
+                    bytesPerFrame = bytesPerFrame,
+                    sampleRate = sampleRate,
+                    basePtsUs = expectedBasePtsUs,
+                    aacFrameSamples = FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    warmupFrames = 2L * FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    retainOccupiedSlotsUntilOutputDrained = true,
+                )
+            exporter.aacEncoderFactory = { _, _ -> fallbackEncoder }
+
+            val result =
+                exporter.streamRawPcmToAac(
+                    source = FakeAudioSampleSource(chunks),
+                    clipStartUs = clipStartUs,
+                    endUs = 2_000_000L,
+                    sampleRate = sampleRate,
+                    channelCount = channelCount,
+                )
+
+            assertNotNull(result)
+            assertEquals(encoderFormat, result!!.format)
+            assertTrue(fallbackEncoder.stoppedAndReleased)
+            assertTrue(
+                "Expected timed input wait to fail while occupied slots wait on pending output drain",
+                fallbackEncoder.failedTimedInputWaitCount > 0,
+            )
+            assertTrue(
+                "Expected fallback timed output drain to recover and release input slots",
+                fallbackEncoder.timedOutputDrainCount > 0,
+            )
+            assertArrayEquals(expectedPcm, fallbackEncoder.receivedPcm.toByteArray())
+            val expectedPacketCount =
+                ((totalChunks.toLong() * framesPerChunk + FrameExporter.AAC_LC_FRAME_SAMPLES - 1) / FrameExporter.AAC_LC_FRAME_SAMPLES).toInt()
+            assertEquals(expectedPacketCount, result.packets.size)
+
+            // Also verify the stale-latch race: if a timed input wait fails during warmup (no pending output)
+            // and a slot becomes available on the next non-blocking 0L feed, the latch is cleared immediately
+            // so the subsequent idle round does not incur a spurious 10 ms output-drain timeout.
+            val warmupFramesPerChunk = 200
+            val warmupChunkBytes = warmupFramesPerChunk * bytesPerFrame
+            val warmupTotalChunks = 16
+            val warmupExpectedPcm = ByteArray(warmupTotalChunks * warmupChunkBytes) { ((it * 13 + 9) and 0xFF).toByte() }
+            val warmupChunks =
+                List(warmupTotalChunks) { idx ->
+                    val offset = idx * warmupChunkBytes
+                    SampleChunk(
+                        timeUs = firstSamplePtsUs + pcmFramesToUs(idx.toLong() * warmupFramesPerChunk, sampleRate),
+                        bytes = warmupExpectedPcm.copyOfRange(offset, offset + warmupChunkBytes),
+                    )
+                }
+            val staleLatchEncoder =
+                SubFrameWarmupAacEncoder(
+                    outputFormat = encoderFormat,
+                    inputBufferCapacity = warmupChunkBytes,
+                    inputSlotCount = 4,
+                    bytesPerFrame = bytesPerFrame,
+                    sampleRate = sampleRate,
+                    basePtsUs = expectedBasePtsUs,
+                    aacFrameSamples = FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    warmupFrames = 2L * FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    failFirstTimedInputThenFreeOnNextZeroPoll = true,
+                )
+            exporter.aacEncoderFactory = { _, _ -> staleLatchEncoder }
+
+            val staleLatchResult =
+                exporter.streamRawPcmToAac(
+                    source = FakeAudioSampleSource(warmupChunks),
+                    clipStartUs = clipStartUs,
+                    endUs = 2_000_000L,
+                    sampleRate = sampleRate,
+                    channelCount = channelCount,
+                )
+
+            assertNotNull(staleLatchResult)
+            assertTrue(staleLatchEncoder.stoppedAndReleased)
+            assertEquals(1, staleLatchEncoder.failedTimedInputWaitCount)
+            assertEquals(
+                "Expected zero spurious 10 ms output timeouts after non-blocking feed clears stale latch",
+                0,
+                staleLatchEncoder.spuriousOutputTimeoutCount,
+            )
+            assertArrayEquals(warmupExpectedPcm, staleLatchEncoder.receivedPcm.toByteArray())
+        }
+
+    @Test
+    fun `streamCompressedToAac drains split decoder outputs without spurious decoder input wait and recovers encoder output fallback`() =
+        runTest {
+            val context = createTestContext()
+            val exporter = FrameExporter(context)
+            val sampleRate = 48_000
+            val channelCount = 2
+            val bytesPerFrame = 2 * channelCount
+            val framesPerSplitOutput = 512
+            val splitOutputBytes = framesPerSplitOutput * bytesPerFrame
+            // 5 compressed inputs, each splitting into 2 PCM outputs (10 PCM buffers = 5,120 frames)
+            val inputCount = 5
+            val totalOutputs = inputCount * 2
+            val expectedPcm = ByteArray(totalOutputs * splitOutputBytes) { ((it * 23 + 3) and 0xFF).toByte() }
+            val clipStartUs = 2_000_000L
+            val firstDecodedPtsUs = 2_040_000L
+            val expectedBasePtsUs = firstDecodedPtsUs - clipStartUs
+
+            val decodedFormat =
+                mockAudioFormat(
+                    mime = MediaFormat.MIMETYPE_AUDIO_RAW,
+                    sampleRate = sampleRate,
+                    channelCount = channelCount,
+                    pcmEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                )
+            val encoderFormat = mockk<MediaFormat>(relaxed = true)
+
+            var spuriousDecoderInputTimeoutCount = 0
+            val splitDecoder =
+                object : AudioCodecAdapter {
+                    private val inBuf = ByteBuffer.allocate(128)
+                    private val outBuf = ByteBuffer.allocate(splitOutputBytes)
+                    private val pendingSplits = ArrayDeque<Pair<ByteArray, Long>>()
+                    private var producedInputs = 0
+                    private var formatSent = false
+                    private var sawEos = false
+                    private var eosEmitted = false
+                    var released = false
+                    override val outputFormat: MediaFormat get() = decodedFormat
+
+                    override fun dequeueInputBuffer(timeoutUs: Long): Int {
+                        if (pendingSplits.isNotEmpty()) {
+                            // Input slot remains occupied until all split PCM outputs for this input are drained.
+                            if (timeoutUs > 0L) {
+                                spuriousDecoderInputTimeoutCount++
+                            }
+                            return MediaCodec.INFO_TRY_AGAIN_LATER
+                        }
+                        return 0
+                    }
+
+                    override fun getInputBuffer(index: Int): ByteBuffer = inBuf.apply { clear() }
+
+                    override fun queueInputBuffer(
+                        index: Int,
+                        offset: Int,
+                        size: Int,
+                        presentationTimeUs: Long,
+                        flags: Int,
+                    ) {
+                        if (flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                            sawEos = true
+                            return
+                        }
+                        val firstIdx = producedInputs * 2
+                        repeat(2) { splitOffset ->
+                            val globalIdx = firstIdx + splitOffset
+                            val byteStart = globalIdx * splitOutputBytes
+                            val payload = expectedPcm.copyOfRange(byteStart, byteStart + splitOutputBytes)
+                            val pts = firstDecodedPtsUs + pcmFramesToUs(globalIdx.toLong() * framesPerSplitOutput, sampleRate)
+                            pendingSplits.addLast(payload to pts)
+                        }
+                        producedInputs++
+                    }
+
+                    override fun dequeueOutputBuffer(
+                        info: CodecOutputInfo,
+                        timeoutUs: Long,
+                    ): Int {
+                        if (!formatSent && pendingSplits.isNotEmpty()) {
+                            formatSent = true
+                            return MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
+                        }
+                        if (pendingSplits.isNotEmpty()) {
+                            // Require timed output dequeue on the 2nd split buffer of each input so any
+                            // premature decoderInputsInFlight==0 drift would trigger a spurious input wait.
+                            if (pendingSplits.size == 1 && timeoutUs == 0L) {
+                                return MediaCodec.INFO_TRY_AGAIN_LATER
+                            }
+                            val (payload, pts) = pendingSplits.removeFirst()
+                            outBuf.clear()
+                            outBuf.put(payload)
+                            outBuf.flip()
+                            info.offset = 0
+                            info.size = payload.size
+                            info.presentationTimeUs = pts
+                            info.flags = 0
+                            return 0
+                        }
+                        if (sawEos && !eosEmitted) {
+                            eosEmitted = true
+                            info.offset = 0
+                            info.size = 0
+                            info.presentationTimeUs = firstDecodedPtsUs
+                            info.flags = MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            return 0
+                        }
+                        return MediaCodec.INFO_TRY_AGAIN_LATER
+                    }
+
+                    override fun getOutputBuffer(index: Int): ByteBuffer = outBuf
+
+                    override fun releaseOutputBuffer(index: Int) {}
+
+                    override fun stopAndRelease() {
+                        released = true
+                    }
+                }
+
+            val fallbackEncoder =
+                SubFrameWarmupAacEncoder(
+                    outputFormat = encoderFormat,
+                    inputBufferCapacity = splitOutputBytes,
+                    inputSlotCount = 4,
+                    bytesPerFrame = bytesPerFrame,
+                    sampleRate = sampleRate,
+                    basePtsUs = expectedBasePtsUs,
+                    aacFrameSamples = FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    warmupFrames = 2L * FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    retainOccupiedSlotsUntilOutputDrained = true,
+                )
+
+            exporter.decoderFactory = { _, _ -> splitDecoder }
+            exporter.aacEncoderFactory = { _, _ -> fallbackEncoder }
+
+            val inputChunks =
+                List(inputCount) { idx ->
+                    SampleChunk(
+                        timeUs = firstDecodedPtsUs + pcmFramesToUs(idx.toLong() * framesPerSplitOutput * 2, sampleRate),
+                        bytes = ByteArray(48) { idx.toByte() },
+                    )
+                }
+
+            val result =
+                exporter.streamCompressedToAac(
+                    source = FakeAudioSampleSource(inputChunks),
+                    mime = "audio/opus",
+                    audioFormat = mockAudioFormat("audio/opus", sampleRate, channelCount),
+                    clipStartUs = clipStartUs,
+                    endUs = 4_000_000L,
+                    initialSampleRate = sampleRate,
+                    initialChannelCount = channelCount,
+                )
+
+            assertNotNull(result)
+            assertEquals(encoderFormat, result!!.format)
+            assertTrue(splitDecoder.released)
+            assertTrue(fallbackEncoder.stoppedAndReleased)
+            assertEquals(
+                "Expected zero spurious 10 ms decoder input waits while split PCM outputs remain pending",
+                0,
+                spuriousDecoderInputTimeoutCount,
+            )
+            assertTrue(
+                "Expected timed encoder input wait to fail while occupied slots wait on pending output drain",
+                fallbackEncoder.failedTimedInputWaitCount > 0,
+            )
+            assertTrue(
+                "Expected fallback timed encoder output drain to recover and release input slots",
+                fallbackEncoder.timedOutputDrainCount > 0,
+            )
+            assertArrayEquals(expectedPcm, fallbackEncoder.receivedPcm.toByteArray())
+        }
+
+    @Test
     fun `extractVideoClipOnce seeks video track only once and aligns audio basePtsUs via isolated extractor`() =
         runTest {
             val resolver = mockk<ContentResolver>(relaxed = true)
@@ -4169,6 +4458,8 @@ class FrameExporterTest {
         private val aacFrameSamples: Long = FrameExporter.AAC_LC_FRAME_SAMPLES,
         private val warmupFrames: Long = 2L * FrameExporter.AAC_LC_FRAME_SAMPLES,
         private val requireTimedWaitForEosSlot: Boolean = false,
+        private val retainOccupiedSlotsUntilOutputDrained: Boolean = false,
+        private val failFirstTimedInputThenFreeOnNextZeroPoll: Boolean = false,
     ) : AudioCodecAdapter {
         private val inputBuffers = Array(inputSlotCount) { ByteBuffer.allocate(inputBufferCapacity) }
         private val freeInputs = ArrayDeque<Int>().apply { repeat(inputSlotCount) { add(it) } }
@@ -4180,11 +4471,17 @@ class FrameExporterTest {
         private var accumulatedFrames = 0L
         private var emittedFrames = 0L
         private var lastDequeueUsedTimedWait = false
+        private var injectedTransientTimedInputFailure = false
+        private var releaseSlotOnNextZeroPoll = false
 
         val receivedPcm = ByteArrayOutputStream()
         val queuedSizes = ArrayList<Int>()
         val queuedPtsUs = ArrayList<Long>()
         var timedInputWaitCount = 0
+            private set
+        var failedTimedInputWaitCount = 0
+            private set
+        var timedOutputDrainCount = 0
             private set
         var eosTimedWaitTriggered = false
             private set
@@ -4218,10 +4515,29 @@ class FrameExporterTest {
                 lastDequeueUsedTimedWait = false
                 return freeInputs.removeFirst()
             }
-            if (timeoutUs > 0L && absorbOldestInputSlot()) {
-                timedInputWaitCount++
-                lastDequeueUsedTimedWait = true
+            if (timeoutUs == 0L && releaseSlotOnNextZeroPoll && absorbOldestInputSlot()) {
+                releaseSlotOnNextZeroPoll = false
+                lastDequeueUsedTimedWait = false
                 return freeInputs.removeFirst()
+            }
+            if (timeoutUs > 0L) {
+                if (failFirstTimedInputThenFreeOnNextZeroPoll && !injectedTransientTimedInputFailure) {
+                    injectedTransientTimedInputFailure = true
+                    releaseSlotOnNextZeroPoll = true
+                    failedTimedInputWaitCount++
+                    lastDequeueUsedTimedWait = false
+                    return MediaCodec.INFO_TRY_AGAIN_LATER
+                }
+                if (retainOccupiedSlotsUntilOutputDrained && pendingOutputs.isNotEmpty()) {
+                    failedTimedInputWaitCount++
+                    lastDequeueUsedTimedWait = false
+                    return MediaCodec.INFO_TRY_AGAIN_LATER
+                }
+                if (absorbOldestInputSlot()) {
+                    timedInputWaitCount++
+                    lastDequeueUsedTimedWait = true
+                    return freeInputs.removeFirst()
+                }
             }
             lastDequeueUsedTimedWait = false
             return MediaCodec.INFO_TRY_AGAIN_LATER
@@ -4261,11 +4577,16 @@ class FrameExporterTest {
             info: CodecOutputInfo,
             timeoutUs: Long,
         ): Int {
+            if (retainOccupiedSlotsUntilOutputDrained && pendingOutputs.isNotEmpty() && timeoutUs == 0L) {
+                return MediaCodec.INFO_TRY_AGAIN_LATER
+            }
             if (!formatEmitted && pendingOutputs.isNotEmpty()) {
+                if (timeoutUs > 0L) timedOutputDrainCount++
                 formatEmitted = true
                 return MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
             }
             if (!configEmitted && pendingOutputs.isNotEmpty()) {
+                if (timeoutUs > 0L) timedOutputDrainCount++
                 configEmitted = true
                 outputBuf.clear()
                 outputBuf.put(byteArrayOf(0x11, 0x90.toByte()))
@@ -4283,7 +4604,11 @@ class FrameExporterTest {
                 return MediaCodec.INFO_TRY_AGAIN_LATER
             }
 
+            if (timeoutUs > 0L) timedOutputDrainCount++
             val (pktSize, pts, flags) = pendingOutputs.removeFirst()
+            if (retainOccupiedSlotsUntilOutputDrained) {
+                absorbOldestInputSlot()
+            }
             outputBuf.clear()
             repeat(pktSize) { outputBuf.put(0xAA.toByte()) }
             outputBuf.flip()
