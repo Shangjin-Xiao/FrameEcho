@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -152,13 +153,18 @@ fun PlayerScreen(
         onInboundVideoEventConsumed(event.id)
     }
 
-    // Video picker launcher
+    // Video picker launcher (Android Photo Picker with automatic document fallback on older APIs)
     val videoPickerLauncher =
         rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.GetContent(),
+            contract = ActivityResultContracts.PickVisualMedia(),
         ) { uri: Uri? ->
             uri?.let { viewModel.setVideoUri(it) }
         }
+    val launchVideoPicker: () -> Unit = {
+        videoPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+        )
+    }
 
     // SAF folder picker launcher for custom export directory
     val folderPickerLauncher =
@@ -189,6 +195,29 @@ fun PlayerScreen(
     // Plain mutable bridge between the Scaffold bottom bar shutter button and the active video
     // session composable so empty-state composition never instantiates ExoPlayer.
     val captureBridge = remember { CaptureActionBridge() }
+
+    // Plain mutable bridge allowing top-bar back and system BackHandler to stop/clear ExoPlayer
+    // immediately when a video session is active, while keeping empty-state free of ExoPlayer.
+    val sessionExitBridge = remember { SessionExitBridge() }
+
+    val canNavigateBack = uiState.videoUri != null || uiState.isExternalSession
+    val isBusy = uiState.isCapturing || uiState.isExporting
+    val handleNavigateBack: () -> Unit = {
+        if (!uiState.isCapturing && !uiState.isExporting) {
+            val shouldExitExternalSession = uiState.isExternalSession
+            sessionExitBridge.onPrepareExit?.invoke()
+            viewModel.clearVideoUri()
+            if (shouldExitExternalSession) {
+                onExitExternalSession()
+            }
+        }
+    }
+
+    // Back handler for empty-state external session (e.g. cold-start validation failure):
+    // active video sessions register their own BackHandler inside ActiveVideoSessionContent.
+    BackHandler(enabled = uiState.videoUri == null && uiState.isExternalSession) {
+        handleNavigateBack()
+    }
 
     var pendingCaptureAfterPermission by remember { mutableStateOf(false) }
 
@@ -250,23 +279,20 @@ fun PlayerScreen(
     val permissionErrorMsg = stringResource(R.string.error_permission_denied)
     val unsupportedVideoFormatMsg = stringResource(R.string.error_unsupported_video_format)
     val externalVideoAccessFailedMsg = stringResource(R.string.error_external_video_access_failed)
-    LaunchedEffect(uiState.error) {
-        uiState.error?.let { error ->
-            val message =
-                when (error) {
-                    is PlayerError.CaptureFailed -> captureErrorMsg
-                    is PlayerError.PermissionDenied -> permissionErrorMsg
-                    is PlayerError.UnsupportedVideoFormat -> unsupportedVideoFormatMsg
-                    is PlayerError.ExternalVideoAccessFailed -> externalVideoAccessFailedMsg
-                    is PlayerError.ExportFailed -> error.detail ?: exportErrorMsgGeneric
-                }
-            snackbarHostState.showSnackbar(
-                message = message,
-                duration = SnackbarDuration.Long,
-            )
-            viewModel.clearError()
-        }
-    }
+    val returnActionLabel = stringResource(R.string.snackbar_action_return)
+    PlayerErrorSnackbarEffect(
+        error = uiState.error,
+        showReturnToPreviousAppAction = uiState.videoUri == null && uiState.isExternalSession,
+        snackbarHostState = snackbarHostState,
+        captureErrorMsg = captureErrorMsg,
+        exportErrorMsgGeneric = exportErrorMsgGeneric,
+        permissionErrorMsg = permissionErrorMsg,
+        unsupportedVideoFormatMsg = unsupportedVideoFormatMsg,
+        externalVideoAccessFailedMsg = externalVideoAccessFailedMsg,
+        returnActionLabel = returnActionLabel,
+        onClearError = viewModel::clearError,
+        onReturnToPreviousApp = handleNavigateBack,
+    )
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -274,8 +300,12 @@ fun PlayerScreen(
             topBar = {
                 PlayerTopBar(
                     hasVideo = uiState.videoUri != null,
+                    showNavigateBack = canNavigateBack,
+                    isExternalSession = uiState.isExternalSession,
+                    isNavigateBackEnabled = !isBusy,
                     scrollBehavior = scrollBehavior,
-                    onSelectVideo = { videoPickerLauncher.launch("video/*") },
+                    onNavigateBack = handleNavigateBack,
+                    onSelectVideo = launchVideoPicker,
                     onOpenSettings = { viewModel.toggleExportSettings() },
                     onNavigateToAbout = onNavigateToAbout,
                 )
@@ -344,6 +374,7 @@ fun PlayerScreen(
                         playbackPositionState = playbackPositionState,
                         scrubPreviewState = scrubPreviewState,
                         captureBridge = captureBridge,
+                        sessionExitBridge = sessionExitBridge,
                         snackbarHostState = snackbarHostState,
                         snackbarScope = scope,
                         shareFrameChooserTitle = shareFrameChooserTitle,
@@ -364,7 +395,7 @@ fun PlayerScreen(
                 } else {
                     // Empty state
                     EmptyState(
-                        onSelectVideo = { videoPickerLauncher.launch("video/*") },
+                        onSelectVideo = launchVideoPicker,
                     )
                 }
             }
@@ -445,6 +476,24 @@ internal class CaptureActionBridge {
 }
 
 /**
+ * Lightweight non-state bridge allowing [PlayerScreen]'s top-bar back button and [BackHandler]
+ * to stop and clear `ExoPlayer` immediately on exit without instantiating the player in empty state.
+ */
+internal class SessionExitBridge {
+    var onPrepareExit: (() -> Unit)? = null
+
+    fun bind(action: () -> Unit) {
+        onPrepareExit = action
+    }
+
+    fun unbind(action: () -> Unit) {
+        if (onPrepareExit === action) {
+            onPrepareExit = null
+        }
+    }
+}
+
+/**
  * Active video playback session scoped strictly to when `uiState.videoUri != null`.
  *
  * Keeping `ExoPlayer`, [PlayerSeekCoordinator], and all player lifecycle effects inside this
@@ -459,6 +508,7 @@ private fun ColumnScope.ActiveVideoSessionContent(
     playbackPositionState: State<Long>,
     scrubPreviewState: State<Bitmap?>,
     captureBridge: CaptureActionBridge,
+    sessionExitBridge: SessionExitBridge,
     snackbarHostState: SnackbarHostState,
     snackbarScope: CoroutineScope,
     shareFrameChooserTitle: String,
@@ -528,6 +578,20 @@ private fun ColumnScope.ActiveVideoSessionContent(
         viewModel.clearVideoUri()
         if (shouldExitExternalSession) {
             onExitExternalSession()
+        }
+    }
+
+    // Bind immediate player teardown for PlayerTopBar's back button while this video session is active.
+    DisposableEffect(sessionExitBridge, exoPlayer, seekCoordinator) {
+        val prepareExit: () -> Unit = {
+            isScrubbing = false
+            seekCoordinator.onVideoCleared(exoPlayer)
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+        }
+        sessionExitBridge.bind(prepareExit)
+        onDispose {
+            sessionExitBridge.unbind(prepareExit)
         }
     }
 
@@ -983,6 +1047,47 @@ internal fun ExportResultSnackbarEffect(
                 currentOnClearExportResult()
             }
             null -> {}
+        }
+    }
+}
+
+@Composable
+internal fun PlayerErrorSnackbarEffect(
+    error: PlayerError?,
+    showReturnToPreviousAppAction: Boolean,
+    snackbarHostState: SnackbarHostState,
+    captureErrorMsg: String,
+    exportErrorMsgGeneric: String,
+    permissionErrorMsg: String,
+    unsupportedVideoFormatMsg: String,
+    externalVideoAccessFailedMsg: String,
+    returnActionLabel: String,
+    onClearError: () -> Unit,
+    onReturnToPreviousApp: () -> Unit,
+) {
+    val currentOnClearError by rememberUpdatedState(onClearError)
+    val currentOnReturnToPreviousApp by rememberUpdatedState(onReturnToPreviousApp)
+
+    LaunchedEffect(error, showReturnToPreviousAppAction) {
+        error?.let { activeError ->
+            val message =
+                when (activeError) {
+                    is PlayerError.CaptureFailed -> captureErrorMsg
+                    is PlayerError.PermissionDenied -> permissionErrorMsg
+                    is PlayerError.UnsupportedVideoFormat -> unsupportedVideoFormatMsg
+                    is PlayerError.ExternalVideoAccessFailed -> externalVideoAccessFailedMsg
+                    is PlayerError.ExportFailed -> activeError.detail ?: exportErrorMsgGeneric
+                }
+            val result =
+                snackbarHostState.showSnackbar(
+                    message = message,
+                    actionLabel = if (showReturnToPreviousAppAction) returnActionLabel else null,
+                    duration = SnackbarDuration.Long,
+                )
+            currentOnClearError()
+            if (showReturnToPreviousAppAction && result == SnackbarResult.ActionPerformed) {
+                currentOnReturnToPreviousApp()
+            }
         }
     }
 }

@@ -94,34 +94,37 @@ class DistributionAndPermissionPolicyTest {
     }
 
     @Test
-    fun `play manifest strips unused media and internet permissions while preserving legacy write`() {
+    fun `main and play manifests declare zero media read permissions while play strips internet and preserves legacy write`() {
         val playManifest = resolveAppFile("src/play/AndroidManifest.xml")
         val mainManifest = resolveAppFile("src/main/AndroidManifest.xml")
 
-        val playRemovals = parseUsesPermissionDeclarations(playManifest)
+        val playPermissions = parseUsesPermissionDeclarations(playManifest)
         val mainPermissions = parseUsesPermissionDeclarations(mainManifest)
 
-        val expectedRemoved =
+        val forbiddenMediaReadPermissions =
             setOf(
-                "android.permission.INTERNET",
                 "android.permission.READ_MEDIA_VIDEO",
                 "android.permission.READ_MEDIA_IMAGES",
                 "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
                 "android.permission.READ_EXTERNAL_STORAGE",
             )
 
-        expectedRemoved.forEach { permission ->
-            assertTrue("$permission should exist in main manifest", permission in mainPermissions)
-            assertEquals(
-                "$permission should be removed with tools:node=\"remove\" in play manifest",
-                "remove",
-                playRemovals[permission]?.toolsNode,
-            )
+        forbiddenMediaReadPermissions.forEach { permission ->
+            assertFalse("$permission must not exist in main manifest", permission in mainPermissions)
+            assertFalse("$permission must not exist in play manifest", permission in playPermissions)
         }
+
+        // GitHub flavor declares INTERNET for manual update checks; Play flavor strips it
+        assertTrue("android.permission.INTERNET" in mainPermissions)
+        assertEquals(
+            "android.permission.INTERNET should be removed with tools:node=\"remove\" in play manifest",
+            "remove",
+            playPermissions["android.permission.INTERNET"]?.toolsNode,
+        )
 
         // Android 8/9 MediaStore gallery fallback still relies on WRITE_EXTERNAL_STORAGE (maxSdkVersion=28)
         assertTrue("android.permission.WRITE_EXTERNAL_STORAGE" in mainPermissions)
-        assertFalse("android.permission.WRITE_EXTERNAL_STORAGE" in playRemovals)
+        assertFalse("android.permission.WRITE_EXTERNAL_STORAGE" in playPermissions)
         assertEquals(
             "28",
             mainPermissions["android.permission.WRITE_EXTERNAL_STORAGE"]?.maxSdkVersion,
