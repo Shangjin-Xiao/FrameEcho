@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -139,6 +141,8 @@ fun PlaybackControls(
     /** Provides the current scrub state to the parent (thumbnail timeline sync, preview) */
     onScrubStateChanged: (isScrubbing: Boolean, previewPositionMs: Long, isFine: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    /** True when the player has reached [androidx.media3.common.Player.STATE_ENDED]. */
+    isPlaybackEnded: Boolean = false,
     /**
      * Whether a preview frame is currently covering the video surface. While it is, coarse
      * drag movements pre-position the main player only at throttled GOP intervals so the
@@ -449,13 +453,14 @@ fun PlaybackControls(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 24.dp),
         ) {
             // Seek slider with real-time preview and fine scrubbing
             Box(
                 modifier =
                     Modifier
                         .fillMaxWidth()
+                        .systemGestureExclusion()
                         .pointerInput(exoPlayer, videoSessionId) {
                             detectScrubSliderPointerGestures(
                                 pressWarmUpNotified = pressWarmUpNotified,
@@ -622,19 +627,29 @@ fun PlaybackControls(
                             )
                         }
                     }
+                    val playPauseReplayDesc =
+                        stringResource(
+                            when {
+                                isPlaying -> R.string.pause
+                                isPlaybackEnded -> R.string.replay
+                                else -> R.string.play
+                            },
+                        )
                     TooltipWrapper(
-                        label = stringResource(if (isPlaying) R.string.pause else R.string.play),
+                        label = playPauseReplayDesc,
                     ) {
                         IconButton(
                             onClick = onTogglePlayPause,
                             modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
-                                if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription =
-                                    stringResource(
-                                        if (isPlaying) R.string.pause else R.string.play,
-                                    ),
+                                imageVector =
+                                    when {
+                                        isPlaying -> Icons.Default.Pause
+                                        isPlaybackEnded -> Icons.Default.Replay
+                                        else -> Icons.Default.PlayArrow
+                                    },
+                                contentDescription = playPauseReplayDesc,
                                 modifier = Modifier.size(32.dp),
                             )
                         }

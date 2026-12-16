@@ -2451,4 +2451,21 @@ class PlayerViewModelTest {
             assertSame(recoveredBitmap, localViewModel.scrubPreview.value)
         }
     }
+
+    @Test
+    fun `setVideoUri resets playbackPositionMs to zero when loading a new video`() {
+        val firstUri = mockk<Uri>()
+        val secondUri = mockk<Uri>()
+
+        viewModel.setVideoUri(firstUri)
+        viewModel.updateDuration(30_000L)
+        viewModel.updatePosition(18_500L)
+        assertEquals(18_500L, viewModel.playbackPositionMs.value)
+
+        viewModel.setVideoUri(secondUri)
+
+        assertEquals(0L, viewModel.playbackPositionMs.value)
+        assertEquals(secondUri, viewModel.uiState.value.videoUri)
+        assertFalse(viewModel.uiState.value.isPlaying)
+    }
 }

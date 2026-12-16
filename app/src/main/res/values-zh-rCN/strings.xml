@@ -21,6 +21,9 @@
     <string name="unmute">取消静音</string>
     <string name="play">播放</string>
     <string name="pause">暂停</string>
+    <string name="replay">重播</string>
+    <string name="back_press_again_to_exit_video">再按一次返回以关闭当前视频</string>
+    <string name="back_press_close_action">关闭</string>
     <string name="motion_photo_on">动态照片 开</string>
     <string name="motion_photo_off">动态照片 关</string>
     <string name="metadata_on">元数据 开</string>

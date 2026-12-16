@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
@@ -40,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +65,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.shangjin.frameecho.R
+import com.shangjin.frameecho.app.ui.player.PlaybackTapFeedback
 import kotlinx.coroutines.delay
 
 private val whiteColor60 = Color.White.copy(alpha = 0.6f)
@@ -165,9 +168,10 @@ fun VideoSurface(
     isExporting: Boolean,
     isSliderDragging: Boolean,
     showCaptureFlash: Boolean,
-    onTogglePlayPause: () -> Unit,
+    onTogglePlayPause: () -> PlaybackTapFeedback?,
     onCancelExport: () -> Unit,
     modifier: Modifier = Modifier,
+    isPlaybackEnded: Boolean = false,
     showBufferingIndicator: () -> Boolean = { false },
     /**
      * Preview frame to show instead of the live surface while scrubbing, or null.
@@ -181,8 +185,10 @@ fun VideoSurface(
     var videoOffsetX by remember { mutableFloatStateOf(0f) }
     var videoOffsetY by remember { mutableFloatStateOf(0f) }
 
-    // Tap-to-play/pause visual feedback (null = hidden)
-    var tapFeedbackIsPlaying by remember { mutableStateOf<Boolean?>(null) }
+    // Tap-to-play/pause/replay visual feedback (null = hidden)
+    var tapFeedback by remember { mutableStateOf<PlaybackTapFeedback?>(null) }
+    var lastDisplayedTapFeedback by remember { mutableStateOf(PlaybackTapFeedback.PLAY) }
+    var tapFeedbackToken by remember { mutableIntStateOf(0) }
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
 
     // Derive colors with copy(alpha) directly. Do NOT use remember{} for Color.copy()
@@ -195,15 +201,15 @@ fun VideoSurface(
     val inverseSurfaceColor70 = colorScheme.inverseSurface.copy(alpha = 0.7f)
     val inverseSurfaceColor60 = colorScheme.inverseSurface.copy(alpha = 0.6f)
 
-    LaunchedEffect(tapFeedbackIsPlaying) {
-        if (tapFeedbackIsPlaying != null) {
+    LaunchedEffect(tapFeedback, tapFeedbackToken) {
+        if (tapFeedback != null) {
             delay(600L)
-            tapFeedbackIsPlaying = null
+            tapFeedback = null
         }
     }
 
     val currentOnTogglePlayPause by rememberUpdatedState(onTogglePlayPause)
-    val currentExoPlayer by rememberUpdatedState(exoPlayer)
+    val currentIsPlaybackEnded by rememberUpdatedState(isPlaybackEnded)
 
     // Reset zoom when video changes (parent re-creates this composable)
     Box(modifier = modifier) {
@@ -293,8 +299,18 @@ fun VideoSurface(
                                         lastTapTimeMs = now
                                     }
                                 } else {
-                                    tapFeedbackIsPlaying = !currentExoPlayer.isPlaying
-                                    currentOnTogglePlayPause()
+                                    val feedback = currentOnTogglePlayPause()
+                                    if (feedback != null) {
+                                        val resolvedFeedback =
+                                            if (feedback == PlaybackTapFeedback.PLAY && currentIsPlaybackEnded) {
+                                                PlaybackTapFeedback.REPLAY
+                                            } else {
+                                                feedback
+                                            }
+                                        lastDisplayedTapFeedback = resolvedFeedback
+                                        tapFeedback = resolvedFeedback
+                                        tapFeedbackToken++
+                                    }
                                 }
                             }
                         }
@@ -364,9 +380,9 @@ fun VideoSurface(
             inverseSurfaceColor = inverseSurfaceColor70,
         )
 
-        // Tap-to-play/pause visual feedback overlay
+        // Tap-to-play/pause/replay visual feedback overlay
         AnimatedVisibility(
-            visible = tapFeedbackIsPlaying != null,
+            visible = tapFeedback != null,
             enter = fadeIn() + scaleIn(initialScale = 0.7f),
             exit = fadeOut() + scaleOut(targetScale = 0.7f),
             modifier = Modifier.align(Alignment.Center),
@@ -379,10 +395,10 @@ fun VideoSurface(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector =
-                            if (tapFeedbackIsPlaying == true) {
-                                Icons.Default.PlayArrow
-                            } else {
-                                Icons.Default.Pause
+                            when (lastDisplayedTapFeedback) {
+                                PlaybackTapFeedback.PLAY -> Icons.Default.PlayArrow
+                                PlaybackTapFeedback.PAUSE -> Icons.Default.Pause
+                                PlaybackTapFeedback.REPLAY -> Icons.Default.Replay
                             },
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.inverseOnSurface,
