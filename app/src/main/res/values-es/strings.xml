@@ -51,6 +51,7 @@
     <string name="zoom_reset">Restablecer</string>
     <string name="about">Acerca de</string>
     <string name="go_back">Volver</string>
+    <string name="return_to_previous_app">Volver a la aplicación anterior</string>
     <string name="app_description">Una herramienta profesional para extraer fotogramas de video. Captura cualquier momento de tus videos con alta calidad, compatible con HDR y fotos en movimiento.</string>
     <string name="developer">Desarrollador</string>
     <string name="project_homepage">Página del proyecto</string>
@@ -86,6 +87,7 @@
     <!-- UX: snackbar & frame info card actions -->
     <string name="snackbar_action_view">Ver</string>
     <string name="snackbar_action_share">Compartir</string>
+    <string name="snackbar_action_return">Volver</string>
     <string name="share_captured_frame">Compartir fotograma capturado</string>
     <string name="view_captured_frame">Ver fotograma capturado</string>
     <string name="captured_frame_thumbnail">Vista previa del fotograma capturado</string>

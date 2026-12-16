@@ -337,6 +337,10 @@ class PlayerViewModel : ViewModel() {
 
     /**
      * Surface an inbound Intent validation error via the player's snackbar error state.
+     *
+     * When no video is currently loaded (e.g. cold-start external launch with an invalid or
+     * unreadable URI), marks [PlayerUiState.isExternalSession] so the user can return directly
+     * to the calling app via the top bar, system Back, or the error snackbar action.
      */
     fun onExternalVideoError(error: InboundVideoError) {
         val mappedError =
@@ -344,7 +348,12 @@ class PlayerViewModel : ViewModel() {
                 InboundVideoError.UNSUPPORTED_FORMAT -> PlayerError.UnsupportedVideoFormat
                 InboundVideoError.ACCESS_FAILED -> PlayerError.ExternalVideoAccessFailed
             }
-        _uiState.update { it.copy(error = mappedError) }
+        _uiState.update { state ->
+            state.copy(
+                error = mappedError,
+                isExternalSession = state.isExternalSession || state.videoUri == null,
+            )
+        }
     }
 
     /**
@@ -423,7 +432,7 @@ class PlayerViewModel : ViewModel() {
                 error = if (preserveExportResult) it.error else null,
                 thumbnailCount = 0,
                 videoFrameRate = 0f,
-                isExternalSession = fromExternalIntent,
+                isExternalSession = fromExternalIntent || it.isExternalSession,
                 pendingExternalVideoUri = null,
                 deferPendingExternalSwitchUntilExportEnds = false,
                 videoSessionId = it.videoSessionId + 1L,
