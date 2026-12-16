@@ -42,8 +42,14 @@ class ExportResultSnackbarEffectTest {
             format = ExportFormat.JPEG,
         )
 
+    private val sampleAudioDroppedSuccess =
+        sampleSuccess.copy(
+            isMotionPhoto = true,
+            audioDropped = true,
+        )
+
     @Test
-    fun shareFailureErrorSnackbar_survivesClearExportResultRecomposition() =
+    fun normalSuccess_clearsExportResultWithoutShowingSnackbar() =
         runTest {
             val dispatcher = UnconfinedTestDispatcher(testScheduler)
             Dispatchers.setMain(dispatcher)
@@ -72,7 +78,141 @@ class ExportResultSnackbarEffectTest {
                         exportResult = exportResult,
                         snackbarHostState = snackbarHostState,
                         snackbarCoroutineScope = scope,
-                        exportSuccessMsg = "Frame saved",
+                        exportFallbackMsg = "Saved as %2\$s instead of %1\$s",
+                        exportAudioDroppedMsg = "Motion photo saved without audio",
+                        exportFallbackAudioDroppedMsg = "Saved as %2\$s without audio instead of %1\$s",
+                        shareActionLabel = "Share",
+                        onClearExportResult = {
+                            clearCount++
+                            exportResultFlow.value = null
+                        },
+                        onShareExportedResult = {
+                            shareCount++
+                            null
+                        },
+                    )
+                }
+
+                Snapshot.sendApplyNotifications()
+                clock.sendFrame(16_000_000L)
+                testScheduler.runCurrent()
+
+                assertNull(
+                    "Normal export success must not show a duplicate Snackbar over FrameInfoCard",
+                    snackbarHostState.currentSnackbarData,
+                )
+                assertEquals(1, clearCount)
+                assertEquals(0, shareCount)
+                assertNull(exportResultFlow.value)
+
+                composition.dispose()
+                recomposer.cancel()
+                recomposerJob.join()
+            } finally {
+                unmockkStatic(Trace::class)
+                Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun exportError_showsLongErrorSnackbarAndClearsExportResult() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            Dispatchers.setMain(dispatcher)
+            mockkStatic(Trace::class)
+            every { Trace.beginSection(any()) } just Runs
+            every { Trace.endSection() } just Runs
+
+            try {
+                val exportResultFlow = MutableStateFlow<ExportResult?>(ExportResult.Error("Disk full"))
+                val snackbarHostState = SnackbarHostState()
+                var clearCount = 0
+
+                val clock = BroadcastFrameClock()
+                val recomposer = Recomposer(dispatcher + clock)
+                val recomposerJob =
+                    launch(dispatcher + clock) {
+                        recomposer.runRecomposeAndApplyChanges()
+                    }
+                val composition = Composition(NoOpApplier(), recomposer)
+
+                composition.setContent {
+                    val exportResult by exportResultFlow.collectAsState()
+                    val scope = rememberCoroutineScope()
+                    ExportResultSnackbarEffect(
+                        exportResult = exportResult,
+                        snackbarHostState = snackbarHostState,
+                        snackbarCoroutineScope = scope,
+                        exportFallbackMsg = "Saved as %2\$s instead of %1\$s",
+                        exportAudioDroppedMsg = "Motion photo saved without audio",
+                        exportFallbackAudioDroppedMsg = "Saved as %2\$s without audio instead of %1\$s",
+                        shareActionLabel = "Share",
+                        onClearExportResult = {
+                            clearCount++
+                            exportResultFlow.value = null
+                        },
+                        onShareExportedResult = { null },
+                    )
+                }
+
+                Snapshot.sendApplyNotifications()
+                clock.sendFrame(16_000_000L)
+                testScheduler.runCurrent()
+
+                val errorSnackbar = snackbarHostState.currentSnackbarData
+                assertNotNull("Expected error snackbar on ExportResult.Error", errorSnackbar)
+                assertEquals("Disk full", errorSnackbar!!.visuals.message)
+                assertNull(errorSnackbar.visuals.actionLabel)
+                assertEquals(SnackbarDuration.Long, errorSnackbar.visuals.duration)
+
+                errorSnackbar.dismiss()
+                Snapshot.sendApplyNotifications()
+                clock.sendFrame(32_000_000L)
+                testScheduler.runCurrent()
+
+                assertEquals(1, clearCount)
+                assertNull(exportResultFlow.value)
+                assertNull(snackbarHostState.currentSnackbarData)
+
+                composition.dispose()
+                recomposer.cancel()
+                recomposerJob.join()
+            } finally {
+                unmockkStatic(Trace::class)
+                Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun shareFailureErrorSnackbar_survivesClearExportResultRecomposition() =
+        runTest {
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            Dispatchers.setMain(dispatcher)
+            mockkStatic(Trace::class)
+            every { Trace.beginSection(any()) } just Runs
+            every { Trace.endSection() } just Runs
+
+            try {
+                val exportResultFlow = MutableStateFlow<ExportResult?>(sampleAudioDroppedSuccess)
+                val snackbarHostState = SnackbarHostState()
+                var clearCount = 0
+                var shareCount = 0
+
+                val clock = BroadcastFrameClock()
+                val recomposer = Recomposer(dispatcher + clock)
+                val recomposerJob =
+                    launch(dispatcher + clock) {
+                        recomposer.runRecomposeAndApplyChanges()
+                    }
+                val composition = Composition(NoOpApplier(), recomposer)
+
+                composition.setContent {
+                    val exportResult by exportResultFlow.collectAsState()
+                    val scope = rememberCoroutineScope()
+                    ExportResultSnackbarEffect(
+                        exportResult = exportResult,
+                        snackbarHostState = snackbarHostState,
+                        snackbarCoroutineScope = scope,
                         exportFallbackMsg = "Saved as %2\$s instead of %1\$s",
                         exportAudioDroppedMsg = "Motion photo saved without audio",
                         exportFallbackAudioDroppedMsg = "Saved as %2\$s without audio instead of %1\$s",
@@ -93,12 +233,12 @@ class ExportResultSnackbarEffectTest {
                 testScheduler.runCurrent()
 
                 val initialSnackbar = snackbarHostState.currentSnackbarData
-                assertNotNull("Expected initial export success snackbar", initialSnackbar)
-                assertEquals("Frame saved", initialSnackbar!!.visuals.message)
+                assertNotNull("Expected warning snackbar when audio is dropped", initialSnackbar)
+                assertEquals("Motion photo saved without audio", initialSnackbar!!.visuals.message)
                 assertEquals("Share", initialSnackbar.visuals.actionLabel)
                 assertEquals(SnackbarDuration.Short, initialSnackbar.visuals.duration)
 
-                // User taps "Share" on the export snackbar; clearExportResult() mutates key to null
+                // User taps "Share" on the warning snackbar; clearExportResult() mutates key to null
                 // and share fails with an error message.
                 initialSnackbar.performAction()
                 Snapshot.sendApplyNotifications()
@@ -142,7 +282,7 @@ class ExportResultSnackbarEffectTest {
             every { Trace.endSection() } just Runs
 
             try {
-                val exportResultFlow = MutableStateFlow<ExportResult?>(sampleSuccess)
+                val exportResultFlow = MutableStateFlow<ExportResult?>(sampleAudioDroppedSuccess)
                 val snackbarHostState = SnackbarHostState()
                 var shareCount = 0
 
@@ -161,7 +301,6 @@ class ExportResultSnackbarEffectTest {
                         exportResult = exportResult,
                         snackbarHostState = snackbarHostState,
                         snackbarCoroutineScope = scope,
-                        exportSuccessMsg = "Frame saved",
                         exportFallbackMsg = "Saved as %2\$s instead of %1\$s",
                         exportAudioDroppedMsg = "Motion photo saved without audio",
                         exportFallbackAudioDroppedMsg = "Saved as %2\$s without audio instead of %1\$s",
@@ -206,7 +345,7 @@ class ExportResultSnackbarEffectTest {
             every { Trace.endSection() } just Runs
 
             try {
-                val exportResultFlow = MutableStateFlow<ExportResult?>(sampleSuccess)
+                val exportResultFlow = MutableStateFlow<ExportResult?>(sampleAudioDroppedSuccess)
                 val snackbarHostState = SnackbarHostState()
                 var shareCount = 0
 
@@ -225,7 +364,6 @@ class ExportResultSnackbarEffectTest {
                         exportResult = exportResult,
                         snackbarHostState = snackbarHostState,
                         snackbarCoroutineScope = scope,
-                        exportSuccessMsg = "Frame saved",
                         exportFallbackMsg = "Saved as %2\$s instead of %1\$s",
                         exportAudioDroppedMsg = "Motion photo saved without audio",
                         exportFallbackAudioDroppedMsg = "Saved as %2\$s without audio instead of %1\$s",

@@ -14,7 +14,6 @@
     <string name="select_video_hint">逐帧浏览视频并截取高质量画面</string>
     <string name="captured_info">已截取: %1$d × %2$d</string>
     <string name="hdr_info">HDR: %1$s</string>
-    <string name="export_success_message">导出成功！</string>
     <string name="export_format_fallback_message">已导出为 %2$s（此设备不支持 %1$s）</string>
     <string name="export_audio_dropped_message">已导出，但未包含声音</string>
     <string name="export_fallback_audio_dropped_message">已导出为 %2$s（此设备不支持 %1$s），且未包含声音</string>

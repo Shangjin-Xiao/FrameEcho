@@ -14,7 +14,6 @@
     <string name="select_video_hint">Browse video frames and capture high-quality screenshots</string>
     <string name="captured_info">Captured: %1$d × %2$d</string>
     <string name="hdr_info">HDR: %1$s</string>
-    <string name="export_success_message">Exported successfully!</string>
     <string name="export_format_fallback_message">Exported as %2$s (%1$s is not supported on this device)</string>
     <string name="export_audio_dropped_message">Exported without sound</string>
     <string name="export_fallback_audio_dropped_message">Exported as %2$s (%1$s is not supported on this device) without sound</string>

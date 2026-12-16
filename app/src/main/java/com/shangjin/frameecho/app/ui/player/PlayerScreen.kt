@@ -205,7 +205,6 @@ fun PlayerScreen(
         }
 
     // Localized strings for snackbar & exported media actions
-    val exportSuccessMsg = stringResource(R.string.export_success_message)
     val exportFallbackMsg = stringResource(R.string.export_format_fallback_message)
     val exportAudioDroppedMsg = stringResource(R.string.export_audio_dropped_message)
     val exportFallbackAudioDroppedMsg = stringResource(R.string.export_fallback_audio_dropped_message)
@@ -228,7 +227,6 @@ fun PlayerScreen(
         exportResult = uiState.exportResult,
         snackbarHostState = snackbarHostState,
         snackbarCoroutineScope = scope,
-        exportSuccessMsg = exportSuccessMsg,
         exportFallbackMsg = exportFallbackMsg,
         exportAudioDroppedMsg = exportAudioDroppedMsg,
         exportFallbackAudioDroppedMsg = exportFallbackAudioDroppedMsg,
@@ -562,8 +560,15 @@ private fun ColumnScope.ActiveVideoSessionContent(
     LaunchedEffect(uiState.exportResult) {
         if (uiState.exportResult is ExportResult.Success) {
             showCaptureFlash = true
-            delay(150)
-            showCaptureFlash = false
+        }
+    }
+    LaunchedEffect(showCaptureFlash) {
+        if (showCaptureFlash) {
+            try {
+                delay(150)
+            } finally {
+                showCaptureFlash = false
+            }
         }
     }
 
@@ -917,7 +922,6 @@ internal fun ExportResultSnackbarEffect(
     exportResult: ExportResult?,
     snackbarHostState: SnackbarHostState,
     snackbarCoroutineScope: CoroutineScope,
-    exportSuccessMsg: String,
     exportFallbackMsg: String,
     exportAudioDroppedMsg: String,
     exportFallbackAudioDroppedMsg: String,
@@ -931,7 +935,7 @@ internal fun ExportResultSnackbarEffect(
     LaunchedEffect(exportResult) {
         when (exportResult) {
             is ExportResult.Success -> {
-                val message =
+                val warningMessage =
                     when {
                         exportResult.formatFallbackOccurred && exportResult.audioDropped ->
                             exportFallbackAudioDroppedMsg.format(
@@ -944,23 +948,29 @@ internal fun ExportResultSnackbarEffect(
                                 exportResult.requestedFormat!!.name,
                                 exportResult.format.name,
                             )
-                        else -> exportSuccessMsg
+                        else -> null
                     }
-                val snackbarResult =
-                    snackbarHostState.showSnackbar(
-                        message = message,
-                        actionLabel = shareActionLabel,
-                        duration = SnackbarDuration.Short,
-                    )
-                currentOnClearExportResult()
-                if (snackbarResult == SnackbarResult.ActionPerformed) {
-                    currentOnShareExportedResult(exportResult)?.let { errorText ->
-                        snackbarCoroutineScope.launch {
-                            snackbarHostState.currentSnackbarData?.dismiss()
-                            snackbarHostState.showSnackbar(
-                                message = errorText,
-                                duration = SnackbarDuration.Long,
-                            )
+                if (warningMessage == null) {
+                    // Normal export success is already surfaced by the persistent FrameInfoCard,
+                    // so consume the transient event without showing a redundant Snackbar.
+                    currentOnClearExportResult()
+                } else {
+                    val snackbarResult =
+                        snackbarHostState.showSnackbar(
+                            message = warningMessage,
+                            actionLabel = shareActionLabel,
+                            duration = SnackbarDuration.Short,
+                        )
+                    currentOnClearExportResult()
+                    if (snackbarResult == SnackbarResult.ActionPerformed) {
+                        currentOnShareExportedResult(exportResult)?.let { errorText ->
+                            snackbarCoroutineScope.launch {
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                                snackbarHostState.showSnackbar(
+                                    message = errorText,
+                                    duration = SnackbarDuration.Long,
+                                )
+                            }
                         }
                     }
                 }
