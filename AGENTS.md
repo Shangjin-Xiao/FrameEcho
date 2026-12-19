@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本文档为 `FrameEcho` 仓库提供本地研发与自动化代理的代码格式、静态分析、Android Lint、单元测试、构建及 `scripts/` 资源生成脚本指引，与 `.github/workflows/ci.yml` 及 `.github/workflows/release.yml` 门禁保持完全对齐。
+本文档为 `FrameEcho` 仓库提供本地研发与自动化代理的代码格式、静态分析、Android Lint、单元测试、构建及 `scripts/` 资源生成脚本与单元测试指引，与 `.github/workflows/ci.yml`（含 Android `test` 与并行 `scripts-test` 作业）及 `.github/workflows/release.yml` 前置 `verify` 门禁保持完全对齐。
 
 ## 模块与分发风味
 
@@ -30,7 +30,7 @@
 ./gradlew spotlessCheck
 ```
 
-### 2. Kotlin AST 静态分析（Detekt，与 CI 一致）
+### 2. Kotlin 格式与 AST 静态分析（Spotless + Detekt，与 `ci.yml` 及 `release.yml` 前置 `verify` 作业一致）
 
 ```bash
 ./gradlew spotlessCheck detekt --no-daemon --stacktrace
@@ -75,10 +75,12 @@
 - **忽略规则复用**：根目录 `.gitignore` 已包含 `node_modules/` 规则，自动覆盖 `scripts/node_modules/`，请勿将 `scripts/node_modules/` 纳入版本控制。
 - **失败显式返回非零退出码**：`scripts/make_banner.js` 在依赖缺失、源截图缺失、`icon.svg` 缺少 `<defs>` 块或文件写入失败时必须以退出码 `1` 终止，且通过临时文件原子重命名覆盖 `assets/banner.svg`，防止异常中断留下损坏文件。
 
-## 横幅脚本本地验证流程
+## 横幅脚本本地与 CI 验证流程
 
-当修改 `scripts/make_banner.js`、`icon.svg`、`assets/screenshot_*.jpg` 或 `scripts/package.json` / `scripts/package-lock.json` 后，请在仓库根目录按顺序执行以下命令进行验证：
+当修改 `scripts/make_banner.js`、`icon.svg`、`assets/screenshot_*.jpg` 或 `scripts/package.json` / `scripts/package-lock.json` 后，请在仓库根目录按顺序执行以下命令进行本地验证：
 
 ```bash
 npm --prefix scripts ci && npm --prefix scripts run banner && npm --prefix scripts test
 ```
+
+> 说明：远端 `.github/workflows/ci.yml` 已配置与 Android `test` 作业并行运行的 `scripts-test`（`Scripts Unit Tests`）作业，在每次 `push`（`main`）与 `pull_request` 上自动执行 `npm --prefix scripts ci` 与 `npm --prefix scripts test`（不执行会改写受版本控制文件 `assets/banner.svg` 的 `npm --prefix scripts run banner`，测试已在临时目录中完整覆盖原子写入与异常退出路径）。
