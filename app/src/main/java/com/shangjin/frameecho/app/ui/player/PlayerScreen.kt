@@ -11,6 +11,7 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -82,6 +83,7 @@ import com.shangjin.frameecho.app.ui.player.components.PlayerBottomBar
 import com.shangjin.frameecho.app.ui.player.components.PlayerTopBar
 import com.shangjin.frameecho.app.ui.player.components.VideoSurface
 import com.shangjin.frameecho.core.media.utils.LogUtils
+import com.shangjin.frameecho.core.model.ExportErrorType
 import com.shangjin.frameecho.core.model.ExportResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -213,6 +215,21 @@ fun PlayerScreen(
     val viewFrameChooserTitle = stringResource(R.string.view_captured_frame)
     val exportedFileUnavailableMsg = stringResource(R.string.error_exported_file_unavailable)
     val noAppToOpenMediaMsg = stringResource(R.string.error_no_app_to_open_media)
+    val exportErrorOutOfMemoryMsg = stringResource(R.string.error_export_out_of_memory)
+    val exportErrorStoragePermissionMsg = stringResource(R.string.error_export_storage_permission_denied)
+    val exportErrorClipExtractionMsg = stringResource(R.string.error_export_clip_extraction_failed)
+    val exportErrorMotionFailedMsg = stringResource(R.string.error_export_motion_failed)
+    val exportErrorMsgGeneric = stringResource(R.string.error_export_failed)
+
+    val resolveExportErrorMessage: (ExportErrorType) -> String = { errorType ->
+        when (resolveExportErrorMessageRes(errorType)) {
+            R.string.error_export_out_of_memory -> exportErrorOutOfMemoryMsg
+            R.string.error_export_storage_permission_denied -> exportErrorStoragePermissionMsg
+            R.string.error_export_clip_extraction_failed -> exportErrorClipExtractionMsg
+            R.string.error_export_motion_failed -> exportErrorMotionFailedMsg
+            else -> exportErrorMsgGeneric
+        }
+    }
 
     val resolveDispatchErrorMessage: (ExportedMediaActionResult) -> String? = { dispatchResult ->
         when (dispatchResult) {
@@ -231,6 +248,7 @@ fun PlayerScreen(
         exportAudioDroppedMsg = exportAudioDroppedMsg,
         exportFallbackAudioDroppedMsg = exportFallbackAudioDroppedMsg,
         shareActionLabel = shareActionLabel,
+        resolveErrorMessage = resolveExportErrorMessage,
         onClearExportResult = viewModel::clearExportResult,
         onShareExportedResult = { result ->
             val dispatchResult =
@@ -246,7 +264,6 @@ fun PlayerScreen(
 
     // Show errors
     val captureErrorMsg = stringResource(R.string.error_capture_failed)
-    val exportErrorMsgGeneric = stringResource(R.string.error_export_failed)
     val permissionErrorMsg = stringResource(R.string.error_permission_denied)
     val unsupportedVideoFormatMsg = stringResource(R.string.error_unsupported_video_format)
     val externalVideoAccessFailedMsg = stringResource(R.string.error_external_video_access_failed)
@@ -258,7 +275,7 @@ fun PlayerScreen(
                     is PlayerError.PermissionDenied -> permissionErrorMsg
                     is PlayerError.UnsupportedVideoFormat -> unsupportedVideoFormatMsg
                     is PlayerError.ExternalVideoAccessFailed -> externalVideoAccessFailedMsg
-                    is PlayerError.ExportFailed -> error.detail ?: exportErrorMsgGeneric
+                    is PlayerError.ExportFailed -> exportErrorMsgGeneric
                 }
             snackbarHostState.showSnackbar(
                 message = message,
@@ -826,6 +843,7 @@ private fun ColumnScope.ActiveVideoSessionContent(
 
             ThumbnailTimeline(
                 thumbnailCount = uiState.thumbnailCount,
+                durationMs = uiState.durationMs,
                 // Passed as a lambda so the position read happens inside
                 // ThumbnailTimeline: a scrub then recomposes only the strip
                 // instead of this whole Column.
@@ -917,6 +935,16 @@ internal fun shouldRequestLegacyWritePermission(
         !hasCustomExportTreeUri &&
         !hasWriteExternalStoragePermission()
 
+@StringRes
+internal fun resolveExportErrorMessageRes(type: ExportErrorType): Int =
+    when (type) {
+        ExportErrorType.OUT_OF_MEMORY -> R.string.error_export_out_of_memory
+        ExportErrorType.STORAGE_PERMISSION_DENIED -> R.string.error_export_storage_permission_denied
+        ExportErrorType.CLIP_EXTRACTION_FAILED -> R.string.error_export_clip_extraction_failed
+        ExportErrorType.STATIC_EXPORT_FAILED -> R.string.error_export_failed
+        ExportErrorType.MOTION_EXPORT_FAILED -> R.string.error_export_motion_failed
+    }
+
 @Composable
 internal fun ExportResultSnackbarEffect(
     exportResult: ExportResult?,
@@ -926,11 +954,13 @@ internal fun ExportResultSnackbarEffect(
     exportAudioDroppedMsg: String,
     exportFallbackAudioDroppedMsg: String,
     shareActionLabel: String,
+    resolveErrorMessage: (ExportErrorType) -> String,
     onClearExportResult: () -> Unit,
     onShareExportedResult: (ExportResult.Success) -> String?,
 ) {
     val currentOnClearExportResult by rememberUpdatedState(onClearExportResult)
     val currentOnShareExportedResult by rememberUpdatedState(onShareExportedResult)
+    val currentResolveErrorMessage by rememberUpdatedState(resolveErrorMessage)
 
     LaunchedEffect(exportResult) {
         when (exportResult) {
@@ -977,7 +1007,7 @@ internal fun ExportResultSnackbarEffect(
             }
             is ExportResult.Error -> {
                 snackbarHostState.showSnackbar(
-                    message = exportResult.message,
+                    message = currentResolveErrorMessage(exportResult.type),
                     duration = SnackbarDuration.Long,
                 )
                 currentOnClearExportResult()

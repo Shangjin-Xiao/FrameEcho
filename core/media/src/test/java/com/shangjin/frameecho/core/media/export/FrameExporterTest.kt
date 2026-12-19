@@ -24,6 +24,7 @@ import com.shangjin.frameecho.core.model.CapturedFrame
 import com.shangjin.frameecho.core.model.ColorSpaceInfo
 import com.shangjin.frameecho.core.model.ExportConfig
 import com.shangjin.frameecho.core.model.ExportDirectory
+import com.shangjin.frameecho.core.model.ExportErrorType
 import com.shangjin.frameecho.core.model.ExportFormat
 import com.shangjin.frameecho.core.model.ExportResult
 import com.shangjin.frameecho.core.model.VideoMetadata
@@ -4262,6 +4263,137 @@ class FrameExporterTest {
             } finally {
                 unmockkConstructor(ContentValues::class)
                 io.mockk.unmockkObject(com.shangjin.frameecho.core.media.colorspace.HdrToneMapper)
+            }
+        }
+
+    @Test
+    fun `exportStaticFrame maps OOM, SecurityException, and IOException to structured ExportErrorType`() =
+        runBlocking {
+            val frame =
+                CapturedFrame(
+                    timestampUs = 1_000_000L,
+                    width = 1920,
+                    height = 1080,
+                    colorSpace = ColorSpaceInfo(),
+                    metadata = VideoMetadata(),
+                )
+            val bitmap = mockk<Bitmap>(relaxed = true)
+            every { bitmap.config } returns Bitmap.Config.ARGB_8888
+            every { bitmap.width } returns 1920
+            every { bitmap.height } returns 1080
+            every { bitmap.isRecycled } returns false
+
+            val resolver = mockk<ContentResolver>(relaxed = true)
+            val context =
+                mockk<Context>(relaxed = true) {
+                    every { contentResolver } returns resolver
+                    every { cacheDir } returns tempFolder.newFolder("static_error_cache")
+                }
+            val exporter = FrameExporter(context, Build.VERSION_CODES.Q)
+
+            mockkConstructor(ContentValues::class)
+            try {
+                every { anyConstructed<ContentValues>().put(any(), any<String>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Int>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Long>()) } returns Unit
+                every { anyConstructed<ContentValues>().clear() } returns Unit
+
+                every { resolver.insert(any(), any()) } throws OutOfMemoryError("oom")
+                val oomResult = exporter.exportStaticFrame(bitmap, frame, ExportConfig(preserveMetadata = false))
+                assertTrue(oomResult is ExportResult.Error)
+                assertEquals(ExportErrorType.OUT_OF_MEMORY, (oomResult as ExportResult.Error).type)
+                assertTrue(oomResult.cause is OutOfMemoryError)
+
+                every { resolver.insert(any(), any()) } throws SecurityException("denied")
+                val secResult = exporter.exportStaticFrame(bitmap, frame, ExportConfig(preserveMetadata = false))
+                assertTrue(secResult is ExportResult.Error)
+                assertEquals(ExportErrorType.STORAGE_PERMISSION_DENIED, (secResult as ExportResult.Error).type)
+                assertTrue(secResult.cause is SecurityException)
+
+                every { resolver.insert(any(), any()) } throws IOException("disk full")
+                val ioResult = exporter.exportStaticFrame(bitmap, frame, ExportConfig(preserveMetadata = false))
+                assertTrue(ioResult is ExportResult.Error)
+                assertEquals(ExportErrorType.STATIC_EXPORT_FAILED, (ioResult as ExportResult.Error).type)
+                assertTrue(ioResult.cause is IOException)
+            } finally {
+                unmockkConstructor(ContentValues::class)
+            }
+        }
+
+    @Test
+    fun `exportMotionPhoto maps OOM, SecurityException, IOException, and clip extraction failure to structured ExportErrorType`() =
+        runBlocking {
+            val frame =
+                CapturedFrame(
+                    timestampUs = 1_000_000L,
+                    width = 1920,
+                    height = 1080,
+                    colorSpace = ColorSpaceInfo(),
+                    metadata = VideoMetadata(durationMs = 5_000L),
+                )
+            val rawJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+            val bitmap = mockSoftwareBitmap(1920, 1080, rawJpeg)
+            val videoUri = mockk<Uri>(relaxed = true)
+
+            val context =
+                mockk<Context>(relaxed = true) {
+                    every { cacheDir } returns tempFolder.newFolder("motion_error_cache")
+                }
+            val exporter = FrameExporter(context, Build.VERSION_CODES.Q)
+            val config = ExportConfig(motionPhoto = true, preserveMetadata = false)
+
+            mockkConstructor(MediaExtractor::class)
+            try {
+                // 1. OutOfMemoryError -> OUT_OF_MEMORY
+                every { anyConstructed<MediaExtractor>().setDataSource(any<Context>(), any(), any()) } throws OutOfMemoryError("oom")
+                val oomResult = exporter.exportMotionPhoto(videoUri, bitmap, frame, config)
+                assertTrue(oomResult is ExportResult.Error)
+                assertEquals(ExportErrorType.OUT_OF_MEMORY, (oomResult as ExportResult.Error).type)
+
+                // 2. SecurityException -> STORAGE_PERMISSION_DENIED
+                every { anyConstructed<MediaExtractor>().setDataSource(any<Context>(), any(), any()) } throws SecurityException("denied")
+                val secResult = exporter.exportMotionPhoto(videoUri, bitmap, frame, config)
+                assertTrue(secResult is ExportResult.Error)
+                assertEquals(ExportErrorType.STORAGE_PERMISSION_DENIED, (secResult as ExportResult.Error).type)
+
+                // 3. Generic IOException -> MOTION_EXPORT_FAILED
+                every { anyConstructed<MediaExtractor>().setDataSource(any<Context>(), any(), any()) } throws IOException("io")
+                val ioResult = exporter.exportMotionPhoto(videoUri, bitmap, frame, config)
+                assertTrue(ioResult is ExportResult.Error)
+                assertEquals(ExportErrorType.MOTION_EXPORT_FAILED, (ioResult as ExportResult.Error).type)
+
+                // 4. Empty extracted clip -> CLIP_EXTRACTION_FAILED
+                val spyExporter = io.mockk.spyk(exporter)
+                val emptyClipFile = tempFolder.newFile("empty_clip.mp4")
+                io.mockk.coEvery {
+                    spyExporter.extractVideoClip(any(), any(), any(), any(), any(), any(), any())
+                } returns
+                    FrameExporter.VideoClipResult(
+                        file = emptyClipFile,
+                        actualStartUs = 0L,
+                        videoSamplesWritten = 0,
+                        audioIncluded = false,
+                    )
+                val emptyClipResult = spyExporter.exportMotionPhoto(videoUri, bitmap, frame, config)
+                assertTrue(emptyClipResult is ExportResult.Error)
+                assertEquals(ExportErrorType.CLIP_EXTRACTION_FAILED, (emptyClipResult as ExportResult.Error).type)
+
+                // 5. Clip starting after captured frame -> CLIP_EXTRACTION_FAILED
+                val misalignedClipFile = tempFolder.newFile("misaligned_clip.mp4").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+                io.mockk.coEvery {
+                    spyExporter.extractVideoClip(any(), any(), any(), any(), any(), any(), any())
+                } returns
+                    FrameExporter.VideoClipResult(
+                        file = misalignedClipFile,
+                        actualStartUs = frame.timestampUs + 500_000L,
+                        videoSamplesWritten = 10,
+                        audioIncluded = false,
+                    )
+                val misalignedResult = spyExporter.exportMotionPhoto(videoUri, bitmap, frame, config)
+                assertTrue(misalignedResult is ExportResult.Error)
+                assertEquals(ExportErrorType.CLIP_EXTRACTION_FAILED, (misalignedResult as ExportResult.Error).type)
+            } finally {
+                unmockkConstructor(MediaExtractor::class)
             }
         }
 }

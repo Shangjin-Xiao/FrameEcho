@@ -1943,7 +1943,7 @@ class PlayerViewModelTest {
 
             exportFailGate.completeExceptionally(IllegalStateException("Storage full"))
             assertSame(stagedUri3, viewModel.uiState.value.videoUri)
-            assertEquals(PlayerError.ExportFailed("Storage full"), viewModel.uiState.value.error)
+            assertEquals(PlayerError.ExportFailed, viewModel.uiState.value.error)
         }
 
     @Test

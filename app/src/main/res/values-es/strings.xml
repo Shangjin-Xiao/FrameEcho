@@ -4,10 +4,9 @@
     <string name="app_name">FrameEcho</string>
     <string name="app_slogan">Congela cada fotograma que amas</string>
     <string name="select_video">Seleccionar video</string>
-    <string name="capture_frame">Capturar fotograma</string>
     <string name="export_settings">Ajustes de exportación</string>
     <string name="quality">Calidad</string>
-    <string name="motion_duration">Duración del movimiento (segundos)</string>
+    <string name="motion_duration">Duración del movimiento: %1$.1f s</string>
     <string name="preserve_metadata">Conservar metadatos</string>
     <string name="remember_quick_settings">Recordar ajustes rápidos</string>
     <string name="remember_quick_settings_hint">Mantener los ajustes de silencio, foto en movimiento y metadatos para el próximo video/sesión</string>
@@ -70,6 +69,10 @@
     <!-- UX: user-friendly error messages -->
     <string name="error_capture_failed">No se pudo capturar el fotograma. Prueba con otra posición del video.</string>
     <string name="error_export_failed">La exportación falló. Inténtalo de nuevo.</string>
+    <string name="error_export_out_of_memory">No hay suficiente memoria para exportar este fotograma. Cierra otras aplicaciones e inténtalo de nuevo.</string>
+    <string name="error_export_storage_permission_denied">Permiso de almacenamiento denegado. Concede acceso al almacenamiento e inténtalo de nuevo.</string>
+    <string name="error_export_clip_extraction_failed">No se pudo extraer el clip de video para la foto en movimiento. Es posible que este formato de video no sea compatible.</string>
+    <string name="error_export_motion_failed">Error al exportar la foto en movimiento. Inténtalo de nuevo.</string>
     <string name="error_permission_denied">Se revocó el permiso de acceso al video. Vuelve a seleccionar el video.</string>
     <string name="error_unsupported_video_format">Formato de video no compatible. Selecciona un archivo de video válido.</string>
     <string name="error_external_video_access_failed">No se pudo abrir el video externo. Comprueba los permisos del archivo o selecciona otro video.</string>
@@ -90,6 +93,8 @@
     <string name="view_captured_frame">Ver fotograma capturado</string>
     <string name="captured_frame_thumbnail">Vista previa del fotograma capturado</string>
     <string name="motion_photo_badge">Foto en movimiento</string>
+    <string name="timeline_thumbnail_seek_to_time">Ir a %1$s</string>
+    <string name="timeline_thumbnail_seek_to_index">Ir a la miniatura %1$d</string>
 
     <!-- UX: loading / cancel -->
     <string name="cancel">Cancelar</string>
@@ -135,6 +140,5 @@
     <string name="update_ignore_this_time">Ahora no</string>
     <string name="update_ignore_permanently">Ignorar esta versión</string>
     <string name="update_already_latest">Ya tienes la versión más reciente</string>
-    <string name="update_ignored_version">La nueva versión %1$s se ignorará permanentemente</string>
     <string name="update_check_failed">No se pudieron buscar actualizaciones. Comprueba tu conexión.</string>
 </resources>

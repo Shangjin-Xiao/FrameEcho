@@ -1,6 +1,17 @@
 package com.shangjin.frameecho.core.model
 
 /**
+ * Structured error categories for export failures, mapped to localized messages in the UI layer.
+ */
+enum class ExportErrorType {
+    OUT_OF_MEMORY,
+    STORAGE_PERMISSION_DENIED,
+    CLIP_EXTRACTION_FAILED,
+    STATIC_EXPORT_FAILED,
+    MOTION_EXPORT_FAILED,
+}
+
+/**
  * Represents the result of an export operation.
  */
 sealed class ExportResult {
@@ -32,7 +43,7 @@ sealed class ExportResult {
     }
 
     data class Error(
-        val message: String,
+        val type: ExportErrorType,
         val cause: Throwable? = null,
     ) : ExportResult()
 }
