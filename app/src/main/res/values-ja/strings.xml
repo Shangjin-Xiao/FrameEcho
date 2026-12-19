@@ -3,10 +3,9 @@
     <string name="app_name">FrameEcho</string>
     <string name="app_slogan">お気に入りのフレームを残そう</string>
     <string name="select_video">ビデオを選択</string>
-    <string name="capture_frame">フレームをキャプチャ</string>
     <string name="export_settings">エクスポート設定</string>
     <string name="quality">品質</string>
-    <string name="motion_duration">モーション期間（秒）</string>
+    <string name="motion_duration">モーション期間：%1$.1f秒</string>
     <string name="preserve_metadata">メタデータを保持</string>
     <string name="remember_quick_settings">クイック設定を記憶する</string>
     <string name="remember_quick_settings_hint">ミュート、モーションフォト、メタデータの切り替えを次のビデオ/セッションでも維持する</string>
@@ -69,6 +68,10 @@
     <!-- UX: user-friendly error messages -->
     <string name="error_capture_failed">フレームをキャプチャできません。ビデオの別の位置でお試しください。</string>
     <string name="error_export_failed">エクスポートに失敗しました。もう一度お試しください。</string>
+    <string name="error_export_out_of_memory">メモリが不足しているため、このフレームをエクスポートできません。他のアプリを閉じてからもう一度お試しください。</string>
+    <string name="error_export_storage_permission_denied">ストレージへのアクセス権限がありません。権限を許可してからもう一度お試しください。</string>
+    <string name="error_export_clip_extraction_failed">モーションフォト用の動画クリップを抽出できませんでした。この動画形式はサポートされていない可能性があります。</string>
+    <string name="error_export_motion_failed">モーションフォトのエクスポートに失敗しました。もう一度お試しください。</string>
     <string name="error_permission_denied">動画へのアクセス権限が失効しました。動画をもう一度選択してください。</string>
     <string name="error_unsupported_video_format">サポートされていない動画形式です。有効な動画ファイルを選択してください。</string>
     <string name="error_external_video_access_failed">外部動画ファイルにアクセスできません。権限を確認するか、別の動画を選択してください。</string>
@@ -89,6 +92,8 @@
     <string name="view_captured_frame">キャプチャしたフレームを表示</string>
     <string name="captured_frame_thumbnail">キャプチャしたフレームのサムネイルプレビュー</string>
     <string name="motion_photo_badge">モーションフォト</string>
+    <string name="timeline_thumbnail_seek_to_time">%1$s に移動</string>
+    <string name="timeline_thumbnail_seek_to_index">サムネイル %1$d に移動</string>
 
     <!-- UX: loading / cancel -->
     <string name="cancel">キャンセル</string>
@@ -105,7 +110,7 @@
     <string name="onboarding_capture_desc">右下のカメラボタンをタップすると、現在のフレームをキャプチャしてすぐに保存できます。</string>
 
     <string name="onboarding_mute_title">ミュート / ミュート解除</string>
-    <string name="onboarding_mute_desc">音声の再生をオン/オフに切り替えます。フレームを静かに閲覧したい時に便利です。</string>
+    <string name="onboarding_mute_desc">動画の再生をミュートにし、エクスポートするモーションフォトから音声を削除します。</string>
 
     <string name="onboarding_motion_title">モーションフォト</string>
     <string name="onboarding_motion_desc">有効にすると、Googleモーションフォト形式でエクスポートできます。静止画にキャプチャフレーム前後の短い動画クリップが埋め込まれます。</string>
@@ -134,6 +139,5 @@
     <string name="update_ignore_this_time">今はしない</string>
     <string name="update_ignore_permanently">このバージョンを無視</string>
     <string name="update_already_latest">最新バージョンを使用中です</string>
-    <string name="update_ignored_version">新しいバージョン %1$s は永久に無視されています</string>
     <string name="update_check_failed">アップデートの確認に失敗しました。ネットワーク接続を確認してください。</string>
 </resources>

@@ -344,6 +344,35 @@ class ThumbnailTimelineTest {
         assertTrue("Expected onDrawWithContent drawing border after drawContent()", verifiedOnDrawWithContent)
     }
 
+    @Test
+    fun testFormatThumbnailSeekDescriptionWithValidAndInvalidDurations() {
+        val timeTemplate = "Seek to %1\$s"
+        val indexTemplate = "Thumbnail %1\$d"
+
+        assertEquals(
+            "Seek to 0:00",
+            formatThumbnailSeekDescription(0, 5, 40_000L, timeTemplate, indexTemplate),
+        )
+        assertEquals(
+            "Seek to 0:20",
+            formatThumbnailSeekDescription(2, 5, 40_000L, timeTemplate, indexTemplate),
+        )
+        assertEquals(
+            "Seek to 0:40",
+            formatThumbnailSeekDescription(4, 5, 40_000L, timeTemplate, indexTemplate),
+        )
+        // Single thumbnail falls back to 0:00 without dividing by zero
+        assertEquals(
+            "Seek to 0:00",
+            formatThumbnailSeekDescription(0, 1, 12_000L, timeTemplate, indexTemplate),
+        )
+        // Zero / unknown duration falls back to 1-based index
+        assertEquals(
+            "Thumbnail 3",
+            formatThumbnailSeekDescription(2, 5, 0L, timeTemplate, indexTemplate),
+        )
+    }
+
     private fun listInnerClassNames(outerClassName: String): List<String> {
         val outerResourcePath = outerClassName.replace('.', '/') + ".class"
         val classUrl = ThumbnailTimelineTest::class.java.classLoader!!.getResource(outerResourcePath)

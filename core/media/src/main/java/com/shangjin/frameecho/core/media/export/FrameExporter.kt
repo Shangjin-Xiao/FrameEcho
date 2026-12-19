@@ -30,6 +30,7 @@ import com.shangjin.frameecho.core.media.utils.getStringOrNullSafe
 import com.shangjin.frameecho.core.model.CapturedFrame
 import com.shangjin.frameecho.core.model.ExportConfig
 import com.shangjin.frameecho.core.model.ExportDirectory
+import com.shangjin.frameecho.core.model.ExportErrorType
 import com.shangjin.frameecho.core.model.ExportFormat
 import com.shangjin.frameecho.core.model.ExportResult
 import com.shangjin.frameecho.core.model.VideoMetadata
@@ -226,11 +227,14 @@ class FrameExporter internal constructor(
                 outputUri?.let { cleanupFailedOutput(it) }
                 throw e
             } catch (e: OutOfMemoryError) {
-                ExportResult.Error("Image too large to process. Try reducing resolution or using JPEG format.", e)
+                LogUtils.e(context, "FrameExporter", "Out of memory while exporting static frame", e)
+                ExportResult.Error(ExportErrorType.OUT_OF_MEMORY, e)
             } catch (e: SecurityException) {
-                ExportResult.Error("Storage permission denied. Please grant storage access.", e)
+                LogUtils.w(context, "FrameExporter", "Storage permission denied while exporting static frame", e)
+                ExportResult.Error(ExportErrorType.STORAGE_PERMISSION_DENIED, e)
             } catch (e: Exception) {
-                ExportResult.Error("Export failed: ${e.message ?: e.javaClass.simpleName}", e)
+                LogUtils.e(context, "FrameExporter", "Static frame export failed", e)
+                ExportResult.Error(ExportErrorType.STATIC_EXPORT_FAILED, e)
             } finally {
                 if (finalBitmap !== processedBitmap && finalBitmap !== bitmap) {
                     finalBitmap?.recycle()
@@ -318,9 +322,12 @@ class FrameExporter internal constructor(
                         videoClipFile.length() == 0L ||
                         clipResult.videoSamplesWritten == 0
                     ) {
-                        return@withContext ExportResult.Error(
-                            "Failed to extract video clip. The video format may not be supported for motion photo export.",
+                        LogUtils.w(
+                            context,
+                            "FrameExporter",
+                            "Failed to extract video clip for motion photo",
                         )
+                        return@withContext ExportResult.Error(ExportErrorType.CLIP_EXTRACTION_FAILED)
                     }
 
                     // Compute presentation timestamp = offset of the captured frame
@@ -329,9 +336,12 @@ class FrameExporter internal constructor(
                     // clamping a negative offset to zero (which would misalign still and video).
                     val capturedTimestampUs = maxOf(0L, frame.timestampUs)
                     if (clipResult.actualStartUs > capturedTimestampUs) {
-                        return@withContext ExportResult.Error(
-                            "Failed to extract video clip containing the captured frame.",
+                        LogUtils.w(
+                            context,
+                            "FrameExporter",
+                            "Extracted video clip starts after captured frame",
                         )
+                        return@withContext ExportResult.Error(ExportErrorType.CLIP_EXTRACTION_FAILED)
                     }
                     val presentationTimestampUs = capturedTimestampUs - clipResult.actualStartUs
 
@@ -372,11 +382,14 @@ class FrameExporter internal constructor(
                 outputUri?.let { cleanupFailedOutput(it) }
                 throw e
             } catch (e: OutOfMemoryError) {
-                ExportResult.Error("Image too large to process. Try reducing resolution or using JPEG format.", e)
+                LogUtils.e(context, "FrameExporter", "Out of memory while exporting motion photo", e)
+                ExportResult.Error(ExportErrorType.OUT_OF_MEMORY, e)
             } catch (e: SecurityException) {
-                ExportResult.Error("Storage permission denied. Please grant storage access.", e)
+                LogUtils.w(context, "FrameExporter", "Storage permission denied while exporting motion photo", e)
+                ExportResult.Error(ExportErrorType.STORAGE_PERMISSION_DENIED, e)
             } catch (e: Exception) {
-                ExportResult.Error("Motion photo export failed: ${e.message ?: e.javaClass.simpleName}", e)
+                LogUtils.e(context, "FrameExporter", "Motion photo export failed", e)
+                ExportResult.Error(ExportErrorType.MOTION_EXPORT_FAILED, e)
             } finally {
                 if (finalBitmap !== processedBitmap && finalBitmap !== bitmap) {
                     finalBitmap?.recycle()

@@ -122,7 +122,6 @@ fun AboutScreen(
 
     // Snackbar messages (read here to stay in @Composable context)
     val msgAlreadyLatest = stringResource(R.string.update_already_latest)
-    val msgIgnoredVersionTemplate = stringResource(R.string.update_ignored_version)
     val msgCheckFailed = stringResource(R.string.update_check_failed)
     val msgOpenUrlFailed = stringResource(R.string.error_no_app_to_open_media)
     val openExternalUri: (String) -> Unit = { url ->
@@ -260,17 +259,8 @@ fun AboutScreen(
                                                 release.versionName,
                                             )
                                         ) {
-                                            val isIgnored =
-                                                updatePreferences
-                                                    ?.isVersionPermanentlyIgnored(release.tagName) == true
-                                            if (!isIgnored) {
-                                                latestRelease = release
-                                                showUpdateDialog = true
-                                            } else {
-                                                snackbarHostState.showSnackbar(
-                                                    msgIgnoredVersionTemplate.format(release.versionName),
-                                                )
-                                            }
+                                            latestRelease = release
+                                            showUpdateDialog = true
                                         } else if (release != null) {
                                             snackbarHostState.showSnackbar(msgAlreadyLatest)
                                         } else {
@@ -457,7 +447,7 @@ fun AboutScreen(
                 ) {
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.license)) },
-                        supportingContent = { Text("Apache License 2.0") },
+                        supportingContent = { Text("MIT License") },
                         leadingContent = {
                             Icon(
                                 imageVector = Icons.Default.Info,
@@ -489,6 +479,9 @@ fun AboutScreen(
                 releaseInfo = currentRelease,
                 onGoToRelease = {
                     showUpdateDialog = false
+                    scope.launch {
+                        updatePreferences?.unignoreVersion(currentRelease.tagName)
+                    }
                     val targetUrl = UpdateChecker.sanitizeReleaseUrl(currentRelease.htmlUrl)
                     openExternalUri(targetUrl)
                 },

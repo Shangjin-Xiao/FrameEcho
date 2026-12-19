@@ -16,6 +16,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.shangjin.frameecho.core.model.CapturedFrame
 import com.shangjin.frameecho.core.model.ColorSpaceInfo
 import com.shangjin.frameecho.core.model.ExportConfig
+import com.shangjin.frameecho.core.model.ExportErrorType
 import com.shangjin.frameecho.core.model.ExportResult
 import com.shangjin.frameecho.core.model.VideoMetadata
 import io.mockk.Called
@@ -799,7 +800,9 @@ class FrameExporterSecurityTest(
                 )
 
             assertTrue("Expected ExportResult.Error but got $result", result is ExportResult.Error)
-            val errorMessage = (result as ExportResult.Error).message
+            val errorResult = result as ExportResult.Error
+            assertEquals(ExportErrorType.MOTION_EXPORT_FAILED, errorResult.type)
+            val errorMessage = errorResult.cause?.message.orEmpty()
             assertTrue(
                 "Expected explicit seek bounds rejection but got: $errorMessage",
                 errorMessage.contains("Keyframe seek span out of bounds"),
@@ -849,8 +852,13 @@ class FrameExporterSecurityTest(
                 )
 
             assertTrue("Expected ExportResult.Error but got $result", result is ExportResult.Error)
+            val errorResult = result as ExportResult.Error
+            assertEquals(ExportErrorType.MOTION_EXPORT_FAILED, errorResult.type)
             assertTrue(
-                (result as ExportResult.Error).message.contains("Keyframe seek span out of bounds"),
+                errorResult.cause
+                    ?.message
+                    .orEmpty()
+                    .contains("Keyframe seek span out of bounds"),
             )
             assertEquals(0, harness.muxerStartCount)
             assertEquals(0L, harness.totalMuxedBytes)
@@ -1132,8 +1140,13 @@ class FrameExporterSecurityTest(
                 )
 
             assertTrue("Expected ExportResult.Error but got $result", result is ExportResult.Error)
+            val errorResult = result as ExportResult.Error
+            assertEquals(ExportErrorType.MOTION_EXPORT_FAILED, errorResult.type)
             assertTrue(
-                (result as ExportResult.Error).message.contains("exceeds maximum sample buffer"),
+                errorResult.cause
+                    ?.message
+                    .orEmpty()
+                    .contains("exceeds maximum sample buffer"),
             )
             assertEquals(FrameExporter.MAX_SAMPLE_BUFFER_BYTES, harness.maxReadBufferCapacity)
             assertEquals(0L, harness.totalMuxedBytes)

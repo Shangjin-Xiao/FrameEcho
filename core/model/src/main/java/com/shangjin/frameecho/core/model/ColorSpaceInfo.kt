@@ -20,12 +20,14 @@ data class ColorSpaceInfo(
 /**
  * Supported color space types.
  */
-enum class ColorSpaceType {
-    SDR,
-    HDR10,
-    HDR10_PLUS,
-    HLG,
-    DOLBY_VISION,
+enum class ColorSpaceType(
+    val displayName: String,
+) {
+    SDR("SDR"),
+    HDR10("HDR10"),
+    HDR10_PLUS("HDR10+"),
+    HLG("HLG"),
+    DOLBY_VISION("Dolby Vision"),
 }
 
 /**

@@ -3,10 +3,9 @@
     <string name="app_name">FrameEcho</string>
     <string name="app_slogan">Freeze Every Frame You Love</string>
     <string name="select_video">Select Video</string>
-    <string name="capture_frame">Capture Frame</string>
     <string name="export_settings">Export Settings</string>
     <string name="quality">Quality</string>
-    <string name="motion_duration">Motion Duration (seconds)</string>
+    <string name="motion_duration">Motion Duration: %1$.1fs</string>
     <string name="preserve_metadata">Preserve Metadata</string>
     <string name="remember_quick_settings">Remember Player Toggles</string>
     <string name="remember_quick_settings_hint">Keep mute, motion photo, and metadata toggles for the next video/session</string>
@@ -69,6 +68,10 @@
     <!-- UX: user-friendly error messages -->
     <string name="error_capture_failed">Unable to capture frame. Try a different position in the video.</string>
     <string name="error_export_failed">Export failed. Please try again.</string>
+    <string name="error_export_out_of_memory">Not enough memory to export this frame. Close other apps and try again.</string>
+    <string name="error_export_storage_permission_denied">Storage permission denied. Please grant storage access and try again.</string>
+    <string name="error_export_clip_extraction_failed">Unable to extract a video clip for the motion photo. This video format may not be supported.</string>
+    <string name="error_export_motion_failed">Motion photo export failed. Please try again.</string>
     <string name="error_permission_denied">Video access permission was revoked. Please re-select the video.</string>
     <string name="error_unsupported_video_format">Unsupported video format. Please select a valid video file.</string>
     <string name="error_external_video_access_failed">Unable to open the external video. Please check file permissions or select another video.</string>
@@ -89,6 +92,8 @@
     <string name="view_captured_frame">View captured frame</string>
     <string name="captured_frame_thumbnail">Captured frame preview</string>
     <string name="motion_photo_badge">Motion Photo</string>
+    <string name="timeline_thumbnail_seek_to_time">Seek to %1$s</string>
+    <string name="timeline_thumbnail_seek_to_index">Seek to thumbnail %1$d</string>
 
     <!-- UX: loading / cancel -->
     <string name="cancel">Cancel</string>
@@ -134,6 +139,5 @@
     <string name="update_ignore_this_time">Not Now</string>
     <string name="update_ignore_permanently">Ignore This Version</string>
     <string name="update_already_latest">You are already on the latest version</string>
-    <string name="update_ignored_version">New update version %1$s is permanently ignored</string>
     <string name="update_check_failed">Failed to check for updates. Please check your network.</string>
 </resources>

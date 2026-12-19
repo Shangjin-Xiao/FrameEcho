@@ -19,10 +19,10 @@ private val Context.updateDataStore: DataStore<Preferences>
  * Stores a set of version tags that the user has chosen to permanently ignore.
  * Uses Jetpack DataStore for lightweight, type-safe persistence.
  */
-class UpdatePreferences(
-    context: Context,
+class UpdatePreferences internal constructor(
+    private val dataStore: DataStore<Preferences>,
 ) {
-    private val dataStore = context.updateDataStore
+    constructor(context: Context) : this(context.updateDataStore)
 
     /**
      * Returns the set of permanently ignored version tags.
@@ -44,6 +44,18 @@ class UpdatePreferences(
         dataStore.edit { prefs ->
             val current = prefs[KEY_IGNORED_VERSIONS] ?: emptySet()
             prefs[KEY_IGNORED_VERSIONS] = current + versionTag
+        }
+    }
+
+    /**
+     * Removes a version tag from the permanently ignored set.
+     */
+    suspend fun unignoreVersion(versionTag: String) {
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_IGNORED_VERSIONS] ?: emptySet()
+            if (versionTag in current) {
+                prefs[KEY_IGNORED_VERSIONS] = current - versionTag
+            }
         }
     }
 

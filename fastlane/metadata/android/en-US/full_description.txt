@@ -12,12 +12,12 @@ Key features
 - Still image and motion photo export.
 - HDR-aware processing for HDR10, HDR10+, HLG, and Dolby Vision sources.
 - EXIF metadata preservation where supported.
-- Output format: High-quality JPEG.
-- Adjustable quality and resolution limits.
+- Output format: Original-resolution high-quality JPEG.
+- Adjustable export quality: 100% by default to balance fidelity and file size.
 
 Designed for speed and clarity
 - On-demand thumbnail loading for responsive seeking.
-- Streamlined export panel for format, quality, filename, and destination.
+- Streamlined export panel for quality, motion photo, filename, and destination.
 - Clean Material 3 interface with practical controls.
 
 Privacy

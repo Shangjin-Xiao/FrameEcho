@@ -34,9 +34,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.shangjin.frameecho.R
+import com.shangjin.frameecho.core.common.FileUtils
 import kotlinx.coroutines.flow.collectLatest
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -47,6 +52,26 @@ private val ThumbnailCornerRadius = 4.dp
 private val ThumbnailShape = RoundedCornerShape(ThumbnailCornerRadius)
 private val ThumbnailSelectedBorderWidth = 2.dp
 private val ThumbnailUnselectedBorderWidth = 1.dp
+
+internal fun formatThumbnailSeekDescription(
+    index: Int,
+    thumbnailCount: Int,
+    durationMs: Long,
+    seekToTimeTemplate: String,
+    seekToIndexTemplate: String,
+): String {
+    if (durationMs > 0L && thumbnailCount > 0) {
+        val fraction =
+            if (thumbnailCount > 1) {
+                index.toFloat() / (thumbnailCount - 1).toFloat()
+            } else {
+                0f
+            }
+        val timestampMs = (durationMs * fraction).toLong().coerceIn(0L, durationMs)
+        return String.format(Locale.getDefault(), seekToTimeTemplate, FileUtils.formatDuration(timestampMs))
+    }
+    return String.format(Locale.getDefault(), seekToIndexTemplate, index + 1)
+}
 
 /**
  * Lazy-loaded thumbnail timeline strip using LazyRow.
@@ -67,6 +92,8 @@ fun ThumbnailTimeline(
     modifier: Modifier = Modifier,
     /** True while the user is dragging the seek bar — auto-scroll then follows without animating. */
     isScrubbing: Boolean = false,
+    /** Total video duration in milliseconds, used for accessible timestamp labels. */
+    durationMs: Long = 0L,
 ) {
     val listState = rememberLazyListState()
     val fractionProvider by rememberUpdatedState(currentPositionFraction)
@@ -95,6 +122,7 @@ fun ThumbnailTimeline(
             getThumbnail = getThumbnail,
             requestThumbnail = requestThumbnail,
             onThumbnailClick = onThumbnailClick,
+            durationMs = durationMs,
         )
 
         // Auto-scroll to follow playback position smoothly.
@@ -137,11 +165,13 @@ private fun ThumbnailTimelineList(
     getThumbnail: (index: Int) -> Bitmap?,
     requestThumbnail: (index: Int) -> Unit,
     onThumbnailClick: (index: Int) -> Unit,
+    durationMs: Long,
 ) {
     val currentRequestThumbnail by rememberUpdatedState(requestThumbnail)
     val currentOnThumbnailClick by rememberUpdatedState(onThumbnailClick)
     val currentGetThumbnail by rememberUpdatedState(getThumbnail)
-    val thumbnailContentDescription = stringResource(R.string.capture_frame)
+    val seekToTimeTemplate = stringResource(R.string.timeline_thumbnail_seek_to_time)
+    val seekToIndexTemplate = stringResource(R.string.timeline_thumbnail_seek_to_index)
 
     LazyRow(
         state = listState,
@@ -169,12 +199,22 @@ private fun ThumbnailTimelineList(
                 remember(isSelectedState) {
                     { isSelectedState.value }
                 }
+            val itemDescription =
+                remember(index, thumbnailCount, durationMs, seekToTimeTemplate, seekToIndexTemplate) {
+                    formatThumbnailSeekDescription(
+                        index = index,
+                        thumbnailCount = thumbnailCount,
+                        durationMs = durationMs,
+                        seekToTimeTemplate = seekToTimeTemplate,
+                        seekToIndexTemplate = seekToIndexTemplate,
+                    )
+                }
 
             ThumbnailItem(
                 index = index,
                 bitmap = currentGetThumbnail(index),
                 isSelected = isSelected,
-                contentDescription = thumbnailContentDescription,
+                contentDescription = itemDescription,
                 requestLoad = requestLoad,
                 onClick = onClick,
             )
@@ -252,6 +292,9 @@ private fun ThumbnailItem(
                             )
                         }
                     }
+                }.semantics {
+                    this.contentDescription = contentDescription
+                    this.selected = isSelected()
                 }.clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -259,7 +302,7 @@ private fun ThumbnailItem(
             val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
             Image(
                 bitmap = imageBitmap,
-                contentDescription = contentDescription,
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier =
                     Modifier
