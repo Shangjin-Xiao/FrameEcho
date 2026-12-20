@@ -72,12 +72,26 @@ class FrameExporterSecurityTest(
     private val document = mockk<DocumentFile>()
     private val bitmap = mockk<Bitmap>()
     private val jpegBytes = byteArrayOf(1, 2, 3)
+    private val primaryJpegBytes =
+        byteArrayOf(
+            0xFF.toByte(),
+            0xD8.toByte(),
+            0xFF.toByte(),
+            0xDB.toByte(),
+            0x00,
+            0x02,
+            0xFF.toByte(),
+            0xD9.toByte(),
+        )
     private val videoBytes = byteArrayOf(4, 5, 6)
+    private val presentationTimestampUs = 123_456L
+    private lateinit var primaryFile: File
     private lateinit var videoFile: File
 
     @Before
     fun setup() {
-        mockkStatic(DocumentFile::class, DocumentsContract::class)
+        mockkStatic(DocumentFile::class, DocumentsContract::class, Xml::class)
+        every { Xml.newSerializer() } returns KXmlSerializer()
         every { context.contentResolver } returns resolver
         every { DocumentFile.fromTreeUri(context, treeUri) } returns tree
         every { tree.createFile(any(), any()) } returns document
@@ -94,6 +108,7 @@ class FrameExporterSecurityTest(
             thirdArg<OutputStream>().write(jpegBytes)
             true
         }
+        primaryFile = temporaryFolder.newFile("primary.jpg").apply { writeBytes(primaryJpegBytes) }
         videoFile = temporaryFolder.newFile("clip.mp4").apply { writeBytes(videoBytes) }
     }
 
@@ -146,7 +161,17 @@ class FrameExporterSecurityTest(
         every { resolver.openOutputStream(createdUri) } returns output
 
         assertSame(createdUri, export())
-        assertArrayEquals(if (motionPhoto) jpegBytes + videoBytes else jpegBytes, output.toByteArray())
+        val expectedBytes =
+            if (motionPhoto) {
+                FrameExporter(context).injectMotionPhotoXmp(
+                    jpegBytes = primaryJpegBytes,
+                    videoLength = videoBytes.size.toLong(),
+                    presentationTimestampUs = presentationTimestampUs,
+                ) + videoBytes
+            } else {
+                jpegBytes
+            }
+        assertArrayEquals(expectedBytes, output.toByteArray())
         verify(exactly = 1) { resolver.openOutputStream(createdUri) }
         verify(exactly = 0) { DocumentsContract.deleteDocument(any(), any()) }
     }
@@ -188,8 +213,9 @@ class FrameExporterSecurityTest(
             if (motionPhoto) {
                 FrameExporter::class.java.getDeclaredMethod(
                     "saveMotionPhotoToCustomDirectory",
-                    ByteArray::class.java,
                     File::class.java,
+                    File::class.java,
+                    Long::class.javaPrimitiveType,
                     String::class.java,
                     Uri::class.java,
                 )
@@ -204,7 +230,7 @@ class FrameExporterSecurityTest(
             }.apply { isAccessible = true }
         return try {
             if (motionPhoto) {
-                method.invoke(exporter, jpegBytes, videoFile, "photo.jpg", treeUri) as Uri
+                method.invoke(exporter, primaryFile, videoFile, presentationTimestampUs, "photo.jpg", treeUri) as Uri
             } else {
                 method.invoke(exporter, bitmap, "photo.jpg", ExportConfig(), treeUri) as Uri
             }

@@ -39,7 +39,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 
@@ -73,6 +79,15 @@ class FrameExporter internal constructor(
         // (LPCM from Sony/Canon cameras, AC-3/E-AC-3, MP3, Opus, FLAC, ...).
         private const val AAC_BIT_RATE_PER_CHANNEL = 96_000
         internal const val CODEC_DEQUEUE_TIMEOUT_US = 10_000L
+
+        /** AAC-LC frame length in PCM sample frames per encoded access unit. */
+        internal const val AAC_LC_FRAME_SAMPLES = 1_024L
+
+        /**
+         * Max unconsumed PCM sample frames kept in flight inside the AAC encoder before
+         * prioritizing output drain over input backpressure waits.
+         */
+        internal const val MAX_IN_FLIGHT_ENCODER_FRAMES = 8L * AAC_LC_FRAME_SAMPLES
 
         /** Max consecutive rounds with no codec progress before giving up (~6 s). */
         internal const val MAX_CODEC_IDLE_ROUNDS = 600
@@ -267,6 +282,7 @@ class FrameExporter internal constructor(
             var softBitmap: Bitmap? = null
             var processedBitmap: Bitmap? = null
             var finalBitmap: Bitmap? = null
+            var primaryFile: File? = null
             var outputUri: Uri? = null
             try {
                 val effectiveConfig = config
@@ -286,17 +302,39 @@ class FrameExporter internal constructor(
 
                 val fileName = generateFileName(frame, effectiveConfig, isMotion = true)
 
-                // Motion photo container requires JPEG primary image
-                val jpegBytes = compressBitmapToBytes(finalBitmap, Bitmap.CompressFormat.JPEG, config.quality)
+                // Motion photo container requires JPEG primary image; stream directly to a cache file
+                // to avoid whole-image ByteArray heap allocations.
+                val tempPrimaryFile = File.createTempFile("primary_", ".jpg", context.cacheDir)
+                primaryFile = tempPrimaryFile
+                BufferedOutputStream(FileOutputStream(tempPrimaryFile), 65536).use { out ->
+                    if (!finalBitmap.compress(Bitmap.CompressFormat.JPEG, config.quality, out)) {
+                        throw java.io.IOException("Failed to compress bitmap to primary JPEG file")
+                    }
+                }
 
-                // Step 1: Write EXIF metadata to JPEG bytes FIRST (before XMP injection).
+                // Recycle full-size intermediate bitmaps immediately after JPEG compression so the
+                // coroutine state machine does not retain them across extractVideoClip() suspension.
+                if (finalBitmap !== processedBitmap && finalBitmap !== bitmap) {
+                    finalBitmap.recycle()
+                }
+                finalBitmap = null
+                if (processedBitmap !== bitmap && processedBitmap !== softBitmap) {
+                    processedBitmap.recycle()
+                }
+                processedBitmap = null
+                if (softBitmap !== bitmap) {
+                    softBitmap.recycle()
+                }
+                softBitmap = null
+
+                // Step 1: Write EXIF metadata to primary JPEG file FIRST (before XMP injection).
                 // ExifInterface.saveAttributes() rewrites the entire JPEG — doing this on
                 // a plain JPEG avoids any risk of corrupting the XMP we inject later.
-                val (exifJpegBytes, metadataPreserved) =
+                val metadataPreserved =
                     if (config.preserveMetadata) {
-                        writeExifToJpegBytes(jpegBytes, frame.metadata)
+                        writeExifToFile(tempPrimaryFile, frame.metadata)
                     } else {
-                        Pair(jpegBytes, false)
+                        false
                     }
 
                 val beforeDurationUs = (config.motionDurationBeforeS * 1_000_000).toLong()
@@ -345,22 +383,26 @@ class FrameExporter internal constructor(
                     }
                     val presentationTimestampUs = capturedTimestampUs - clipResult.actualStartUs
 
-                    // Step 3: Inject XMP metadata into the EXIF-enriched JPEG.
-                    // This is done AFTER ExifInterface so the XMP is never disturbed.
-                    val xmpJpegBytes =
-                        injectMotionPhotoXmp(
-                            jpegBytes = exifJpegBytes,
-                            videoLength = videoClipFile.length(),
-                            presentationTimestampUs = presentationTimestampUs,
-                        )
-
-                    // Step 4: Write combined JPEG+video to storage
+                    // Step 3 & 4: Stream XMP-enriched primary JPEG + video clip directly to storage.
                     val dateTakenMs = frame.metadata.dateTime?.let { DateTimeUtils.parseToMillis(it) }
                     val savedUri =
                         if (customExportTreeUri != null) {
-                            saveMotionPhotoToCustomDirectory(xmpJpegBytes, videoClipFile, fileName, customExportTreeUri)
+                            saveMotionPhotoToCustomDirectory(
+                                primaryFile = tempPrimaryFile,
+                                videoFile = videoClipFile,
+                                presentationTimestampUs = presentationTimestampUs,
+                                fileName = fileName,
+                                treeUri = customExportTreeUri,
+                            )
                         } else {
-                            saveMotionPhotoToMediaStore(xmpJpegBytes, videoClipFile, fileName, effectiveConfig, dateTakenMs)
+                            saveMotionPhotoToMediaStore(
+                                primaryFile = tempPrimaryFile,
+                                videoFile = videoClipFile,
+                                presentationTimestampUs = presentationTimestampUs,
+                                fileName = fileName,
+                                config = effectiveConfig,
+                                dateTakenMs = dateTakenMs,
+                            )
                         }
                     outputUri = savedUri
 
@@ -391,6 +433,7 @@ class FrameExporter internal constructor(
                 LogUtils.e(context, "FrameExporter", "Motion photo export failed", e)
                 ExportResult.Error(ExportErrorType.MOTION_EXPORT_FAILED, e)
             } finally {
+                primaryFile?.delete()
                 if (finalBitmap !== processedBitmap && finalBitmap !== bitmap) {
                     finalBitmap?.recycle()
                 }
@@ -402,29 +445,6 @@ class FrameExporter internal constructor(
                 }
             }
         }
-
-    /**
-     * Compress a bitmap to a JPEG/PNG/WebP byte array.
-     */
-    private fun compressBitmapToBytes(
-        bitmap: Bitmap,
-        format: Bitmap.CompressFormat,
-        quality: Int,
-    ): ByteArray {
-        // Pre-allocate based on estimated compressed size to avoid repeated array copies.
-        // JPEG ~1 byte/pixel at high quality; PNG ~2 bytes/pixel; fallback to ~1 byte/pixel.
-        // Use Long arithmetic to avoid Int overflow on very large bitmaps.
-        val estimatedSize =
-            when (format) {
-                Bitmap.CompressFormat.PNG -> (bitmap.width.toLong() * bitmap.height * 2).coerceIn(8192L, Int.MAX_VALUE.toLong()).toInt()
-                else -> (bitmap.width.toLong() * bitmap.height).coerceIn(8192L, Int.MAX_VALUE.toLong()).toInt()
-            }
-        val baos = ByteArrayOutputStream(estimatedSize.coerceAtLeast(8192))
-        if (!bitmap.compress(format, quality, baos)) {
-            throw java.io.IOException("Failed to compress bitmap to byte array")
-        }
-        return baos.toByteArray()
-    }
 
     /**
      * Result of video clip extraction.
@@ -1742,6 +1762,8 @@ class FrameExporter internal constructor(
             var totalPcmBytes = 0L
             var audioSourceSamples = 0
             var encoderInputsQueued = 0L
+            var encoderInputBlockedOnOutput = false
+            var encoderOutputDrainedSinceBlock = false
             var sourceDone = false
             var encoderInputDone = false
             var encoderOutputDone = false
@@ -1898,6 +1920,9 @@ class FrameExporter internal constructor(
                                 },
                             )
                         ) {
+                            if (!encoderOutputDrainedSinceBlock) {
+                                encoderInputBlockedOnOutput = false
+                            }
                             progressed = true
                         }
                     }
@@ -1927,6 +1952,9 @@ class FrameExporter internal constructor(
                             onOutputDone = { encoderOutputDone = true },
                         )
                     ) {
+                        if (encoderInputBlockedOnOutput) {
+                            encoderOutputDrainedSinceBlock = true
+                        }
                         progressed = true
                     }
                 }
@@ -1936,8 +1964,17 @@ class FrameExporter internal constructor(
                     val availableBytes = carry.size + (pendingPcmBuffer?.remaining() ?: 0)
                     val shouldQueueData = availableBytes >= bytesPerFrame
                     val shouldQueueEos = !shouldQueueData && sourceDone && pendingPcmBuffer == null
+                    val inFlightEncoderFrames =
+                        (framesFed - packets.size.toLong() * AAC_LC_FRAME_SAMPLES).coerceAtLeast(0L)
+                    val hasEncoderInputCapacity =
+                        encoderInputsQueued == 0L || inFlightEncoderFrames < MAX_IN_FLIGHT_ENCODER_FRAMES
+                    val shouldWaitForEncoderInput =
+                        !encoderInputDone &&
+                            (shouldQueueData || shouldQueueEos) &&
+                            !encoderInputBlockedOnOutput &&
+                            hasEncoderInputCapacity
                     progressed =
-                        if (!encoderInputDone && encoderInputsQueued == 0L && (shouldQueueData || shouldQueueEos)) {
+                        if (shouldWaitForEncoderInput) {
                             feedAacEncoderInput(
                                 encoder = activeEncoder,
                                 timeoutUs = CODEC_DEQUEUE_TIMEOUT_US,
@@ -1955,7 +1992,7 @@ class FrameExporter internal constructor(
                                     encoderInputDone = true
                                     encoderInputsQueued++
                                 },
-                            ).also {
+                            ).also { queued ->
                                 pendingPcmBuffer?.let { pending ->
                                     if (!pending.hasRemaining()) {
                                         pendingPcmBuffer = null
@@ -1965,6 +2002,13 @@ class FrameExporter internal constructor(
                                             pendingPcmBuffer = null
                                         }
                                     }
+                                }
+                                if (queued) {
+                                    encoderInputBlockedOnOutput = false
+                                    encoderOutputDrainedSinceBlock = false
+                                } else if (encoderInputsQueued > 0L) {
+                                    encoderInputBlockedOnOutput = true
+                                    encoderOutputDrainedSinceBlock = false
                                 }
                             }
                         } else {
@@ -1976,7 +2020,16 @@ class FrameExporter internal constructor(
                                 clipStartUs = clipStartUs,
                                 onFormatChanged = { encoderOutputFormat = it },
                                 onOutputDone = { encoderOutputDone = true },
-                            )
+                            ).also { drained ->
+                                if (drained) {
+                                    if (encoderInputBlockedOnOutput) {
+                                        encoderOutputDrainedSinceBlock = true
+                                    }
+                                } else {
+                                    encoderInputBlockedOnOutput = false
+                                    encoderOutputDrainedSinceBlock = false
+                                }
+                            }
                         }
                 }
 
@@ -2040,8 +2093,11 @@ class FrameExporter internal constructor(
             var framesFed = 0L
             var totalPcmBytes = 0L
             var audioSourceSamples = 0
-            var decoderInputsQueued = 0L
+            var decoderHasQueuedInput = false
+            var decoderOutputTimedOut = false
             var encoderInputsQueued = 0L
+            var encoderInputBlockedOnOutput = false
+            var encoderOutputDrainedSinceBlock = false
             var decoderInputDone = false
             var decoderOutputDone = false
             var encoderInputDone = false
@@ -2074,6 +2130,7 @@ class FrameExporter internal constructor(
                 // Returns (progressed, abortStream)
                 return when (val outputIndex = decoder.dequeueOutputBuffer(decoderInfo, timeoutUs)) {
                     MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        decoderOutputTimedOut = false
                         val newFormat = decoder.outputFormat
                         val encoding = newFormat.getIntegerOrNullSafe(MediaFormat.KEY_PCM_ENCODING)
                         if (encoding != null && encoding != AudioFormat.ENCODING_PCM_16BIT) {
@@ -2103,6 +2160,7 @@ class FrameExporter internal constructor(
                     -> true to false
                     MediaCodec.INFO_TRY_AGAIN_LATER -> false to false
                     else -> {
+                        decoderOutputTimedOut = false
                         val isEndOfStream =
                             decoderInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         val isCodecConfig =
@@ -2178,7 +2236,8 @@ class FrameExporter internal constructor(
                         MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                     )
                     decoderInputDone = true
-                    decoderInputsQueued++
+                    decoderHasQueuedInput = true
+                    decoderOutputTimedOut = false
                 } else if (inputBuffer == null) {
                     throw java.io.IOException("Audio decoder returned a null input buffer")
                 } else {
@@ -2215,11 +2274,13 @@ class FrameExporter internal constructor(
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                         )
                         decoderInputDone = true
-                        decoderInputsQueued++
+                        decoderHasQueuedInput = true
+                        decoderOutputTimedOut = false
                     } else {
                         decoder.queueInputBuffer(inputIndex, 0, sampleSize, sampleTime, 0)
                         source.advance()
-                        decoderInputsQueued++
+                        decoderHasQueuedInput = true
+                        decoderOutputTimedOut = false
                     }
                 }
                 return true
@@ -2277,6 +2338,9 @@ class FrameExporter internal constructor(
                                 },
                             )
                         ) {
+                            if (!encoderOutputDrainedSinceBlock) {
+                                encoderInputBlockedOnOutput = false
+                            }
                             progressed = true
                         }
                     }
@@ -2298,6 +2362,9 @@ class FrameExporter internal constructor(
                             onOutputDone = { encoderOutputDone = true },
                         )
                     ) {
+                        if (encoderInputBlockedOnOutput) {
+                            encoderOutputDrainedSinceBlock = true
+                        }
                         progressed = true
                     }
                 }
@@ -2312,15 +2379,23 @@ class FrameExporter internal constructor(
                         !hasFramesForEncoder &&
                             decoderOutputDone &&
                             pendingDecoderOutputIndex < 0
-
-                    if (!decoderInputDone && decoderInputsQueued == 0L) {
-                        progressed = feedDecoderInput(CODEC_DEQUEUE_TIMEOUT_US)
-                    } else if (currentEncoder != null &&
-                        waitCarry != null &&
+                    val inFlightEncoderFrames =
+                        (framesFed - packets.size.toLong() * AAC_LC_FRAME_SAMPLES).coerceAtLeast(0L)
+                    val hasEncoderInputCapacity =
+                        encoderInputsQueued == 0L || inFlightEncoderFrames < MAX_IN_FLIGHT_ENCODER_FRAMES
+                    val shouldWaitForEncoderInput =
                         !encoderInputDone &&
-                        encoderInputsQueued == 0L &&
-                        (hasFramesForEncoder || shouldQueueEos)
+                            (hasFramesForEncoder || shouldQueueEos) &&
+                            !encoderInputBlockedOnOutput &&
+                            hasEncoderInputCapacity
+
+                    if (!decoderInputDone &&
+                        !hasFramesForEncoder &&
+                        (!decoderHasQueuedInput || decoderOutputTimedOut)
                     ) {
+                        decoderOutputTimedOut = false
+                        progressed = feedDecoderInput(CODEC_DEQUEUE_TIMEOUT_US)
+                    } else if (currentEncoder != null && waitCarry != null && shouldWaitForEncoderInput) {
                         progressed =
                             feedAacEncoderInput(
                                 encoder = currentEncoder,
@@ -2341,10 +2416,20 @@ class FrameExporter internal constructor(
                                 },
                             )
                         releasePendingDecoderIfConsumed()
+                        if (progressed) {
+                            encoderInputBlockedOnOutput = false
+                            encoderOutputDrainedSinceBlock = false
+                        } else if (encoderInputsQueued > 0L) {
+                            encoderInputBlockedOnOutput = true
+                            encoderOutputDrainedSinceBlock = false
+                        }
                     } else if (!decoderOutputDone && !hasFramesForEncoder && pendingDecoderOutputIndex < 0) {
                         val (stepProgressed, abort) = handleDecoderDequeue(CODEC_DEQUEUE_TIMEOUT_US)
                         if (abort) return null
                         progressed = stepProgressed
+                        if (!progressed) {
+                            decoderOutputTimedOut = true
+                        }
                     } else if (currentEncoder != null && !encoderOutputDone) {
                         progressed =
                             drainAacEncoderOutput(
@@ -2356,6 +2441,14 @@ class FrameExporter internal constructor(
                                 onFormatChanged = { encoderOutputFormat = it },
                                 onOutputDone = { encoderOutputDone = true },
                             )
+                        if (progressed) {
+                            if (encoderInputBlockedOnOutput) {
+                                encoderOutputDrainedSinceBlock = true
+                            }
+                        } else {
+                            encoderInputBlockedOnOutput = false
+                            encoderOutputDrainedSinceBlock = false
+                        }
                     }
                 }
 
@@ -2508,16 +2601,26 @@ class FrameExporter internal constructor(
     }
 
     /**
-     * Inject Google Motion Photo XMP metadata into JPEG bytes.
+     * Stream a JPEG from [jpegInputStream] into [outputStream], injecting a Google Motion Photo
+     * XMP APP1 segment immediately after the 2-byte JPEG SOI marker (0xFF 0xD8).
      *
-     * Inserts an XMP APP1 segment immediately after the JPEG SOI marker (0xFF 0xD8)
-     * with GCamera namespace fields and container item descriptors.
+     * Validates SOI and XMP segment length before writing any bytes to [outputStream], writes
+     * SOI + APP1 header + XMP payload in a single small byte array, and streams the remainder
+     * in 64 KB chunks to avoid whole-image heap allocations.
      */
-    internal fun injectMotionPhotoXmp(
-        jpegBytes: ByteArray,
+    internal fun writeMotionPhotoXmpToStream(
+        jpegInputStream: InputStream,
+        outputStream: OutputStream,
         videoLength: Long,
         presentationTimestampUs: Long,
-    ): ByteArray {
+    ) {
+        // Validate JPEG SOI marker before writing anything to outputStream
+        val soiFirst = jpegInputStream.read()
+        val soiSecond = if (soiFirst >= 0) jpegInputStream.read() else -1
+        require(soiFirst == 0xFF && soiSecond == 0xD8) {
+            "Invalid JPEG data: Missing SOI marker"
+        }
+
         val serializer = android.util.Xml.newSerializer()
         val writer = java.io.StringWriter()
         serializer.setOutput(writer)
@@ -2584,48 +2687,57 @@ class FrameExporter internal constructor(
         val xmpBytes = xmpPayload.toByteArray(Charsets.UTF_8)
 
         val xmpHeader = XMP_NAMESPACE_URI.toByteArray(Charsets.UTF_8)
-        val segmentData = xmpHeader + xmpBytes
-        val segmentLength = segmentData.size + 2 // +2 for the length field itself
+        val segmentDataLength = xmpHeader.size + xmpBytes.size
+        val segmentLength = segmentDataLength + 2 // +2 for the length field itself
 
         require(segmentLength <= 0xFFFF) {
             "XMP segment too large: $segmentLength bytes (max 65535)"
         }
 
-        // Build the new JPEG: SOI + APP1(XMP) + rest of original JPEG (after SOI)
-        val result = ByteArrayOutputStream(jpegBytes.size + segmentLength + 4)
+        // Assemble SOI + APP1 marker + big-endian length + XMP segment data in one small buffer
+        val headerBytes = ByteArray(6 + segmentDataLength)
+        headerBytes[0] = 0xFF.toByte()
+        headerBytes[1] = 0xD8.toByte()
+        headerBytes[2] = 0xFF.toByte()
+        headerBytes[3] = 0xE1.toByte()
+        headerBytes[4] = ((segmentLength shr 8) and 0xFF).toByte()
+        headerBytes[5] = (segmentLength and 0xFF).toByte()
+        System.arraycopy(xmpHeader, 0, headerBytes, 6, xmpHeader.size)
+        System.arraycopy(xmpBytes, 0, headerBytes, 6 + xmpHeader.size, xmpBytes.size)
 
-        // Validate JPEG SOI marker
-        require(
-            jpegBytes.size >= 2 &&
-                (jpegBytes[0].toInt() and 0xFF) == 0xFF &&
-                (jpegBytes[1].toInt() and 0xFF) == 0xD8,
-        ) {
-            "Invalid JPEG data: Missing SOI marker"
+        outputStream.write(headerBytes)
+        jpegInputStream.copyTo(outputStream, 65536)
+    }
+
+    /**
+     * Inject Google Motion Photo XMP metadata into JPEG bytes.
+     *
+     * Thin wrapper delegating to [writeMotionPhotoXmpToStream] for unit tests and byte-array callers.
+     */
+    internal fun injectMotionPhotoXmp(
+        jpegBytes: ByteArray,
+        videoLength: Long,
+        presentationTimestampUs: Long,
+    ): ByteArray {
+        val output = ByteArrayOutputStream(jpegBytes.size + 1024)
+        ByteArrayInputStream(jpegBytes).use { input ->
+            writeMotionPhotoXmpToStream(
+                jpegInputStream = input,
+                outputStream = output,
+                videoLength = videoLength,
+                presentationTimestampUs = presentationTimestampUs,
+            )
         }
-
-        // SOI marker
-        result.write(0xFF)
-        result.write(0xD8)
-        // APP1 marker
-        result.write(0xFF)
-        result.write(0xE1)
-        // Segment length (big-endian)
-        result.write((segmentLength shr 8) and 0xFF)
-        result.write(segmentLength and 0xFF)
-        // Segment data
-        result.write(segmentData)
-        // Original JPEG data after SOI (skip first 2 bytes: 0xFF 0xD8)
-        result.write(jpegBytes, 2, jpegBytes.size - 2)
-
-        return result.toByteArray()
+        return output.toByteArray()
     }
 
     /**
      * Save motion photo to MediaStore using streaming to avoid OOM.
      */
     internal fun saveMotionPhotoToMediaStore(
-        jpegBytes: ByteArray,
-        videoFile: java.io.File,
+        primaryFile: File,
+        videoFile: File,
+        presentationTimestampUs: Long,
         fileName: String,
         config: ExportConfig,
         dateTakenMs: Long? = null,
@@ -2654,10 +2766,18 @@ class FrameExporter internal constructor(
                 context.contentResolver.openOutputStream(uri)
                     ?: throw java.io.IOException("Failed to open output stream for MediaStore entry")
             outputStream.use { os ->
-                os.write(jpegBytes)
+                val videoLength = if (videoFile.exists()) videoFile.length() else 0L
+                FileInputStream(primaryFile).use { jpegInput ->
+                    writeMotionPhotoXmpToStream(
+                        jpegInputStream = jpegInput,
+                        outputStream = os,
+                        videoLength = videoLength,
+                        presentationTimestampUs = presentationTimestampUs,
+                    )
+                }
 
-                if (videoFile.exists() && videoFile.length() > 0) {
-                    java.io.FileInputStream(videoFile).use { inputStream ->
+                if (videoLength > 0L) {
+                    FileInputStream(videoFile).use { inputStream ->
                         inputStream.copyTo(os, 65536)
                     }
                 }
@@ -2845,11 +2965,12 @@ class FrameExporter internal constructor(
     }
 
     /**
-     * Save motion photo to a custom directory using SAF (DocumentFile).
+     * Save motion photo to a custom directory using SAF (DocumentFile) via streaming.
      */
     private fun saveMotionPhotoToCustomDirectory(
-        jpegBytes: ByteArray,
-        videoFile: java.io.File,
+        primaryFile: File,
+        videoFile: File,
+        presentationTimestampUs: Long,
         fileName: String,
         treeUri: Uri,
     ): Uri {
@@ -2865,9 +2986,17 @@ class FrameExporter internal constructor(
                 context.contentResolver.openOutputStream(uri)
                     ?: throw java.io.IOException("Failed to open output stream for custom directory")
             outputStream.use { os ->
-                os.write(jpegBytes)
-                if (videoFile.exists() && videoFile.length() > 0) {
-                    java.io.FileInputStream(videoFile).use { inputStream ->
+                val videoLength = if (videoFile.exists()) videoFile.length() else 0L
+                FileInputStream(primaryFile).use { jpegInput ->
+                    writeMotionPhotoXmpToStream(
+                        jpegInputStream = jpegInput,
+                        outputStream = os,
+                        videoLength = videoLength,
+                        presentationTimestampUs = presentationTimestampUs,
+                    )
+                }
+                if (videoLength > 0L) {
+                    FileInputStream(videoFile).use { inputStream ->
                         inputStream.copyTo(os, 65536)
                     }
                 }
@@ -3014,30 +3143,39 @@ class FrameExporter internal constructor(
     }
 
     /**
-     * Write EXIF metadata into JPEG bytes via a temp file and return the enriched bytes.
+     * Write EXIF metadata directly into a cached primary JPEG file in place.
      *
      * This must be used for motion photos because ExifInterface.saveAttributes() rewrites
      * the JPEG structure. If called on the final combined file (JPEG + appended MP4), the
      * appended video data would be stripped, breaking the motion photo.
      */
-    private fun writeExifToJpegBytes(
-        jpegBytes: ByteArray,
+    private fun writeExifToFile(
+        primaryFile: File,
         metadata: VideoMetadata,
-    ): Pair<ByteArray, Boolean> {
-        val tempFile = java.io.File.createTempFile("exif_", ".jpg", context.cacheDir)
+    ): Boolean =
         try {
-            tempFile.writeBytes(jpegBytes)
-            val exif = androidx.exifinterface.media.ExifInterface(tempFile.absolutePath)
+            val exif = androidx.exifinterface.media.ExifInterface(primaryFile)
             MetadataWriter.writeExifData(exif, metadata)
             exif.saveAttributes()
-            return Pair(tempFile.readBytes(), true)
+            true
         } catch (e: Exception) {
-            LogUtils.w(context, "FrameExporter", "Failed to write EXIF to JPEG bytes", e)
-            return Pair(jpegBytes, false) // Return original bytes on failure
-        } finally {
-            tempFile.delete()
+            LogUtils.w(context, "FrameExporter", "Failed to write EXIF to primary JPEG file", e)
+            val hasValidSoi =
+                primaryFile.exists() &&
+                    primaryFile.length() >= 2L &&
+                    try {
+                        FileInputStream(primaryFile).use { input ->
+                            input.read() == 0xFF && input.read() == 0xD8
+                        }
+                    } catch (readException: java.io.IOException) {
+                        LogUtils.w(context, "FrameExporter", "Failed to verify primary JPEG SOI header", readException)
+                        false
+                    }
+            if (!hasValidSoi) {
+                throw java.io.IOException("Primary JPEG file was corrupted during EXIF write", e)
+            }
+            false
         }
-    }
 
     /**
      * Scale bitmap if max resolution is specified.

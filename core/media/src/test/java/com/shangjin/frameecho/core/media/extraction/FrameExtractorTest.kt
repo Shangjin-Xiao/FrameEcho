@@ -246,10 +246,14 @@ class FrameExtractorTest {
     private fun stubRetriever(
         width: Int,
         height: Int,
+        rotation: Int? = null,
     ) {
         every { anyConstructed<MediaMetadataRetriever>().setDataSource(any<Context>(), any<Uri>()) } returns Unit
         every { anyConstructed<MediaMetadataRetriever>().extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH) } returns width.toString()
         every { anyConstructed<MediaMetadataRetriever>().extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT) } returns height.toString()
+        every {
+            anyConstructed<MediaMetadataRetriever>().extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+        } returns rotation?.toString()
         every { anyConstructed<MediaMetadataRetriever>().release() } returns Unit
     }
 
@@ -2129,6 +2133,259 @@ class FrameExtractorTest {
                 "Session must close deterministically as soon as the cancelled capture finishes unwinding",
                 1,
                 synchronized(this@FrameExtractorTest) { closeCount },
+            )
+        }
+
+    @Test
+    fun `applyDisplayRotation normalizes positive negative and multi-turn rotation angles`() {
+        for (angle in listOf(90, 270, -90, -270, 450, 630)) {
+            assertEquals(
+                "Rotation $angle should swap width and height",
+                2160 to 3840,
+                frameExtractor.applyDisplayRotation(3840, 2160, angle),
+            )
+        }
+        for (angle in listOf(0, 180, -180, 360, 720, 45)) {
+            assertEquals(
+                "Rotation $angle should preserve width and height",
+                3840 to 2160,
+                frameExtractor.applyDisplayRotation(3840, 2160, angle),
+            )
+        }
+    }
+
+    @Test
+    fun `retriever thumbnail paths apply rotation metadata on API 26 and API 27`() =
+        runBlocking {
+            val cases =
+                listOf(
+                    Triple("90", 120 to 213, 2160 to 3840),
+                    Triple("270", 120 to 213, 2160 to 3840),
+                    Triple("-90", 120 to 213, 2160 to 3840),
+                    Triple("450", 120 to 213, 2160 to 3840),
+                    Triple("0", 120 to 68, 3840 to 2160),
+                    Triple("180", 120 to 68, 3840 to 2160),
+                    Triple(null, 120 to 68, 3840 to 2160),
+                    Triple("", 120 to 68, 3840 to 2160),
+                    Triple("invalid", 120 to 68, 3840 to 2160),
+                )
+
+            for (sdkInt in listOf(26, 27)) {
+                val extractor = FrameExtractor(context, sdkInt = sdkInt)
+                for ((rotationRaw, expectedThumbSize, decodedFrameSize) in cases) {
+                    val (expectedWidth, expectedHeight) = expectedThumbSize
+                    val (decodedWidth, decodedHeight) = decodedFrameSize
+                    stubRetriever(3840, 2160)
+                    every {
+                        anyConstructed<MediaMetadataRetriever>().extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                    } returns rotationRaw
+
+                    val requestedSizes = mutableListOf<Pair<Int, Int>>()
+                    val fullBitmap =
+                        mockk<Bitmap>(relaxed = true) {
+                            every { width } returns decodedWidth
+                            every { height } returns decodedHeight
+                        }
+                    every { anyConstructed<MediaMetadataRetriever>().getFrameAtTime(any(), any()) } returns fullBitmap
+                    every { Bitmap.createScaledBitmap(any(), any(), any(), any()) } answers {
+                        requestedSizes.add(secondArg<Int>() to thirdArg<Int>())
+                        mockk(relaxed = true)
+                    }
+                    every {
+                        anyConstructed<MediaMetadataRetriever>().getScaledFrameAtTime(any(), any(), any(), any())
+                    } answers {
+                        requestedSizes.add(thirdArg<Int>() to arg<Int>(3))
+                        mockk(relaxed = true)
+                    }
+
+                    org.junit.Assert.assertNotNull(extractor.extractThumbnail(videoUri, 0L, 120))
+                    assertEquals(1, extractor.extractThumbnails(videoUri, listOf(1_000L), 120).size)
+                    val streamed = mutableListOf<Pair<Long, Bitmap>>()
+                    extractor.extractThumbnails(videoUri, listOf(2_000L), 120) { chunk ->
+                        streamed.addAll(chunk)
+                    }
+                    assertEquals(1, streamed.size)
+
+                    assertEquals(
+                        "SDK $sdkInt rotation=$rotationRaw should produce ${expectedWidth}x$expectedHeight across all 3 retriever paths",
+                        listOf(
+                            expectedWidth to expectedHeight,
+                            expectedWidth to expectedHeight,
+                            expectedWidth to expectedHeight,
+                        ),
+                        requestedSizes,
+                    )
+                }
+            }
+        }
+
+    @Test
+    fun `API 30 HDR fallback thumbnail paths apply 90 and 270 rotation metadata for single batch and streaming`() =
+        runBlocking {
+            mockkObject(MetadataExtractor, ColorSpaceDetector, com.shangjin.frameecho.core.media.colorspace.HdrToneMapper)
+            mockkConstructor(MediaMetadataRetriever.BitmapParams::class)
+            every {
+                anyConstructed<MediaMetadataRetriever.BitmapParams>().preferredConfig = any()
+            } returns Unit
+
+            val hdrInfo =
+                ColorSpaceInfo(
+                    type = ColorSpaceType.HDR10,
+                    transferFunction = com.shangjin.frameecho.core.model.TransferFunction.PQ,
+                    colorGamut = ColorGamut.BT2020,
+                    bitDepth = 10,
+                )
+
+            for (rotation in listOf(90, 270)) {
+                val uri =
+                    mockk<Uri> {
+                        every { this@mockk.toString() } returns "content://videos/hdr_portrait_$rotation.mp4"
+                    }
+                val mediaFormat =
+                    mockk<MediaFormat>(relaxed = true) {
+                        every { containsKey(MediaFormat.KEY_WIDTH) } returns true
+                        every { getInteger(MediaFormat.KEY_WIDTH) } returns 3840
+                        every { containsKey(MediaFormat.KEY_HEIGHT) } returns true
+                        every { getInteger(MediaFormat.KEY_HEIGHT) } returns 2160
+                        every { containsKey(MediaFormat.KEY_ROTATION) } returns true
+                        every { getInteger(MediaFormat.KEY_ROTATION) } returns rotation
+                    }
+                every { MetadataExtractor.getVideoTrackFormat(context, uri) } returns mediaFormat
+                every { ColorSpaceDetector.detect(mediaFormat) } returns hdrInfo
+                stubRetriever(3840, 2160, rotation = rotation)
+
+                val requestedSizes = mutableListOf<Pair<Int, Int>>()
+                every {
+                    anyConstructed<MediaMetadataRetriever>().getScaledFrameAtTime(any(), any(), any(), any(), any())
+                } answers {
+                    requestedSizes.add(thirdArg<Int>() to arg<Int>(3))
+                    val raw =
+                        mockk<Bitmap>(relaxed = true) {
+                            every { isRecycled } returns false
+                            every { config } returns Bitmap.Config.RGBA_F16
+                        }
+                    val mapped =
+                        mockk<Bitmap>(relaxed = true) {
+                            every { isRecycled } returns false
+                            every { config } returns Bitmap.Config.ARGB_8888
+                        }
+                    every {
+                        com.shangjin.frameecho.core.media.colorspace.HdrToneMapper
+                            .process(raw, hdrInfo, false)
+                    } returns mapped
+                    raw
+                }
+
+                val extractor = FrameExtractor(context, sdkInt = 30)
+                extractor.media3SessionFactory = {
+                    object : FrameExtractor.Media3FrameSession {
+                        override suspend fun extractFrame(positionMs: Long): Bitmap? = null
+
+                        override fun close() = Unit
+                    }
+                }
+
+                org.junit.Assert.assertNotNull(extractor.extractThumbnail(uri, 1_000_000L, 120))
+                assertEquals(1, extractor.extractThumbnails(uri, listOf(2_000_000L), 120).size)
+                val streamed = mutableListOf<Pair<Long, Bitmap>>()
+                extractor.extractThumbnails(uri, listOf(3_000_000L), 120) { chunk ->
+                    streamed.addAll(chunk)
+                }
+                assertEquals(1, streamed.size)
+
+                assertEquals(
+                    "API 30 HDR fallback with rotation=$rotation must request 120x213 across all 3 paths",
+                    listOf(120 to 213, 120 to 213, 120 to 213),
+                    requestedSizes,
+                )
+            }
+        }
+
+    @Test
+    fun `rotated portrait video pixel budget matches Media3 GPU path across batch and streaming`() =
+        runBlocking {
+            mockkObject(MetadataExtractor, ColorSpaceDetector)
+            val timestamps = (0L until 300L).map { it * 1_000_000L }
+
+            // 1. SDR MediaMetadataRetriever path: 3840x2160 rotated 90° -> display 2160x3840
+            stubRetriever(3840, 2160, rotation = 90)
+            val retrieverSizes = mutableListOf<Pair<Int, Int>>()
+            every {
+                anyConstructed<MediaMetadataRetriever>().getScaledFrameAtTime(any(), any(), any(), any())
+            } answers {
+                retrieverSizes.add(thirdArg<Int>() to arg<Int>(3))
+                mockk(relaxed = true)
+            }
+
+            // targetWidth=120 -> 120x213 (25,560 px/frame -> 176 <= 150 frame cap)
+            val sdrBatch120 = frameExtractor.extractThumbnails(videoUri, timestamps, 120)
+            assertEquals(150, sdrBatch120.size)
+            assertTrue(retrieverSizes.all { it == (120 to 213) })
+
+            retrieverSizes.clear()
+            val sdrStream120 = mutableListOf<Pair<Long, Bitmap>>()
+            frameExtractor.extractThumbnails(videoUri, timestamps, 120) { chunk -> sdrStream120.addAll(chunk) }
+            assertEquals(150, sdrStream120.size)
+            assertTrue(retrieverSizes.all { it == (120 to 213) })
+
+            // targetWidth=180 -> 135x240 (32,400 px/frame -> 4,500,000 / 32,400 = 138 < 150)
+            retrieverSizes.clear()
+            val sdrBatch180 = frameExtractor.extractThumbnails(videoUri, timestamps, 180)
+            assertEquals(138, sdrBatch180.size)
+            assertTrue(retrieverSizes.all { it == (135 to 240) })
+
+            retrieverSizes.clear()
+            val sdrStream180 = mutableListOf<Pair<Long, Bitmap>>()
+            frameExtractor.extractThumbnails(videoUri, timestamps, 180) { chunk -> sdrStream180.addAll(chunk) }
+            assertEquals(138, sdrStream180.size)
+            assertTrue(retrieverSizes.all { it == (135 to 240) })
+
+            // 2. HDR Media3 GPU path with identical 3840x2160 rotation=90° must match exact counts & dimensions
+            val hdrUri =
+                mockk<Uri> {
+                    every { this@mockk.toString() } returns "content://videos/hdr_portrait_budget.mp4"
+                }
+            val hdrFormat =
+                mockk<MediaFormat>(relaxed = true) {
+                    every { containsKey(MediaFormat.KEY_WIDTH) } returns true
+                    every { getInteger(MediaFormat.KEY_WIDTH) } returns 3840
+                    every { containsKey(MediaFormat.KEY_HEIGHT) } returns true
+                    every { getInteger(MediaFormat.KEY_HEIGHT) } returns 2160
+                    every { containsKey(MediaFormat.KEY_ROTATION) } returns true
+                    every { getInteger(MediaFormat.KEY_ROTATION) } returns 90
+                }
+            every { MetadataExtractor.getVideoTrackFormat(context, hdrUri) } returns hdrFormat
+            every { ColorSpaceDetector.detect(hdrFormat) } returns
+                ColorSpaceInfo(
+                    type = ColorSpaceType.HDR10,
+                    colorGamut = ColorGamut.BT2020,
+                )
+
+            val gpuConfigs = mutableListOf<FrameExtractor.Media3SessionConfig>()
+            val hdrExtractor = FrameExtractor(context, sdkInt = 34)
+            hdrExtractor.media3SessionFactory = { cfg ->
+                gpuConfigs.add(cfg)
+                object : FrameExtractor.Media3FrameSession {
+                    override suspend fun extractFrame(positionMs: Long): Bitmap = mockk(relaxed = true) { every { isRecycled } returns false }
+
+                    override fun close() = Unit
+                }
+            }
+
+            val hdrBatch120 = hdrExtractor.extractThumbnails(hdrUri, timestamps, 120)
+            val hdrStream120 = mutableListOf<Pair<Long, Bitmap>>()
+            hdrExtractor.extractThumbnails(hdrUri, timestamps, 120) { chunk -> hdrStream120.addAll(chunk) }
+            val hdrBatch180 = hdrExtractor.extractThumbnails(hdrUri, timestamps, 180)
+            val hdrStream180 = mutableListOf<Pair<Long, Bitmap>>()
+            hdrExtractor.extractThumbnails(hdrUri, timestamps, 180) { chunk -> hdrStream180.addAll(chunk) }
+
+            assertEquals(sdrBatch120.size, hdrBatch120.size)
+            assertEquals(sdrStream120.size, hdrStream120.size)
+            assertEquals(sdrBatch180.size, hdrBatch180.size)
+            assertEquals(sdrStream180.size, hdrStream180.size)
+            assertEquals(
+                listOf(120 to 213, 120 to 213, 135 to 240, 135 to 240),
+                gpuConfigs.map { (it.targetWidth ?: 0) to (it.targetHeight ?: 0) },
             )
         }
 }
