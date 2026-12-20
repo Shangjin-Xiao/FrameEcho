@@ -73,6 +73,15 @@ class FrameExporter internal constructor(
         private const val AAC_BIT_RATE_PER_CHANNEL = 96_000
         internal const val CODEC_DEQUEUE_TIMEOUT_US = 10_000L
 
+        /** AAC-LC frame length in PCM sample frames per encoded access unit. */
+        internal const val AAC_LC_FRAME_SAMPLES = 1_024L
+
+        /**
+         * Max unconsumed PCM sample frames kept in flight inside the AAC encoder before
+         * prioritizing output drain over input backpressure waits.
+         */
+        internal const val MAX_IN_FLIGHT_ENCODER_FRAMES = 8L * AAC_LC_FRAME_SAMPLES
+
         /** Max consecutive rounds with no codec progress before giving up (~6 s). */
         internal const val MAX_CODEC_IDLE_ROUNDS = 600
 
@@ -1729,6 +1738,8 @@ class FrameExporter internal constructor(
             var totalPcmBytes = 0L
             var audioSourceSamples = 0
             var encoderInputsQueued = 0L
+            var encoderInputBlockedOnOutput = false
+            var encoderOutputDrainedSinceBlock = false
             var sourceDone = false
             var encoderInputDone = false
             var encoderOutputDone = false
@@ -1885,6 +1896,9 @@ class FrameExporter internal constructor(
                                 },
                             )
                         ) {
+                            if (!encoderOutputDrainedSinceBlock) {
+                                encoderInputBlockedOnOutput = false
+                            }
                             progressed = true
                         }
                     }
@@ -1914,6 +1928,9 @@ class FrameExporter internal constructor(
                             onOutputDone = { encoderOutputDone = true },
                         )
                     ) {
+                        if (encoderInputBlockedOnOutput) {
+                            encoderOutputDrainedSinceBlock = true
+                        }
                         progressed = true
                     }
                 }
@@ -1923,8 +1940,17 @@ class FrameExporter internal constructor(
                     val availableBytes = carry.size + (pendingPcmBuffer?.remaining() ?: 0)
                     val shouldQueueData = availableBytes >= bytesPerFrame
                     val shouldQueueEos = !shouldQueueData && sourceDone && pendingPcmBuffer == null
+                    val inFlightEncoderFrames =
+                        (framesFed - packets.size.toLong() * AAC_LC_FRAME_SAMPLES).coerceAtLeast(0L)
+                    val hasEncoderInputCapacity =
+                        encoderInputsQueued == 0L || inFlightEncoderFrames < MAX_IN_FLIGHT_ENCODER_FRAMES
+                    val shouldWaitForEncoderInput =
+                        !encoderInputDone &&
+                            (shouldQueueData || shouldQueueEos) &&
+                            !encoderInputBlockedOnOutput &&
+                            hasEncoderInputCapacity
                     progressed =
-                        if (!encoderInputDone && encoderInputsQueued == 0L && (shouldQueueData || shouldQueueEos)) {
+                        if (shouldWaitForEncoderInput) {
                             feedAacEncoderInput(
                                 encoder = activeEncoder,
                                 timeoutUs = CODEC_DEQUEUE_TIMEOUT_US,
@@ -1942,7 +1968,7 @@ class FrameExporter internal constructor(
                                     encoderInputDone = true
                                     encoderInputsQueued++
                                 },
-                            ).also {
+                            ).also { queued ->
                                 pendingPcmBuffer?.let { pending ->
                                     if (!pending.hasRemaining()) {
                                         pendingPcmBuffer = null
@@ -1952,6 +1978,13 @@ class FrameExporter internal constructor(
                                             pendingPcmBuffer = null
                                         }
                                     }
+                                }
+                                if (queued) {
+                                    encoderInputBlockedOnOutput = false
+                                    encoderOutputDrainedSinceBlock = false
+                                } else if (encoderInputsQueued > 0L) {
+                                    encoderInputBlockedOnOutput = true
+                                    encoderOutputDrainedSinceBlock = false
                                 }
                             }
                         } else {
@@ -1963,7 +1996,16 @@ class FrameExporter internal constructor(
                                 clipStartUs = clipStartUs,
                                 onFormatChanged = { encoderOutputFormat = it },
                                 onOutputDone = { encoderOutputDone = true },
-                            )
+                            ).also { drained ->
+                                if (drained) {
+                                    if (encoderInputBlockedOnOutput) {
+                                        encoderOutputDrainedSinceBlock = true
+                                    }
+                                } else {
+                                    encoderInputBlockedOnOutput = false
+                                    encoderOutputDrainedSinceBlock = false
+                                }
+                            }
                         }
                 }
 
@@ -2027,8 +2069,11 @@ class FrameExporter internal constructor(
             var framesFed = 0L
             var totalPcmBytes = 0L
             var audioSourceSamples = 0
-            var decoderInputsQueued = 0L
+            var decoderHasQueuedInput = false
+            var decoderOutputTimedOut = false
             var encoderInputsQueued = 0L
+            var encoderInputBlockedOnOutput = false
+            var encoderOutputDrainedSinceBlock = false
             var decoderInputDone = false
             var decoderOutputDone = false
             var encoderInputDone = false
@@ -2061,6 +2106,7 @@ class FrameExporter internal constructor(
                 // Returns (progressed, abortStream)
                 return when (val outputIndex = decoder.dequeueOutputBuffer(decoderInfo, timeoutUs)) {
                     MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        decoderOutputTimedOut = false
                         val newFormat = decoder.outputFormat
                         val encoding = newFormat.getIntegerOrNullSafe(MediaFormat.KEY_PCM_ENCODING)
                         if (encoding != null && encoding != AudioFormat.ENCODING_PCM_16BIT) {
@@ -2090,6 +2136,7 @@ class FrameExporter internal constructor(
                     -> true to false
                     MediaCodec.INFO_TRY_AGAIN_LATER -> false to false
                     else -> {
+                        decoderOutputTimedOut = false
                         val isEndOfStream =
                             decoderInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         val isCodecConfig =
@@ -2165,7 +2212,8 @@ class FrameExporter internal constructor(
                         MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                     )
                     decoderInputDone = true
-                    decoderInputsQueued++
+                    decoderHasQueuedInput = true
+                    decoderOutputTimedOut = false
                 } else if (inputBuffer == null) {
                     throw java.io.IOException("Audio decoder returned a null input buffer")
                 } else {
@@ -2202,11 +2250,13 @@ class FrameExporter internal constructor(
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM,
                         )
                         decoderInputDone = true
-                        decoderInputsQueued++
+                        decoderHasQueuedInput = true
+                        decoderOutputTimedOut = false
                     } else {
                         decoder.queueInputBuffer(inputIndex, 0, sampleSize, sampleTime, 0)
                         source.advance()
-                        decoderInputsQueued++
+                        decoderHasQueuedInput = true
+                        decoderOutputTimedOut = false
                     }
                 }
                 return true
@@ -2264,6 +2314,9 @@ class FrameExporter internal constructor(
                                 },
                             )
                         ) {
+                            if (!encoderOutputDrainedSinceBlock) {
+                                encoderInputBlockedOnOutput = false
+                            }
                             progressed = true
                         }
                     }
@@ -2285,6 +2338,9 @@ class FrameExporter internal constructor(
                             onOutputDone = { encoderOutputDone = true },
                         )
                     ) {
+                        if (encoderInputBlockedOnOutput) {
+                            encoderOutputDrainedSinceBlock = true
+                        }
                         progressed = true
                     }
                 }
@@ -2299,15 +2355,23 @@ class FrameExporter internal constructor(
                         !hasFramesForEncoder &&
                             decoderOutputDone &&
                             pendingDecoderOutputIndex < 0
-
-                    if (!decoderInputDone && decoderInputsQueued == 0L) {
-                        progressed = feedDecoderInput(CODEC_DEQUEUE_TIMEOUT_US)
-                    } else if (currentEncoder != null &&
-                        waitCarry != null &&
+                    val inFlightEncoderFrames =
+                        (framesFed - packets.size.toLong() * AAC_LC_FRAME_SAMPLES).coerceAtLeast(0L)
+                    val hasEncoderInputCapacity =
+                        encoderInputsQueued == 0L || inFlightEncoderFrames < MAX_IN_FLIGHT_ENCODER_FRAMES
+                    val shouldWaitForEncoderInput =
                         !encoderInputDone &&
-                        encoderInputsQueued == 0L &&
-                        (hasFramesForEncoder || shouldQueueEos)
+                            (hasFramesForEncoder || shouldQueueEos) &&
+                            !encoderInputBlockedOnOutput &&
+                            hasEncoderInputCapacity
+
+                    if (!decoderInputDone &&
+                        !hasFramesForEncoder &&
+                        (!decoderHasQueuedInput || decoderOutputTimedOut)
                     ) {
+                        decoderOutputTimedOut = false
+                        progressed = feedDecoderInput(CODEC_DEQUEUE_TIMEOUT_US)
+                    } else if (currentEncoder != null && waitCarry != null && shouldWaitForEncoderInput) {
                         progressed =
                             feedAacEncoderInput(
                                 encoder = currentEncoder,
@@ -2328,10 +2392,20 @@ class FrameExporter internal constructor(
                                 },
                             )
                         releasePendingDecoderIfConsumed()
+                        if (progressed) {
+                            encoderInputBlockedOnOutput = false
+                            encoderOutputDrainedSinceBlock = false
+                        } else if (encoderInputsQueued > 0L) {
+                            encoderInputBlockedOnOutput = true
+                            encoderOutputDrainedSinceBlock = false
+                        }
                     } else if (!decoderOutputDone && !hasFramesForEncoder && pendingDecoderOutputIndex < 0) {
                         val (stepProgressed, abort) = handleDecoderDequeue(CODEC_DEQUEUE_TIMEOUT_US)
                         if (abort) return null
                         progressed = stepProgressed
+                        if (!progressed) {
+                            decoderOutputTimedOut = true
+                        }
                     } else if (currentEncoder != null && !encoderOutputDone) {
                         progressed =
                             drainAacEncoderOutput(
@@ -2343,6 +2417,14 @@ class FrameExporter internal constructor(
                                 onFormatChanged = { encoderOutputFormat = it },
                                 onOutputDone = { encoderOutputDone = true },
                             )
+                        if (progressed) {
+                            if (encoderInputBlockedOnOutput) {
+                                encoderOutputDrainedSinceBlock = true
+                            }
+                        } else {
+                            encoderInputBlockedOnOutput = false
+                            encoderOutputDrainedSinceBlock = false
+                        }
                     }
                 }
 
