@@ -561,6 +561,13 @@ private fun ColumnScope.ActiveVideoSessionContent(
     }
     val currentCloseVideoSession by rememberUpdatedState(closeVideoSession)
     val currentIsBusyExporting by rememberUpdatedState(uiState.isCapturing || uiState.isExporting)
+    val currentIsScrubbing by rememberUpdatedState(isScrubbing)
+    val currentVideoSessionId by rememberUpdatedState(uiState.videoSessionId)
+    val dismissBackConfirmSnackbarIfShowing: () -> Unit = {
+        if (snackbarHostState.currentSnackbarData?.visuals?.message == backPressAgainMsg) {
+            snackbarHostState.currentSnackbarData?.dismiss()
+        }
+    }
 
     // Back handler: ignore while exporting or scrubbing; require double-back or explicit
     // Snackbar confirmation within 2 seconds to prevent accidental edge-swipe video clears.
@@ -574,15 +581,32 @@ private fun ColumnScope.ActiveVideoSessionContent(
         ) {
             BackPressDecision.IGNORE -> Unit
             BackPressDecision.PROMPT_CONFIRMATION -> {
+                val promptedSessionId = uiState.videoSessionId
                 snackbarScope.launch {
                     snackbarHostState.currentSnackbarData?.dismiss()
+                    val autoDismissJob =
+                        launch {
+                            delay(BackExitGuard.CONFIRM_WINDOW_MS)
+                            dismissBackConfirmSnackbarIfShowing()
+                        }
                     val result =
-                        snackbarHostState.showSnackbar(
-                            message = backPressAgainMsg,
-                            actionLabel = backPressCloseActionLabel,
-                            duration = SnackbarDuration.Short,
+                        try {
+                            snackbarHostState.showSnackbar(
+                                message = backPressAgainMsg,
+                                actionLabel = backPressCloseActionLabel,
+                                duration = SnackbarDuration.Short,
+                            )
+                        } finally {
+                            autoDismissJob.cancel()
+                        }
+                    if (result == SnackbarResult.ActionPerformed &&
+                        currentVideoSessionId == promptedSessionId &&
+                        backExitGuard.confirmExit(
+                            nowMs = SystemClock.elapsedRealtime(),
+                            isCapturingOrExporting = currentIsBusyExporting,
+                            isScrubbing = currentIsScrubbing,
                         )
-                    if (result == SnackbarResult.ActionPerformed && !currentIsBusyExporting) {
+                    ) {
                         currentCloseVideoSession()
                     }
                 }
@@ -640,6 +664,7 @@ private fun ColumnScope.ActiveVideoSessionContent(
         isScrubbing = false
         isPlaybackEnded = false
         backExitGuard.reset()
+        dismissBackConfirmSnackbarIfShowing()
         val savedPositionMs = viewModel.playbackPositionMs.value.coerceAtLeast(0L)
         seekCoordinator.onNewVideoSession(exoPlayer, savedPositionMs)
         exoPlayer.pause()
@@ -819,9 +844,17 @@ private fun ColumnScope.ActiveVideoSessionContent(
         // Pre-warm the preview decoding session on pointer-down before touch-slop
         // confirmation, while keeping onDragStarted for confirmed slider drags.
         onSliderPressStarted = { viewModel.warmUpScrubPreview() },
-        onDragStarted = { viewModel.beginScrubPreview() },
+        onDragStarted = {
+            backExitGuard.reset()
+            dismissBackConfirmSnackbarIfShowing()
+            viewModel.beginScrubPreview()
+        },
         onDragEnded = { viewModel.preemptScrubPreview() },
         onScrubStateChanged = { scrubbing, posMs, isFine ->
+            if (scrubbing) {
+                backExitGuard.reset()
+                dismissBackConfirmSnackbarIfShowing()
+            }
             isScrubbing = scrubbing
             scrubPreviewPositionMs.longValue = posMs
             seekCoordinator.onScrubStateChanged(scrubbing, posMs, isFine)

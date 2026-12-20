@@ -18,6 +18,8 @@ class PlayerSessionGuardsTest {
     fun `togglePlayback pauses when player is currently playing`() {
         val exoPlayer = mockk<ExoPlayer>(relaxed = true)
         every { exoPlayer.isPlaying } returns true
+        every { exoPlayer.playWhenReady } returns true
+        every { exoPlayer.playbackState } returns Player.STATE_READY
         var prepared = false
         var replayReset = false
 
@@ -40,6 +42,7 @@ class PlayerSessionGuardsTest {
     fun `togglePlayback seeks to zero and replays when player is in STATE_ENDED`() {
         val exoPlayer = mockk<ExoPlayer>(relaxed = true)
         every { exoPlayer.isPlaying } returns false
+        every { exoPlayer.playWhenReady } returns true
         every { exoPlayer.playbackState } returns Player.STATE_ENDED
         val callOrder = mutableListOf<String>()
 
@@ -63,6 +66,7 @@ class PlayerSessionGuardsTest {
     fun `togglePlayback plays without seeking when player is in STATE_READY`() {
         val exoPlayer = mockk<ExoPlayer>(relaxed = true)
         every { exoPlayer.isPlaying } returns false
+        every { exoPlayer.playWhenReady } returns false
         every { exoPlayer.playbackState } returns Player.STATE_READY
         var prepared = false
         var replayReset = false
@@ -82,9 +86,10 @@ class PlayerSessionGuardsTest {
     }
 
     @Test
-    fun `togglePlayback plays when player is in STATE_BUFFERING`() {
+    fun `togglePlayback plays when player is in STATE_BUFFERING and paused`() {
         val exoPlayer = mockk<ExoPlayer>(relaxed = true)
         every { exoPlayer.isPlaying } returns false
+        every { exoPlayer.playWhenReady } returns false
         every { exoPlayer.playbackState } returns Player.STATE_BUFFERING
         var prepared = false
 
@@ -98,6 +103,27 @@ class PlayerSessionGuardsTest {
         assertEquals(PlaybackTapFeedback.PLAY, feedback)
         assertTrue(prepared)
         verify(exactly = 1) { exoPlayer.play() }
+    }
+
+    @Test
+    fun `togglePlayback pauses pending playback when player is buffering with playWhenReady true`() {
+        val exoPlayer = mockk<ExoPlayer>(relaxed = true)
+        every { exoPlayer.isPlaying } returns false
+        every { exoPlayer.playWhenReady } returns true
+        every { exoPlayer.playbackState } returns Player.STATE_BUFFERING
+        var prepared = false
+
+        val feedback =
+            togglePlayback(
+                exoPlayer = exoPlayer,
+                onPrepareForPlayback = { prepared = true },
+                onReplayResetPosition = {},
+            )
+
+        assertEquals(PlaybackTapFeedback.PAUSE, feedback)
+        assertFalse(prepared)
+        verify(exactly = 1) { exoPlayer.pause() }
+        verify(exactly = 0) { exoPlayer.play() }
     }
 
     @Test
@@ -215,6 +241,41 @@ class PlayerSessionGuardsTest {
         assertEquals(
             BackPressDecision.PROMPT_CONFIRMATION,
             guard.onBackPressed(nowMs = 8_000L, isCapturingOrExporting = false, isScrubbing = false),
+        )
+    }
+
+    @Test
+    fun `backExitGuard confirmExit enforces confirmation window busy state and reset`() {
+        val guard = BackExitGuard(confirmWindowMs = 2_000L)
+
+        // Cannot confirm without a pending prompt.
+        assertFalse(guard.confirmExit(nowMs = 1_000L, isCapturingOrExporting = false, isScrubbing = false))
+
+        // Confirm succeeds within the window and consumes the pending prompt.
+        assertEquals(
+            BackPressDecision.PROMPT_CONFIRMATION,
+            guard.onBackPressed(nowMs = 10_000L, isCapturingOrExporting = false, isScrubbing = false),
+        )
+        assertTrue(guard.confirmExit(nowMs = 11_500L, isCapturingOrExporting = false, isScrubbing = false))
+        assertFalse(guard.confirmExit(nowMs = 11_600L, isCapturingOrExporting = false, isScrubbing = false))
+
+        // Expired confirmation window is rejected.
+        assertEquals(
+            BackPressDecision.PROMPT_CONFIRMATION,
+            guard.onBackPressed(nowMs = 20_000L, isCapturingOrExporting = false, isScrubbing = false),
+        )
+        assertFalse(guard.confirmExit(nowMs = 22_001L, isCapturingOrExporting = false, isScrubbing = false))
+
+        // Explicit reset (e.g. on drag start) clears pending confirmation.
+        assertEquals(
+            BackPressDecision.PROMPT_CONFIRMATION,
+            guard.onBackPressed(nowMs = 30_000L, isCapturingOrExporting = false, isScrubbing = false),
+        )
+        guard.reset()
+        assertFalse(guard.confirmExit(nowMs = 30_500L, isCapturingOrExporting = false, isScrubbing = false))
+        assertEquals(
+            BackPressDecision.PROMPT_CONFIRMATION,
+            guard.onBackPressed(nowMs = 30_600L, isCapturingOrExporting = false, isScrubbing = false),
         )
     }
 }

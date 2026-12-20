@@ -25,12 +25,8 @@ internal fun togglePlayback(
     exoPlayer: ExoPlayer,
     onPrepareForPlayback: () -> Unit,
     onReplayResetPosition: () -> Unit,
-): PlaybackTapFeedback? {
-    if (exoPlayer.isPlaying) {
-        exoPlayer.pause()
-        return PlaybackTapFeedback.PAUSE
-    }
-    return when (exoPlayer.playbackState) {
+): PlaybackTapFeedback? =
+    when (exoPlayer.playbackState) {
         Player.STATE_ENDED -> {
             onPrepareForPlayback()
             exoPlayer.seekTo(0L)
@@ -41,13 +37,17 @@ internal fun togglePlayback(
         Player.STATE_READY,
         Player.STATE_BUFFERING,
         -> {
-            onPrepareForPlayback()
-            exoPlayer.play()
-            PlaybackTapFeedback.PLAY
+            if (exoPlayer.isPlaying || exoPlayer.playWhenReady) {
+                exoPlayer.pause()
+                PlaybackTapFeedback.PAUSE
+            } else {
+                onPrepareForPlayback()
+                exoPlayer.play()
+                PlaybackTapFeedback.PLAY
+            }
         }
         else -> null
     }
-}
 
 /**
  * Creates standard media [AudioAttributes] for video playback.
@@ -122,8 +122,7 @@ internal class BackExitGuard(
             reset()
             return BackPressDecision.IGNORE
         }
-        val elapsedMs = nowMs - lastPromptTimestampMs
-        return if (lastPromptTimestampMs != Long.MIN_VALUE && elapsedMs in 0L..confirmWindowMs) {
+        return if (isWithinConfirmWindow(nowMs)) {
             reset()
             BackPressDecision.EXIT_SESSION
         } else {
@@ -132,7 +131,30 @@ internal class BackExitGuard(
         }
     }
 
+    /**
+     * Validates an explicit exit confirmation (e.g. tapping the Snackbar "Close" action) against
+     * the same confirmation window and busy/scrubbing guards as a second back press.
+     */
+    fun confirmExit(
+        nowMs: Long,
+        isCapturingOrExporting: Boolean,
+        isScrubbing: Boolean,
+    ): Boolean {
+        if (isCapturingOrExporting || isScrubbing || !isWithinConfirmWindow(nowMs)) {
+            reset()
+            return false
+        }
+        reset()
+        return true
+    }
+
     fun reset() {
         lastPromptTimestampMs = Long.MIN_VALUE
+    }
+
+    private fun isWithinConfirmWindow(nowMs: Long): Boolean {
+        if (lastPromptTimestampMs == Long.MIN_VALUE) return false
+        val elapsedMs = nowMs - lastPromptTimestampMs
+        return elapsedMs in 0L..confirmWindowMs
     }
 }

@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
@@ -460,8 +461,14 @@ fun PlaybackControls(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .systemGestureExclusion()
-                        .pointerInput(exoPlayer, videoSessionId) {
+                        .systemGestureExclusion { coordinates ->
+                            Rect(
+                                left = -fineScrubThresholdPx,
+                                top = 0f,
+                                right = coordinates.size.width + fineScrubThresholdPx,
+                                bottom = coordinates.size.height.toFloat(),
+                            )
+                        }.pointerInput(exoPlayer, videoSessionId) {
                             detectScrubSliderPointerGestures(
                                 pressWarmUpNotified = pressWarmUpNotified,
                                 fineScrubThresholdPx = fineScrubThresholdPx,
