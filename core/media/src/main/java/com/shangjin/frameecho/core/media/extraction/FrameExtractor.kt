@@ -482,18 +482,8 @@ class FrameExtractor(
             null,
             "Failed to extract thumbnail at $timestampUs",
         ) { retriever ->
-            val videoWidth =
-                retriever
-                    .extractMetadata(
-                        MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH,
-                    )?.toIntOrNull() ?: return@useRetriever null
-            val videoHeight =
-                retriever
-                    .extractMetadata(
-                        MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT,
-                    )?.toIntOrNull() ?: return@useRetriever null
-
-            if (videoWidth <= 0 || videoHeight <= 0) return@useRetriever null
+            val (videoWidth, videoHeight) =
+                resolveRetrieverDisplayDimensions(retriever) ?: return@useRetriever null
 
             val (width, height) = thumbnailDimensions(videoWidth, videoHeight, targetWidth)
 
@@ -556,18 +546,8 @@ class FrameExtractor(
             emptyList(),
             "Failed to extract thumbnails",
         ) { retriever ->
-            val videoWidth =
-                retriever
-                    .extractMetadata(
-                        MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH,
-                    )?.toIntOrNull() ?: return@useRetriever emptyList()
-            val videoHeight =
-                retriever
-                    .extractMetadata(
-                        MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT,
-                    )?.toIntOrNull() ?: return@useRetriever emptyList()
-
-            if (videoWidth <= 0 || videoHeight <= 0) return@useRetriever emptyList()
+            val (videoWidth, videoHeight) =
+                resolveRetrieverDisplayDimensions(retriever) ?: return@useRetriever emptyList()
 
             val (width, height) = thumbnailDimensions(videoWidth, videoHeight, targetWidth)
             // Bound the batch before decoding or allocating any thumbnail bitmaps.
@@ -702,18 +682,8 @@ class FrameExtractor(
             errorMessage = "Failed to extract thumbnails",
             rethrowExceptions = true,
         ) { retriever ->
-            val videoWidth =
-                retriever
-                    .extractMetadata(
-                        MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH,
-                    )?.toIntOrNull() ?: return@useRetriever
-            val videoHeight =
-                retriever
-                    .extractMetadata(
-                        MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT,
-                    )?.toIntOrNull() ?: return@useRetriever
-
-            if (videoWidth <= 0 || videoHeight <= 0) return@useRetriever
+            val (videoWidth, videoHeight) =
+                resolveRetrieverDisplayDimensions(retriever) ?: return@useRetriever
 
             val (width, height) = thumbnailDimensions(videoWidth, videoHeight, targetWidth)
             // Bound the batch before decoding or allocating any thumbnail bitmaps.
@@ -924,15 +894,47 @@ class FrameExtractor(
                 val rawH = format.getIntegerOrNullSafe(MediaFormat.KEY_HEIGHT) ?: 0
                 if (rawW > 0 && rawH > 0) {
                     val rotation = format.getIntegerOrNullSafe(MediaFormat.KEY_ROTATION) ?: 0
-                    return@withContext if (rotation == 90 || rotation == 270) {
-                        rawH to rawW
-                    } else {
-                        rawW to rawH
-                    }
+                    return@withContext applyDisplayRotation(rawW, rawH, rotation)
                 }
             }
             null
         }
+
+    private fun resolveRetrieverDisplayDimensions(retriever: MediaMetadataRetriever): Pair<Int, Int>? {
+        val rawWidth =
+            retriever
+                .extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH,
+                )?.toIntOrNull() ?: return null
+        val rawHeight =
+            retriever
+                .extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT,
+                )?.toIntOrNull() ?: return null
+
+        if (rawWidth <= 0 || rawHeight <= 0) return null
+
+        val rotation =
+            retriever
+                .extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION,
+                )?.toIntOrNull() ?: 0
+
+        return applyDisplayRotation(rawWidth, rawHeight, rotation)
+    }
+
+    internal fun applyDisplayRotation(
+        width: Int,
+        height: Int,
+        rotationDegrees: Int,
+    ): Pair<Int, Int> {
+        val normalized = ((rotationDegrees % 360) + 360) % 360
+        return if (normalized == 90 || normalized == 270) {
+            height to width
+        } else {
+            width to height
+        }
+    }
 
     // ── Media3 GPU OpenGL HDR extraction ────────────────────────────────
 
