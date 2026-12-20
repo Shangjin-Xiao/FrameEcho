@@ -21,6 +21,9 @@
     <string name="unmute">Activar sonido</string>
     <string name="play">Reproducir</string>
     <string name="pause">Pausar</string>
+    <string name="replay">Volver a reproducir</string>
+    <string name="back_press_again_to_exit_video">Pulsa atrás de nuevo para cerrar el video</string>
+    <string name="back_press_close_action">Cerrar</string>
     <string name="motion_photo_on">Foto en movimiento activada</string>
     <string name="motion_photo_off">Foto en movimiento desactivada</string>
     <string name="metadata_on">Metadatos activados</string>
