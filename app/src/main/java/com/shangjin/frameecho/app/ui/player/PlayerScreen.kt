@@ -203,13 +203,12 @@ fun PlayerScreen(
     val canNavigateBack = uiState.videoUri != null || uiState.isExternalSession
     val isBusy = uiState.isCapturing || uiState.isExporting
     val handleNavigateBack: () -> Unit = {
-        if (!uiState.isCapturing && !uiState.isExporting) {
-            val shouldExitExternalSession = uiState.isExternalSession
-            sessionExitBridge.onPrepareExit?.invoke()
-            viewModel.clearVideoUri()
-            if (shouldExitExternalSession) {
-                onExitExternalSession()
+        val exitedExternalSession =
+            viewModel.tryClearVideoSession {
+                sessionExitBridge.onPrepareExit?.invoke()
             }
+        if (exitedExternalSession == true) {
+            onExitExternalSession()
         }
     }
 
@@ -569,8 +568,8 @@ private fun ColumnScope.ActiveVideoSessionContent(
     // Stop and clear playback immediately so audio cannot linger while recomposition unmounts
     // this composable, leaving final release() to DisposableEffect.onDispose.
     BackHandler(enabled = true) {
-        if (uiState.isCapturing || uiState.isExporting) return@BackHandler
-        val shouldExitExternalSession = uiState.isExternalSession
+        if (viewModel.isCaptureOrExportActive()) return@BackHandler
+        val shouldExitExternalSession = viewModel.uiState.value.isExternalSession
         isScrubbing = false
         seekCoordinator.onVideoCleared(exoPlayer)
         exoPlayer.stop()

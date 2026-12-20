@@ -27,7 +27,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.w3c.dom.Element
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.InputStream
 import javax.xml.parsers.DocumentBuilderFactory
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -132,6 +134,33 @@ class DistributionAndPermissionPolicyTest {
     }
 
     @Test
+    fun `permission parser includes uses-permission-sdk-23 and uses-permission-sdk-m declarations`() {
+        val manifestXml =
+            """
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+                xmlns:tools="http://schemas.android.com/tools">
+                <uses-permission android:name="android.permission.INTERNET" />
+                <uses-permission-sdk-23 android:name="android.permission.READ_MEDIA_VIDEO" />
+                <uses-permission-sdk-m
+                    android:name="android.permission.READ_EXTERNAL_STORAGE"
+                    android:maxSdkVersion="32"
+                    tools:node="remove" />
+            </manifest>
+            """.trimIndent()
+
+        val parsed =
+            parseUsesPermissionDeclarations(
+                ByteArrayInputStream(manifestXml.toByteArray(Charsets.UTF_8)),
+            )
+
+        assertTrue("android.permission.INTERNET" in parsed)
+        assertTrue("android.permission.READ_MEDIA_VIDEO" in parsed)
+        assertTrue("android.permission.READ_EXTERNAL_STORAGE" in parsed)
+        assertEquals("32", parsed["android.permission.READ_EXTERNAL_STORAGE"]?.maxSdkVersion)
+        assertEquals("remove", parsed["android.permission.READ_EXTERNAL_STORAGE"]?.toolsNode)
+    }
+
+    @Test
     fun `video selection, frame capture, and gallery or SAF motion photo export succeed without media read permissions`() =
         runTest {
             val frameExtractor = mockk<FrameExtractor>(relaxed = true)
@@ -206,26 +235,37 @@ class DistributionAndPermissionPolicyTest {
         val maxSdkVersion: String,
     )
 
-    private fun parseUsesPermissionDeclarations(manifestFile: File): Map<String, PermissionDeclaration> {
+    private fun parseUsesPermissionDeclarations(manifestFile: File): Map<String, PermissionDeclaration> = manifestFile.inputStream().use { parseUsesPermissionDeclarations(it) }
+
+    private fun parseUsesPermissionDeclarations(inputStream: InputStream): Map<String, PermissionDeclaration> {
         val doc =
             DocumentBuilderFactory
                 .newInstance()
                 .apply {
                     isNamespaceAware = true
                 }.newDocumentBuilder()
-                .parse(manifestFile)
+                .parse(inputStream)
 
-        val nodes = doc.getElementsByTagName("uses-permission")
         val result = linkedMapOf<String, PermissionDeclaration>()
-        for (i in 0 until nodes.length) {
-            val element = nodes.item(i) as Element
-            val name = element.getAttributeNS("http://schemas.android.com/apk/res/android", "name")
-            if (name.isNotBlank()) {
-                result[name] =
-                    PermissionDeclaration(
-                        toolsNode = element.getAttributeNS("http://schemas.android.com/tools", "node"),
-                        maxSdkVersion = element.getAttributeNS("http://schemas.android.com/apk/res/android", "maxSdkVersion"),
-                    )
+        val permissionTagNames =
+            listOf(
+                "uses-permission",
+                "uses-permission-sdk-23",
+                "uses-permission-sdk-m",
+            )
+        permissionTagNames.forEach { tagName ->
+            val nodes = doc.getElementsByTagName(tagName)
+            for (i in 0 until nodes.length) {
+                val element = nodes.item(i) as Element
+                val name = element.getAttributeNS("http://schemas.android.com/apk/res/android", "name")
+                if (name.isNotBlank()) {
+                    result[name] =
+                        PermissionDeclaration(
+                            toolsNode = element.getAttributeNS("http://schemas.android.com/tools", "node"),
+                            maxSdkVersion =
+                                element.getAttributeNS("http://schemas.android.com/apk/res/android", "maxSdkVersion"),
+                        )
+                }
             }
         }
         return result

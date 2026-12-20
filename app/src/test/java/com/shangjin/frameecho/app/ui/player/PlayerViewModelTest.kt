@@ -1908,6 +1908,79 @@ class PlayerViewModelTest {
         }
 
     @Test
+    fun `tryClearVideoSession rejects exit while capture or export is active without canceling export`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val bitmap = mockk<Bitmap>(relaxed = true)
+            val previewBitmap = mockk<Bitmap>(relaxed = true)
+            val capturedFrame = mockk<CapturedFrame>(relaxed = true)
+            val finishExport = CompletableDeferred<ExportResult>()
+            val successResult =
+                ExportResult.Success(
+                    outputPath = "content://media/external/images/media/42",
+                    width = 1920,
+                    height = 1080,
+                    fileSizeBytes = 123_456L,
+                    format = ExportFormat.JPEG,
+                )
+
+            coEvery { frameExtractor.extractFrameWithInfo(uri, any()) } returns (bitmap to capturedFrame)
+            coEvery { frameExtractor.createPreviewThumbnail(bitmap, any()) } returns previewBitmap
+            coEvery { frameExporter.exportStaticFrame(bitmap, capturedFrame, any(), any()) } coAnswers {
+                finishExport.await()
+            }
+
+            viewModel.onExternalVideoReceived(uri)
+            viewModel.captureAndSave(motionPhoto = false)
+            assertTrue(viewModel.uiState.value.isExporting)
+
+            var beforeClearInvoked = false
+            val exitResult =
+                viewModel.tryClearVideoSession {
+                    beforeClearInvoked = true
+                }
+
+            assertNull(exitResult)
+            assertFalse(beforeClearInvoked)
+            assertSame(uri, viewModel.uiState.value.videoUri)
+            assertTrue(viewModel.uiState.value.isExporting)
+            assertTrue(viewModel.uiState.value.isExternalSession)
+
+            // Export completes cleanly after rejected back press
+            finishExport.complete(successResult)
+            assertFalse(viewModel.uiState.value.isExporting)
+            assertEquals(successResult, viewModel.uiState.value.exportResult)
+
+            // Once idle, exit succeeds and reports external session
+            val idleExitResult =
+                viewModel.tryClearVideoSession {
+                    beforeClearInvoked = true
+                }
+            assertEquals(true, idleExitResult)
+            assertTrue(beforeClearInvoked)
+            assertNull(viewModel.uiState.value.videoUri)
+            assertFalse(viewModel.uiState.value.isExternalSession)
+        }
+
+    @Test
+    fun `tryClearVideoSession returns false for idle in-app session`() =
+        runTest {
+            val uri = mockk<Uri>()
+            viewModel.setVideoUri(uri)
+
+            var beforeClearInvoked = false
+            val exitResult =
+                viewModel.tryClearVideoSession {
+                    beforeClearInvoked = true
+                }
+
+            assertEquals(false, exitResult)
+            assertTrue(beforeClearInvoked)
+            assertNull(viewModel.uiState.value.videoUri)
+            assertFalse(viewModel.uiState.value.isExternalSession)
+        }
+
+    @Test
     fun `video session transitions and clearVideoUri invalidate FrameExtractor metadata cache`() =
         runTest {
             val uri = mockk<Uri>()
