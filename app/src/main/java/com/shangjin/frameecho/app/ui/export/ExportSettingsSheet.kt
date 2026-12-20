@@ -213,9 +213,7 @@ fun ExportSettingsSheet(
                 SectionDivider()
                 SettingSectionHeader(
                     icon = { Icon(Icons.Outlined.MotionPhotosOn, contentDescription = null) },
-                    title = "${stringResource(
-                        R.string.motion_duration,
-                    )}: ${"%.1f".format(config.totalMotionDurationS)}s",
+                    title = stringResource(R.string.motion_duration, config.totalMotionDurationS),
                 )
                 Slider(
                     value = config.motionDurationBeforeS,

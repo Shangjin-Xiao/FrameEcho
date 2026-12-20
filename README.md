@@ -9,9 +9,9 @@
 **定格你所爱的每一帧 · Freeze Every Frame You Love**<br/>
 Android 视频抽帧应用 · High-Performance Video Frame Capture for Android
 
-从任意视频中精确截取画面，支持 HDR、动态照片与完整 EXIF 保留。通过快捷按钮和底部设置面板可调整格式、质量、导出目录、文件名、静音等。
+从任意视频中精确截取画面，支持 HDR、动态照片与完整 EXIF 保留。通过快捷按钮和底部设置面板可调整画质、导出目录、文件名、静音与动态照片选项。
 
-Extract precise frames from any video with HDR awareness, motion photo export, and full EXIF preservation. Quick‑access toggles and a settings sheet let you choose format, quality, export folder, filename template, and audio muting.
+Extract precise frames from any video with HDR awareness, motion photo export, and full EXIF preservation. Quick‑access toggles and a settings sheet let you adjust quality, export folder, filename template, audio muting, and motion photo options.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Min SDK](https://img.shields.io/badge/Min%20SDK-26%20(Android%208.0)-green.svg)](https://developer.android.com/about/versions/oreo)
@@ -34,8 +34,7 @@ Extract precise frames from any video with HDR awareness, motion photo export, a
 - **快速切换控制栏** — 底栏一键切换静音、动图模式、元数据保留
 - **自定义命名 & 导出目录** — 支持预设名称、手动输入、自定义文件夹（可通过 SAF 选择），带有效长度检查
 - **无损元数据保存** — 从源视频读取完整 EXIF（拍摄日期、GPS、设备信息、ISO、曝光、焦距），通过 `androidx.exifinterface` 写入导出图片
-- **品质优先默认值** — 默认 100% 质量、原始分辨率；用户可自行调整
-- **质量与分辨率控制** — 100% 默认，可设置最大像素限制；输入值有边界检查
+- **画质优先控制** — 默认 100% 质量、原始分辨率导出高画质 JPEG，支持按需调整画质压缩比
 - **4K 视频低内存占用** — 显式 `recycle()` + 缩略图缓存，优化大内存消耗操作以防止 OOM，所有重操作运行在 `Dispatchers.IO`
 - **懒加载缩略图时间线** — 基于 `LazyRow` 的时间线条，按需加载 120px 缩略图，带实时进度指示器
 - **Material 3 界面** — 动态取色（Android 12+）、自定义播放控件（±5 秒快进/后退、实时拖动预览）、`ModalBottomSheet` 导出设置
@@ -53,7 +52,7 @@ Extract precise frames from any video with HDR awareness, motion photo export, a
   <tr>
     <td align="center"><strong>首页状态</strong><br/>选择视频后即可开始精准定位帧。</td>
     <td align="center"><strong>抽帧预览</strong><br/>时间线缩略图和播放器联动，方便精确停在目标画面。</td>
-    <td align="center"><strong>导出设置</strong><br/>格式、质量、目录、HDR 与动态照片选项集中在底部面板。</td>
+    <td align="center"><strong>导出设置</strong><br/>画质、动态照片、元数据与导出目录选项集中在底部面板。</td>
   </tr>
 </table>
 
@@ -133,7 +132,7 @@ FrameEcho/
 
 Video frame capture for Android
 
-Extract precise frames from any video with HDR awareness, motion photo export, and full EXIF preservation. Quick‑access toggles and a settings sheet let you choose format, quality, export folder, filename template and audio muting.
+Extract precise frames from any video with HDR awareness, motion photo export, and full EXIF preservation. Quick‑access toggles and a settings sheet let you adjust quality, export folder, filename template, audio muting, and motion photo options.
 
 [中文 ↑](#frameecho)　·　[Website](https://frameecho.shangjinyun.cn)　·　[Releases](https://github.com/Shangjin-Xiao/FrameEcho/releases)
 
@@ -148,7 +147,7 @@ Extract precise frames from any video with HDR awareness, motion photo export, a
 - **Quick‑Access Controls** — bottom toolbar lets you toggle mute, motion‑photo mode, metadata preservation
 - **Custom File Names & Export Locations** — presets, manual input with length validation, root folders or SAF-picked custom directory
 - **Lossless Metadata Preservation** — full EXIF from source video written to exported image
-- **Quality & Resolution Controls** — 100% default, adjustable quality and optional max resolution with bounds checks
+- **Quality-First Export** — 100% quality at original resolution by default, with adjustable JPEG quality
 - **Memory-Optimized for 4K Videos** — explicit `recycle()`, thumbnail caching, heavy work runs on `Dispatchers.IO` to prevent memory issues
 - **Lazy Thumbnail Timeline** — `LazyRow`‑based strip with on-demand 120px thumbnails and live position indicator
 - **Material 3 UI** — Dynamic Color (Android 12+), custom playback controls, `ModalBottomSheet` export settings
@@ -166,7 +165,7 @@ Extract precise frames from any video with HDR awareness, motion photo export, a
   <tr>
     <td align="center"><strong>Start clean</strong><br/>Open a video and jump straight into frame-accurate capture.</td>
     <td align="center"><strong>Capture view</strong><br/>Timeline thumbnails and playback stay in sync for precise frame picking.</td>
-    <td align="center"><strong>Export sheet</strong><br/>Format, quality, HDR, metadata, and motion-photo options live in one place.</td>
+    <td align="center"><strong>Export sheet</strong><br/>Quality, motion-photo, metadata, and destination options live in one place.</td>
   </tr>
 </table>
 

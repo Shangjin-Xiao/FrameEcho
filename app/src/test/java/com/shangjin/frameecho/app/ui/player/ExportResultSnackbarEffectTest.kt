@@ -11,6 +11,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshots.Snapshot
+import com.shangjin.frameecho.R
+import com.shangjin.frameecho.core.model.ExportErrorType
 import com.shangjin.frameecho.core.model.ExportFormat
 import com.shangjin.frameecho.core.model.ExportResult
 import io.mockk.Runs
@@ -82,6 +84,7 @@ class ExportResultSnackbarEffectTest {
                         exportAudioDroppedMsg = "Motion photo saved without audio",
                         exportFallbackAudioDroppedMsg = "Saved as %2\$s without audio instead of %1\$s",
                         shareActionLabel = "Share",
+                        resolveErrorMessage = { "Error: ${it.name}" },
                         onClearExportResult = {
                             clearCount++
                             exportResultFlow.value = null
@@ -124,7 +127,8 @@ class ExportResultSnackbarEffectTest {
             every { Trace.endSection() } just Runs
 
             try {
-                val exportResultFlow = MutableStateFlow<ExportResult?>(ExportResult.Error("Disk full"))
+                val exportResultFlow =
+                    MutableStateFlow<ExportResult?>(ExportResult.Error(ExportErrorType.OUT_OF_MEMORY))
                 val snackbarHostState = SnackbarHostState()
                 var clearCount = 0
 
@@ -147,6 +151,7 @@ class ExportResultSnackbarEffectTest {
                         exportAudioDroppedMsg = "Motion photo saved without audio",
                         exportFallbackAudioDroppedMsg = "Saved as %2\$s without audio instead of %1\$s",
                         shareActionLabel = "Share",
+                        resolveErrorMessage = { type -> "Localized: ${type.name}" },
                         onClearExportResult = {
                             clearCount++
                             exportResultFlow.value = null
@@ -161,7 +166,7 @@ class ExportResultSnackbarEffectTest {
 
                 val errorSnackbar = snackbarHostState.currentSnackbarData
                 assertNotNull("Expected error snackbar on ExportResult.Error", errorSnackbar)
-                assertEquals("Disk full", errorSnackbar!!.visuals.message)
+                assertEquals("Localized: OUT_OF_MEMORY", errorSnackbar!!.visuals.message)
                 assertNull(errorSnackbar.visuals.actionLabel)
                 assertEquals(SnackbarDuration.Long, errorSnackbar.visuals.duration)
 
@@ -217,6 +222,7 @@ class ExportResultSnackbarEffectTest {
                         exportAudioDroppedMsg = "Motion photo saved without audio",
                         exportFallbackAudioDroppedMsg = "Saved as %2\$s without audio instead of %1\$s",
                         shareActionLabel = "Share",
+                        resolveErrorMessage = { "Error: ${it.name}" },
                         onClearExportResult = {
                             clearCount++
                             exportResultFlow.value = null
@@ -305,6 +311,7 @@ class ExportResultSnackbarEffectTest {
                         exportAudioDroppedMsg = "Motion photo saved without audio",
                         exportFallbackAudioDroppedMsg = "Saved as %2\$s without audio instead of %1\$s",
                         shareActionLabel = "Share",
+                        resolveErrorMessage = { "Error: ${it.name}" },
                         onClearExportResult = { exportResultFlow.value = null },
                         onShareExportedResult = {
                             shareCount++
@@ -368,6 +375,7 @@ class ExportResultSnackbarEffectTest {
                         exportAudioDroppedMsg = "Motion photo saved without audio",
                         exportFallbackAudioDroppedMsg = "Saved as %2\$s without audio instead of %1\$s",
                         shareActionLabel = "Share",
+                        resolveErrorMessage = { "Error: ${it.name}" },
                         onClearExportResult = { exportResultFlow.value = null },
                         onShareExportedResult = {
                             shareCount++
@@ -397,6 +405,30 @@ class ExportResultSnackbarEffectTest {
                 Dispatchers.resetMain()
             }
         }
+
+    @Test
+    fun resolveExportErrorMessageRes_mapsAllErrorTypesToLocalizedStringResources() {
+        assertEquals(
+            R.string.error_export_out_of_memory,
+            resolveExportErrorMessageRes(ExportErrorType.OUT_OF_MEMORY),
+        )
+        assertEquals(
+            R.string.error_export_storage_permission_denied,
+            resolveExportErrorMessageRes(ExportErrorType.STORAGE_PERMISSION_DENIED),
+        )
+        assertEquals(
+            R.string.error_export_clip_extraction_failed,
+            resolveExportErrorMessageRes(ExportErrorType.CLIP_EXTRACTION_FAILED),
+        )
+        assertEquals(
+            R.string.error_export_failed,
+            resolveExportErrorMessageRes(ExportErrorType.STATIC_EXPORT_FAILED),
+        )
+        assertEquals(
+            R.string.error_export_motion_failed,
+            resolveExportErrorMessageRes(ExportErrorType.MOTION_EXPORT_FAILED),
+        )
+    }
 }
 
 private class NoOpApplier : AbstractApplier<Unit>(Unit) {

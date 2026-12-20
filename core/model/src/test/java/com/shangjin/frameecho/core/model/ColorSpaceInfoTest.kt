@@ -49,4 +49,13 @@ class ColorSpaceInfoTest {
         assertFalse(default.hasStaticHdrMetadata)
         assertFalse(default.hasDynamicHdrMetadata)
     }
+
+    @Test
+    fun `ColorSpaceType displayName returns human-readable labels`() {
+        assertEquals("SDR", ColorSpaceType.SDR.displayName)
+        assertEquals("HDR10", ColorSpaceType.HDR10.displayName)
+        assertEquals("HDR10+", ColorSpaceType.HDR10_PLUS.displayName)
+        assertEquals("HLG", ColorSpaceType.HLG.displayName)
+        assertEquals("Dolby Vision", ColorSpaceType.DOLBY_VISION.displayName)
+    }
 }

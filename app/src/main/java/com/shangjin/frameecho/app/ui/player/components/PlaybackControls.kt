@@ -561,12 +561,9 @@ fun PlaybackControls(
                 )
             }
 
-            // Time labels + play controls
+            // Time labels directly below the seek slider
             Row(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -577,149 +574,153 @@ fun PlaybackControls(
                     formattedPreviewPosition = formattedPreviewPosition,
                 )
 
-                // Play controls: prev frame, replay 5s, play/pause, forward 5s, next frame
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    // Previous frame
-                    if (frameDurationMs > 0L) {
-                        val prevFrameDesc = stringResource(R.string.prev_frame)
-                        TooltipWrapper(label = prevFrameDesc) {
-                            IconButton(
-                                onClick = {
-                                    if (exoPlayer.isPlaying) exoPlayer.pause()
-                                    val newPos = maxOf(0L, exoPlayer.currentPosition - frameDurationMs)
-                                    val exactHandler = currentOnExactSeekTo
-                                    if (exactHandler != null) {
-                                        exactHandler(newPos, false, false)
-                                    } else {
-                                        exoPlayer.setSeekParameters(SeekParameters.EXACT)
-                                        exoPlayer.seekTo(newPos)
-                                    }
-                                    onUpdatePosition(newPos)
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                },
-                                modifier =
-                                    Modifier
-                                        .size(36.dp)
-                                        .clearAndSetSemantics { contentDescription = prevFrameDesc },
-                            ) {
-                                Text(
-                                    text = "‹‹",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        }
-                    }
-
-                    val replayDesc = stringResource(R.string.replay_5s)
-                    TooltipWrapper(label = replayDesc) {
-                        IconButton(
-                            onClick = {
-                                val newPos = maxOf(0L, exoPlayer.currentPosition - seekIntervalMs)
-                                onSeekTo(newPos)
-                                onUpdatePosition(newPos)
-                            },
-                            modifier =
-                                Modifier
-                                    .size(40.dp)
-                                    .clearAndSetSemantics { contentDescription = replayDesc },
-                        ) {
-                            Text(
-                                text = "-${seekIntervalMs / 1000}s",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                    val playPauseReplayDesc =
-                        stringResource(
-                            when {
-                                isPlaying -> R.string.pause
-                                isPlaybackEnded -> R.string.replay
-                                else -> R.string.play
-                            },
-                        )
-                    TooltipWrapper(
-                        label = playPauseReplayDesc,
-                    ) {
-                        IconButton(
-                            onClick = onTogglePlayPause,
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Icon(
-                                imageVector =
-                                    when {
-                                        isPlaying -> Icons.Default.Pause
-                                        isPlaybackEnded -> Icons.Default.Replay
-                                        else -> Icons.Default.PlayArrow
-                                    },
-                                contentDescription = playPauseReplayDesc,
-                                modifier = Modifier.size(32.dp),
-                            )
-                        }
-                    }
-                    val forwardDesc = stringResource(R.string.forward_5s)
-                    TooltipWrapper(label = forwardDesc) {
-                        IconButton(
-                            onClick = {
-                                val newPos = minOf(durationMs, exoPlayer.currentPosition + seekIntervalMs)
-                                onSeekTo(newPos)
-                                onUpdatePosition(newPos)
-                            },
-                            modifier =
-                                Modifier
-                                    .size(40.dp)
-                                    .clearAndSetSemantics { contentDescription = forwardDesc },
-                        ) {
-                            Text(
-                                text = "+${seekIntervalMs / 1000}s",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-
-                    // Next frame
-                    if (frameDurationMs > 0L) {
-                        val nextFrameDesc = stringResource(R.string.next_frame)
-                        TooltipWrapper(label = nextFrameDesc) {
-                            IconButton(
-                                onClick = {
-                                    if (exoPlayer.isPlaying) exoPlayer.pause()
-                                    val newPos = minOf(durationMs, exoPlayer.currentPosition + frameDurationMs)
-                                    val exactHandler = currentOnExactSeekTo
-                                    if (exactHandler != null) {
-                                        exactHandler(newPos, false, false)
-                                    } else {
-                                        exoPlayer.setSeekParameters(SeekParameters.EXACT)
-                                        exoPlayer.seekTo(newPos)
-                                    }
-                                    onUpdatePosition(newPos)
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                },
-                                modifier =
-                                    Modifier
-                                        .size(36.dp)
-                                        .clearAndSetSemantics { contentDescription = nextFrameDesc },
-                            ) {
-                                Text(
-                                    text = "››",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        }
-                    }
-                }
-
                 Text(
                     text = formattedDuration,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            // Play controls: prev frame, replay 5s, play/pause, forward 5s, next frame
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            ) {
+                // Previous frame
+                if (frameDurationMs > 0L) {
+                    val prevFrameDesc = stringResource(R.string.prev_frame)
+                    TooltipWrapper(label = prevFrameDesc) {
+                        IconButton(
+                            onClick = {
+                                if (exoPlayer.isPlaying) exoPlayer.pause()
+                                val newPos = maxOf(0L, exoPlayer.currentPosition - frameDurationMs)
+                                val exactHandler = currentOnExactSeekTo
+                                if (exactHandler != null) {
+                                    exactHandler(newPos, false, false)
+                                } else {
+                                    exoPlayer.setSeekParameters(SeekParameters.EXACT)
+                                    exoPlayer.seekTo(newPos)
+                                }
+                                onUpdatePosition(newPos)
+                                hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            modifier =
+                                Modifier
+                                    .size(48.dp)
+                                    .clearAndSetSemantics { contentDescription = prevFrameDesc },
+                        ) {
+                            Text(
+                                text = "‹‹",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+
+                val replayDesc = stringResource(R.string.replay_5s)
+                TooltipWrapper(label = replayDesc) {
+                    IconButton(
+                        onClick = {
+                            val newPos = maxOf(0L, exoPlayer.currentPosition - seekIntervalMs)
+                            onSeekTo(newPos)
+                            onUpdatePosition(newPos)
+                        },
+                        modifier =
+                            Modifier
+                                .size(48.dp)
+                                .clearAndSetSemantics { contentDescription = replayDesc },
+                    ) {
+                        Text(
+                            text = "-${seekIntervalMs / 1000}s",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                val playPauseReplayDesc =
+                    stringResource(
+                        when {
+                            isPlaying -> R.string.pause
+                            isPlaybackEnded -> R.string.replay
+                            else -> R.string.play
+                        },
+                    )
+                TooltipWrapper(
+                    label = playPauseReplayDesc,
+                ) {
+                    IconButton(
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector =
+                                when {
+                                    isPlaying -> Icons.Default.Pause
+                                    isPlaybackEnded -> Icons.Default.Replay
+                                    else -> Icons.Default.PlayArrow
+                                },
+                            contentDescription = playPauseReplayDesc,
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
+                }
+                val forwardDesc = stringResource(R.string.forward_5s)
+                TooltipWrapper(label = forwardDesc) {
+                    IconButton(
+                        onClick = {
+                            val newPos = minOf(durationMs, exoPlayer.currentPosition + seekIntervalMs)
+                            onSeekTo(newPos)
+                            onUpdatePosition(newPos)
+                        },
+                        modifier =
+                            Modifier
+                                .size(48.dp)
+                                .clearAndSetSemantics { contentDescription = forwardDesc },
+                    ) {
+                        Text(
+                            text = "+${seekIntervalMs / 1000}s",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+
+                // Next frame
+                if (frameDurationMs > 0L) {
+                    val nextFrameDesc = stringResource(R.string.next_frame)
+                    TooltipWrapper(label = nextFrameDesc) {
+                        IconButton(
+                            onClick = {
+                                if (exoPlayer.isPlaying) exoPlayer.pause()
+                                val newPos = minOf(durationMs, exoPlayer.currentPosition + frameDurationMs)
+                                val exactHandler = currentOnExactSeekTo
+                                if (exactHandler != null) {
+                                    exactHandler(newPos, false, false)
+                                } else {
+                                    exoPlayer.setSeekParameters(SeekParameters.EXACT)
+                                    exoPlayer.seekTo(newPos)
+                                }
+                                onUpdatePosition(newPos)
+                                hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            modifier =
+                                Modifier
+                                    .size(48.dp)
+                                    .clearAndSetSemantics { contentDescription = nextFrameDesc },
+                        ) {
+                            Text(
+                                text = "››",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

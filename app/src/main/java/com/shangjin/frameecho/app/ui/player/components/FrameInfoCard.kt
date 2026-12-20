@@ -100,7 +100,7 @@ fun FrameInfoCard(
                                 previewBitmap = previewBitmap,
                                 modifier =
                                     Modifier
-                                        .size(44.dp)
+                                        .size(48.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                                         .border(
@@ -119,7 +119,7 @@ fun FrameInfoCard(
                             previewBitmap = previewBitmap,
                             modifier =
                                 Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                                     .border(
@@ -163,7 +163,7 @@ fun FrameInfoCard(
                                         text =
                                             stringResource(
                                                 R.string.hdr_info,
-                                                frame.colorSpace.type.name,
+                                                frame.colorSpace.type.displayName,
                                             ),
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary,
@@ -208,7 +208,7 @@ fun FrameInfoCard(
                                     enabled = canOpenOrShare,
                                     modifier =
                                         Modifier
-                                            .size(38.dp)
+                                            .size(48.dp)
                                             .semantics { contentDescription = viewFrameDesc },
                                 ) {
                                     Icon(
@@ -224,7 +224,7 @@ fun FrameInfoCard(
                                     enabled = canOpenOrShare,
                                     modifier =
                                         Modifier
-                                            .size(38.dp)
+                                            .size(48.dp)
                                             .semantics { contentDescription = shareFrameDesc },
                                 ) {
                                     Icon(

@@ -54,9 +54,7 @@ sealed class PlayerError {
 
     data object ExternalVideoAccessFailed : PlayerError()
 
-    data class ExportFailed(
-        val detail: String? = null,
-    ) : PlayerError()
+    data object ExportFailed : PlayerError()
 }
 
 /**
@@ -1222,11 +1220,18 @@ class PlayerViewModel : ViewModel() {
                         )
                     }
                 } catch (e: Exception) {
+                    appContext?.let { ctx ->
+                        try {
+                            LogUtils.e(ctx, "PlayerViewModel", "Unexpected error during capture/export", e)
+                        } catch (ignored: RuntimeException) {
+                            // android.util.Log may be unmocked in local JVM unit tests.
+                        }
+                    }
                     _uiState.update {
                         it.copy(
                             isCapturing = false,
                             isExporting = false,
-                            error = PlayerError.ExportFailed(e.message),
+                            error = PlayerError.ExportFailed,
                         )
                     }
                 } finally {
