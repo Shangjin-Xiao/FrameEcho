@@ -1742,7 +1742,7 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun `onExternalVideoReceived marks session as external and resets to in-app when setVideoUri is called`() =
+    fun `onExternalVideoReceived marks session as external and preserves external flag across setVideoUri until clearVideoUri`() =
         runTest {
             val initialInAppUri = mockk<Uri>()
             val externalUri = mockk<Uri>()
@@ -1761,9 +1761,14 @@ class PlayerViewModelTest {
             assertEquals(0L, viewModel.uiState.value.durationMs)
             assertNull(viewModel.uiState.value.pendingExternalVideoUri)
 
-            // Switching via top-bar local picker restores standard in-app back behavior
+            // Switching videos via top-bar picker during an external session preserves the external return contract
             viewModel.setVideoUri(nextInAppUri)
             assertSame(nextInAppUri, viewModel.uiState.value.videoUri)
+            assertTrue(viewModel.uiState.value.isExternalSession)
+
+            // Ending the session via clearVideoUri resets isExternalSession
+            viewModel.clearVideoUri()
+            assertNull(viewModel.uiState.value.videoUri)
             assertFalse(viewModel.uiState.value.isExternalSession)
         }
 
@@ -1871,11 +1876,108 @@ class PlayerViewModelTest {
             viewModel.onExternalVideoError(InboundVideoError.UNSUPPORTED_FORMAT)
             assertEquals(PlayerError.UnsupportedVideoFormat, viewModel.uiState.value.error)
             assertSame(existingUri, viewModel.uiState.value.videoUri)
+            assertFalse(viewModel.uiState.value.isExternalSession)
 
             viewModel.clearError()
             viewModel.onExternalVideoError(InboundVideoError.ACCESS_FAILED)
             assertEquals(PlayerError.ExternalVideoAccessFailed, viewModel.uiState.value.error)
             assertSame(existingUri, viewModel.uiState.value.videoUri)
+            assertFalse(viewModel.uiState.value.isExternalSession)
+        }
+
+    @Test
+    fun `onExternalVideoError on empty state marks external session for one-tap return and clears error when picking local video`() =
+        runTest {
+            val localUri = mockk<Uri>()
+
+            viewModel.onExternalVideoError(InboundVideoError.ACCESS_FAILED)
+            assertNull(viewModel.uiState.value.videoUri)
+            assertEquals(PlayerError.ExternalVideoAccessFailed, viewModel.uiState.value.error)
+            assertTrue(viewModel.uiState.value.isExternalSession)
+
+            // Selecting a valid local video clears the error and enters playback while preserving return-to-caller
+            viewModel.setVideoUri(localUri)
+            assertSame(localUri, viewModel.uiState.value.videoUri)
+            assertNull(viewModel.uiState.value.error)
+            assertTrue(viewModel.uiState.value.isExternalSession)
+
+            // Exiting session clears external state
+            viewModel.clearVideoUri()
+            assertNull(viewModel.uiState.value.videoUri)
+            assertFalse(viewModel.uiState.value.isExternalSession)
+        }
+
+    @Test
+    fun `tryClearVideoSession rejects exit while capture or export is active without canceling export`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val bitmap = mockk<Bitmap>(relaxed = true)
+            val previewBitmap = mockk<Bitmap>(relaxed = true)
+            val capturedFrame = mockk<CapturedFrame>(relaxed = true)
+            val finishExport = CompletableDeferred<ExportResult>()
+            val successResult =
+                ExportResult.Success(
+                    outputPath = "content://media/external/images/media/42",
+                    width = 1920,
+                    height = 1080,
+                    fileSizeBytes = 123_456L,
+                    format = ExportFormat.JPEG,
+                )
+
+            coEvery { frameExtractor.extractFrameWithInfo(uri, any()) } returns (bitmap to capturedFrame)
+            coEvery { frameExtractor.createPreviewThumbnail(bitmap, any()) } returns previewBitmap
+            coEvery { frameExporter.exportStaticFrame(bitmap, capturedFrame, any(), any()) } coAnswers {
+                finishExport.await()
+            }
+
+            viewModel.onExternalVideoReceived(uri)
+            viewModel.captureAndSave(motionPhoto = false)
+            assertTrue(viewModel.uiState.value.isExporting)
+
+            var beforeClearInvoked = false
+            val exitResult =
+                viewModel.tryClearVideoSession {
+                    beforeClearInvoked = true
+                }
+
+            assertNull(exitResult)
+            assertFalse(beforeClearInvoked)
+            assertSame(uri, viewModel.uiState.value.videoUri)
+            assertTrue(viewModel.uiState.value.isExporting)
+            assertTrue(viewModel.uiState.value.isExternalSession)
+
+            // Export completes cleanly after rejected back press
+            finishExport.complete(successResult)
+            assertFalse(viewModel.uiState.value.isExporting)
+            assertEquals(successResult, viewModel.uiState.value.exportResult)
+
+            // Once idle, exit succeeds and reports external session
+            val idleExitResult =
+                viewModel.tryClearVideoSession {
+                    beforeClearInvoked = true
+                }
+            assertEquals(true, idleExitResult)
+            assertTrue(beforeClearInvoked)
+            assertNull(viewModel.uiState.value.videoUri)
+            assertFalse(viewModel.uiState.value.isExternalSession)
+        }
+
+    @Test
+    fun `tryClearVideoSession returns false for idle in-app session`() =
+        runTest {
+            val uri = mockk<Uri>()
+            viewModel.setVideoUri(uri)
+
+            var beforeClearInvoked = false
+            val exitResult =
+                viewModel.tryClearVideoSession {
+                    beforeClearInvoked = true
+                }
+
+            assertEquals(false, exitResult)
+            assertTrue(beforeClearInvoked)
+            assertNull(viewModel.uiState.value.videoUri)
+            assertFalse(viewModel.uiState.value.isExternalSession)
         }
 
     @Test
@@ -1977,6 +2079,7 @@ class PlayerViewModelTest {
             assertEquals(PlayerError.ExternalVideoAccessFailed, viewModel.uiState.value.error)
 
             // In-app session: SecurityException cause -> PermissionDenied
+            viewModel.clearVideoUri()
             viewModel.setVideoUri(inAppUri)
             viewModel.onPlaybackError(
                 PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,

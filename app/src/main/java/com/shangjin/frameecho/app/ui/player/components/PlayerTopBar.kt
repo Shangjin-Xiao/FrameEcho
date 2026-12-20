@@ -1,6 +1,7 @@
 package com.shangjin.frameecho.app.ui.player.components
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.outlined.Info
@@ -20,7 +21,8 @@ import com.shangjin.frameecho.app.ui.components.TooltipWrapper
 /**
  * Top app bar for the player screen.
  *
- * Shows the app name with contextual action buttons:
+ * Shows the app name with contextual navigation and action buttons:
+ * - Navigation back icon is visible when a video is loaded or an external session is active.
  * - "Select Video" is always visible.
  * - "Export Settings" is visible only when a video is loaded.
  * - "About" is visible only on the empty (home) state.
@@ -29,17 +31,40 @@ import com.shangjin.frameecho.app.ui.components.TooltipWrapper
 @Composable
 fun PlayerTopBar(
     hasVideo: Boolean,
+    showNavigateBack: Boolean,
+    isExternalSession: Boolean,
+    isNavigateBackEnabled: Boolean = true,
     scrollBehavior: TopAppBarScrollBehavior,
+    onNavigateBack: () -> Unit,
     onSelectVideo: () -> Unit,
     onOpenSettings: () -> Unit,
     onNavigateToAbout: () -> Unit,
 ) {
+    val navigateBackLabel =
+        stringResource(
+            if (isExternalSession) R.string.return_to_previous_app else R.string.go_back,
+        )
     CenterAlignedTopAppBar(
         title = {
             Text(
                 text = stringResource(R.string.app_name),
                 style = MaterialTheme.typography.titleLarge,
             )
+        },
+        navigationIcon = {
+            if (showNavigateBack) {
+                TooltipWrapper(label = navigateBackLabel) {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        enabled = isNavigateBackEnabled,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = navigateBackLabel,
+                        )
+                    }
+                }
+            }
         },
         actions = {
             TooltipWrapper(label = stringResource(R.string.select_video)) {

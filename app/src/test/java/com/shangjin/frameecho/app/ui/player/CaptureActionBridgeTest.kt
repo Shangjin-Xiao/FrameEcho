@@ -60,4 +60,23 @@ class CaptureActionBridgeTest {
         bridge.unbind(secondAction)
         assertNull(bridge.onCapture)
     }
+
+    @Test
+    fun sessionExitBridgeBindsInvokesAndIgnoresStaleUnbind() {
+        val bridge = SessionExitBridge()
+        val calls = mutableListOf<String>()
+        val firstExit: () -> Unit = { calls.add("first") }
+        val secondExit: () -> Unit = { calls.add("second") }
+
+        assertNull(bridge.onPrepareExit)
+        bridge.bind(firstExit)
+        bridge.bind(secondExit)
+        bridge.unbind(firstExit)
+        bridge.onPrepareExit?.invoke()
+
+        assertEquals(listOf("second"), calls)
+
+        bridge.unbind(secondExit)
+        assertNull(bridge.onPrepareExit)
+    }
 }

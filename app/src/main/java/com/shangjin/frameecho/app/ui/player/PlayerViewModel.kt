@@ -335,6 +335,10 @@ class PlayerViewModel : ViewModel() {
 
     /**
      * Surface an inbound Intent validation error via the player's snackbar error state.
+     *
+     * When no video is currently loaded (e.g. cold-start external launch with an invalid or
+     * unreadable URI), marks [PlayerUiState.isExternalSession] so the user can return directly
+     * to the calling app via the top bar, system Back, or the error snackbar action.
      */
     fun onExternalVideoError(error: InboundVideoError) {
         val mappedError =
@@ -342,7 +346,12 @@ class PlayerViewModel : ViewModel() {
                 InboundVideoError.UNSUPPORTED_FORMAT -> PlayerError.UnsupportedVideoFormat
                 InboundVideoError.ACCESS_FAILED -> PlayerError.ExternalVideoAccessFailed
             }
-        _uiState.update { it.copy(error = mappedError) }
+        _uiState.update { state ->
+            state.copy(
+                error = mappedError,
+                isExternalSession = state.isExternalSession || state.videoUri == null,
+            )
+        }
     }
 
     /**
@@ -421,7 +430,7 @@ class PlayerViewModel : ViewModel() {
                 error = if (preserveExportResult) it.error else null,
                 thumbnailCount = 0,
                 videoFrameRate = 0f,
-                isExternalSession = fromExternalIntent,
+                isExternalSession = fromExternalIntent || it.isExternalSession,
                 pendingExternalVideoUri = null,
                 deferPendingExternalSwitchUntilExportEnds = false,
                 videoSessionId = it.videoSessionId + 1L,
@@ -460,6 +469,30 @@ class PlayerViewModel : ViewModel() {
         if (canRecycleImmediately && oldBitmap?.isRecycled == false) {
             oldBitmap.recycle()
         }
+    }
+
+    /**
+     * Returns whether a capture or export operation is currently active on the authoritative
+     * ViewModel state (including jobs launched on the current frame before Compose recomposes).
+     */
+    fun isCaptureOrExportActive(): Boolean = isCapturingOrExporting()
+
+    /**
+     * Attempts to exit the current video or external session at the ViewModel action boundary.
+     *
+     * Checks the live ViewModel busy state (including jobs launched before Compose recomposes)
+     * so a back press racing with capture/export startup cannot cancel an active export or clear
+     * the video. Returns `null` when busy; otherwise invokes [onBeforeClear], clears the session,
+     * and returns whether the exited session was an external Intent session.
+     */
+    fun tryClearVideoSession(onBeforeClear: () -> Unit = {}): Boolean? {
+        if (isCaptureOrExportActive()) {
+            return null
+        }
+        val wasExternalSession = _uiState.value.isExternalSession
+        onBeforeClear()
+        clearVideoUri()
+        return wasExternalSession
     }
 
     fun updatePosition(positionMs: Long) {
