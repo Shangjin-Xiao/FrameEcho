@@ -2527,6 +2527,593 @@ class FrameExporterTest {
         }
 
     @Test
+    fun `streamRawPcmToAac avoids spurious 10ms output timeouts during sub-frame warmup and EOS backpressure`() =
+        runTest {
+            val context = createTestContext()
+            val exporter = FrameExporter(context)
+            val sampleRate = 48_000
+            val channelCount = 2
+            val bytesPerFrame = 2 * channelCount
+            val framesPerChunk = 200
+            val chunkBytes = framesPerChunk * bytesPerFrame // 800 bytes (< 1,024 AAC frame)
+            // 16 chunks = 3,200 frames: crosses 4-slot fill (800 frames), 2,048-frame warmup, and EOS slot pressure
+            val totalChunks = 16
+            val expectedPcm = ByteArray(totalChunks * chunkBytes) { ((it * 29 + 7) and 0xFF).toByte() }
+            val clipStartUs = 1_000_000L
+            val firstSamplePtsUs = 1_125_000L
+            val expectedBasePtsUs = firstSamplePtsUs - clipStartUs
+            val chunks =
+                List(totalChunks) { idx ->
+                    val offset = idx * chunkBytes
+                    SampleChunk(
+                        timeUs = firstSamplePtsUs + pcmFramesToUs(idx.toLong() * framesPerChunk, sampleRate),
+                        bytes = expectedPcm.copyOfRange(offset, offset + chunkBytes),
+                    )
+                }
+
+            val encoderFormat = mockk<MediaFormat>(relaxed = true)
+            val warmupEncoder =
+                SubFrameWarmupAacEncoder(
+                    outputFormat = encoderFormat,
+                    inputBufferCapacity = chunkBytes,
+                    inputSlotCount = 4,
+                    bytesPerFrame = bytesPerFrame,
+                    sampleRate = sampleRate,
+                    basePtsUs = expectedBasePtsUs,
+                    aacFrameSamples = FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    warmupFrames = 2L * FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    requireTimedWaitForEosSlot = true,
+                )
+            exporter.aacEncoderFactory = { rate, ch ->
+                assertEquals(sampleRate, rate)
+                assertEquals(channelCount, ch)
+                warmupEncoder
+            }
+
+            val result =
+                exporter.streamRawPcmToAac(
+                    source = FakeAudioSampleSource(chunks),
+                    clipStartUs = clipStartUs,
+                    endUs = 2_000_000L,
+                    sampleRate = sampleRate,
+                    channelCount = channelCount,
+                )
+
+            assertNotNull(result)
+            assertEquals(encoderFormat, result!!.format)
+            assertTrue(warmupEncoder.stoppedAndReleased)
+            assertEquals(
+                "Expected zero spurious 10 ms output timeouts during sub-frame LPCM warmup and EOS",
+                0,
+                warmupEncoder.spuriousOutputTimeoutCount,
+            )
+            assertTrue("Expected timed input wait when 4 input slots filled", warmupEncoder.timedInputWaitCount > 0)
+            assertTrue("Expected timed input wait for stream-tail shouldQueueEos", warmupEncoder.eosTimedWaitTriggered)
+            assertArrayEquals(expectedPcm, warmupEncoder.receivedPcm.toByteArray())
+
+            var cumulativeFrames = 0L
+            for (i in warmupEncoder.queuedSizes.indices) {
+                assertEquals(
+                    expectedBasePtsUs + pcmFramesToUs(cumulativeFrames, sampleRate),
+                    warmupEncoder.queuedPtsUs[i],
+                )
+                cumulativeFrames += warmupEncoder.queuedSizes[i] / bytesPerFrame
+            }
+            val expectedTotalFrames = totalChunks.toLong() * framesPerChunk
+            assertEquals(expectedTotalFrames, cumulativeFrames)
+
+            val expectedPacketCount =
+                ((expectedTotalFrames + FrameExporter.AAC_LC_FRAME_SAMPLES - 1) / FrameExporter.AAC_LC_FRAME_SAMPLES).toInt()
+            assertEquals(expectedPacketCount, result.packets.size)
+            for (idx in result.packets.indices) {
+                val expectedPts = expectedBasePtsUs + pcmFramesToUs(idx.toLong() * FrameExporter.AAC_LC_FRAME_SAMPLES, sampleRate)
+                assertEquals(expectedPts, result.packets[idx].presentationTimeUs)
+            }
+        }
+
+    @Test
+    fun `streamCompressedToAac avoids spurious 10ms output timeouts for short Opus frames and handles decoder preroll`() =
+        runTest {
+            val context = createTestContext()
+            val exporter = FrameExporter(context)
+            val sampleRate = 48_000
+            val channelCount = 2
+            val bytesPerFrame = 2 * channelCount
+            val framesPerOpusPacket = 120 // 2.5 ms short Opus frame
+            val pcmBytesPerPacket = framesPerOpusPacket * bytesPerFrame // 480 bytes
+            // 24 packets = 2,880 frames: fills 4 encoder slots at 480 frames (< 2,048 warmup) and exercises EOS backpressure
+            val totalPackets = 24
+            val expectedPcm = ByteArray(totalPackets * pcmBytesPerPacket) { ((it * 17 + 11) and 0xFF).toByte() }
+            val clipStartUs = 2_000_000L
+            val firstDecodedPtsUs = 2_050_000L
+            val expectedBasePtsUs = firstDecodedPtsUs - clipStartUs
+            val pcmPayloads =
+                List(totalPackets) { idx ->
+                    val offset = idx * pcmBytesPerPacket
+                    expectedPcm.copyOfRange(offset, offset + pcmBytesPerPacket)
+                }
+
+            val decodedFormat =
+                mockAudioFormat(
+                    mime = MediaFormat.MIMETYPE_AUDIO_RAW,
+                    sampleRate = sampleRate,
+                    channelCount = channelCount,
+                    pcmEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                )
+            val encoderFormat = mockk<MediaFormat>(relaxed = true)
+            val warmupEncoder =
+                SubFrameWarmupAacEncoder(
+                    outputFormat = encoderFormat,
+                    inputBufferCapacity = pcmBytesPerPacket,
+                    inputSlotCount = 4,
+                    bytesPerFrame = bytesPerFrame,
+                    sampleRate = sampleRate,
+                    basePtsUs = expectedBasePtsUs,
+                    aacFrameSamples = FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    warmupFrames = 2L * FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    requireTimedWaitForEosSlot = true,
+                )
+            val fakeDecoder =
+                FakeCompressedDecoder(
+                    decodedFormat = decodedFormat,
+                    decodedPayloads = pcmPayloads,
+                    firstOutputPtsUs = firstDecodedPtsUs,
+                )
+
+            exporter.decoderFactory = { _, _ -> fakeDecoder }
+            exporter.aacEncoderFactory = { rate, ch ->
+                assertEquals(sampleRate, rate)
+                assertEquals(channelCount, ch)
+                warmupEncoder
+            }
+
+            val inputChunks =
+                List(totalPackets) { idx ->
+                    SampleChunk(
+                        timeUs = firstDecodedPtsUs + pcmFramesToUs(idx.toLong() * framesPerOpusPacket, sampleRate),
+                        bytes = ByteArray(48) { idx.toByte() },
+                    )
+                }
+            val result =
+                exporter.streamCompressedToAac(
+                    source = FakeAudioSampleSource(inputChunks),
+                    mime = "audio/opus",
+                    audioFormat = mockAudioFormat("audio/opus", sampleRate, channelCount),
+                    clipStartUs = clipStartUs,
+                    endUs = 4_000_000L,
+                    initialSampleRate = sampleRate,
+                    initialChannelCount = channelCount,
+                )
+
+            assertNotNull(result)
+            assertEquals(encoderFormat, result!!.format)
+            assertTrue(fakeDecoder.stoppedAndReleased)
+            assertTrue(warmupEncoder.stoppedAndReleased)
+            assertEquals(
+                "Expected zero spurious 10 ms output timeouts during short Opus warmup and EOS",
+                0,
+                warmupEncoder.spuriousOutputTimeoutCount,
+            )
+            assertTrue("Expected timed input wait when 4 encoder input slots filled", warmupEncoder.timedInputWaitCount > 0)
+            assertTrue("Expected timed input wait for stream-tail shouldQueueEos", warmupEncoder.eosTimedWaitTriggered)
+            assertArrayEquals(expectedPcm, warmupEncoder.receivedPcm.toByteArray())
+
+            var cumulativeFrames = 0L
+            for (i in warmupEncoder.queuedSizes.indices) {
+                assertEquals(
+                    expectedBasePtsUs + pcmFramesToUs(cumulativeFrames, sampleRate),
+                    warmupEncoder.queuedPtsUs[i],
+                )
+                cumulativeFrames += warmupEncoder.queuedSizes[i] / bytesPerFrame
+            }
+            val expectedTotalFrames = totalPackets.toLong() * framesPerOpusPacket
+            assertEquals(expectedTotalFrames, cumulativeFrames)
+
+            val expectedPacketCount =
+                ((expectedTotalFrames + FrameExporter.AAC_LC_FRAME_SAMPLES - 1) / FrameExporter.AAC_LC_FRAME_SAMPLES).toInt()
+            assertEquals(expectedPacketCount, result.packets.size)
+            for (idx in result.packets.indices) {
+                val expectedPts = expectedBasePtsUs + pcmFramesToUs(idx.toLong() * FrameExporter.AAC_LC_FRAME_SAMPLES, sampleRate)
+                assertEquals(expectedPts, result.packets[idx].presentationTimeUs)
+            }
+
+            // Also verify decoder preroll / zero-output header consumption falls back from
+            // decoder output timeout to decoder input wait without stalling.
+            var prerollTimedInputCalls = 0
+            val prerollPcm = ByteArray(4_096) { (it and 0xFF).toByte() }
+            val prerollDecoder =
+                object : AudioCodecAdapter {
+                    private val inBuf = ByteBuffer.allocate(128)
+                    private val outBuf = ByteBuffer.allocate(prerollPcm.size)
+                    private var queuedInputs = 0
+                    private var sawEos = false
+                    private var formatSent = false
+                    private var pcmEmitted = false
+                    private var eosEmitted = false
+                    var released = false
+                    override val outputFormat: MediaFormat get() = decodedFormat
+
+                    override fun dequeueInputBuffer(timeoutUs: Long): Int {
+                        if (queuedInputs == 1 && timeoutUs == 0L) {
+                            // Force idle round after preroll header packet so decoderOutputTimedOut path triggers
+                            return MediaCodec.INFO_TRY_AGAIN_LATER
+                        }
+                        if (queuedInputs == 1 && timeoutUs > 0L) {
+                            prerollTimedInputCalls++
+                        }
+                        return 0
+                    }
+
+                    override fun getInputBuffer(index: Int): ByteBuffer = inBuf.apply { clear() }
+
+                    override fun queueInputBuffer(
+                        index: Int,
+                        offset: Int,
+                        size: Int,
+                        presentationTimeUs: Long,
+                        flags: Int,
+                    ) {
+                        if (flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                            sawEos = true
+                        } else {
+                            queuedInputs++
+                        }
+                    }
+
+                    override fun dequeueOutputBuffer(
+                        info: CodecOutputInfo,
+                        timeoutUs: Long,
+                    ): Int {
+                        // First packet is a preroll/header packet that emits no PCM output
+                        if (queuedInputs < 2) return MediaCodec.INFO_TRY_AGAIN_LATER
+                        if (!formatSent) {
+                            formatSent = true
+                            return MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
+                        }
+                        if (!pcmEmitted) {
+                            pcmEmitted = true
+                            outBuf.clear()
+                            outBuf.put(prerollPcm)
+                            outBuf.flip()
+                            info.offset = 0
+                            info.size = prerollPcm.size
+                            info.presentationTimeUs = clipStartUs
+                            info.flags = 0
+                            return 0
+                        }
+                        if (sawEos && !eosEmitted) {
+                            eosEmitted = true
+                            info.offset = 0
+                            info.size = 0
+                            info.presentationTimeUs = clipStartUs
+                            info.flags = MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            return 0
+                        }
+                        return MediaCodec.INFO_TRY_AGAIN_LATER
+                    }
+
+                    override fun getOutputBuffer(index: Int): ByteBuffer = outBuf
+
+                    override fun releaseOutputBuffer(index: Int) {}
+
+                    override fun stopAndRelease() {
+                        released = true
+                    }
+                }
+            val prerollEncoder = FakeAacEncoder(outputFormat = encoderFormat, inputBufferCapacity = 4_096)
+            exporter.decoderFactory = { _, _ -> prerollDecoder }
+            exporter.aacEncoderFactory = { _, _ -> prerollEncoder }
+            val prerollChunks =
+                listOf(
+                    SampleChunk(clipStartUs, ByteArray(32) { 1 }),
+                    SampleChunk(clipStartUs + 20_000L, ByteArray(32) { 2 }),
+                )
+            val prerollResult =
+                exporter.streamCompressedToAac(
+                    source = FakeAudioSampleSource(prerollChunks),
+                    mime = "audio/opus",
+                    audioFormat = mockAudioFormat("audio/opus", sampleRate, channelCount),
+                    clipStartUs = clipStartUs,
+                    endUs = 4_000_000L,
+                    initialSampleRate = sampleRate,
+                    initialChannelCount = channelCount,
+                )
+            assertNotNull(prerollResult)
+            assertTrue("Expected decoderOutputTimedOut fallback to feedDecoderInput", prerollTimedInputCalls > 0)
+            assertTrue(prerollDecoder.released)
+            assertArrayEquals(prerollPcm, prerollEncoder.receivedPcm.toByteArray())
+        }
+
+    @Test
+    fun `streamRawPcmToAac falls back to output drain when input slots stay occupied and clears stale latch on next feed`() =
+        runTest {
+            val context = createTestContext()
+            val exporter = FrameExporter(context)
+            val sampleRate = 48_000
+            val channelCount = 2
+            val bytesPerFrame = 2 * channelCount
+            val framesPerChunk = 512
+            val chunkBytes = framesPerChunk * bytesPerFrame
+            // 10 chunks = 5,120 frames: after 4 chunks (2,048 frames), pending output holds all 4 input slots
+            // until timed output drain frees a slot; subsequent non-blocking feed must clear the latch.
+            val totalChunks = 10
+            val expectedPcm = ByteArray(totalChunks * chunkBytes) { ((it * 19 + 5) and 0xFF).toByte() }
+            val clipStartUs = 1_000_000L
+            val firstSamplePtsUs = 1_050_000L
+            val expectedBasePtsUs = firstSamplePtsUs - clipStartUs
+            val chunks =
+                List(totalChunks) { idx ->
+                    val offset = idx * chunkBytes
+                    SampleChunk(
+                        timeUs = firstSamplePtsUs + pcmFramesToUs(idx.toLong() * framesPerChunk, sampleRate),
+                        bytes = expectedPcm.copyOfRange(offset, offset + chunkBytes),
+                    )
+                }
+
+            val encoderFormat = mockk<MediaFormat>(relaxed = true)
+            val fallbackEncoder =
+                SubFrameWarmupAacEncoder(
+                    outputFormat = encoderFormat,
+                    inputBufferCapacity = chunkBytes,
+                    inputSlotCount = 4,
+                    bytesPerFrame = bytesPerFrame,
+                    sampleRate = sampleRate,
+                    basePtsUs = expectedBasePtsUs,
+                    aacFrameSamples = FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    warmupFrames = 2L * FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    retainOccupiedSlotsUntilOutputDrained = true,
+                )
+            exporter.aacEncoderFactory = { _, _ -> fallbackEncoder }
+
+            val result =
+                exporter.streamRawPcmToAac(
+                    source = FakeAudioSampleSource(chunks),
+                    clipStartUs = clipStartUs,
+                    endUs = 2_000_000L,
+                    sampleRate = sampleRate,
+                    channelCount = channelCount,
+                )
+
+            assertNotNull(result)
+            assertEquals(encoderFormat, result!!.format)
+            assertTrue(fallbackEncoder.stoppedAndReleased)
+            assertTrue(
+                "Expected timed input wait to fail while occupied slots wait on pending output drain",
+                fallbackEncoder.failedTimedInputWaitCount > 0,
+            )
+            assertTrue(
+                "Expected fallback timed output drain to recover and release input slots",
+                fallbackEncoder.timedOutputDrainCount > 0,
+            )
+            assertArrayEquals(expectedPcm, fallbackEncoder.receivedPcm.toByteArray())
+            val expectedPacketCount =
+                ((totalChunks.toLong() * framesPerChunk + FrameExporter.AAC_LC_FRAME_SAMPLES - 1) / FrameExporter.AAC_LC_FRAME_SAMPLES).toInt()
+            assertEquals(expectedPacketCount, result.packets.size)
+
+            // Also verify the stale-latch race: if a timed input wait fails during warmup (no pending output)
+            // and a slot becomes available on the next non-blocking 0L feed, the latch is cleared immediately
+            // so the subsequent idle round does not incur a spurious 10 ms output-drain timeout.
+            val warmupFramesPerChunk = 200
+            val warmupChunkBytes = warmupFramesPerChunk * bytesPerFrame
+            val warmupTotalChunks = 16
+            val warmupExpectedPcm = ByteArray(warmupTotalChunks * warmupChunkBytes) { ((it * 13 + 9) and 0xFF).toByte() }
+            val warmupChunks =
+                List(warmupTotalChunks) { idx ->
+                    val offset = idx * warmupChunkBytes
+                    SampleChunk(
+                        timeUs = firstSamplePtsUs + pcmFramesToUs(idx.toLong() * warmupFramesPerChunk, sampleRate),
+                        bytes = warmupExpectedPcm.copyOfRange(offset, offset + warmupChunkBytes),
+                    )
+                }
+            val staleLatchEncoder =
+                SubFrameWarmupAacEncoder(
+                    outputFormat = encoderFormat,
+                    inputBufferCapacity = warmupChunkBytes,
+                    inputSlotCount = 4,
+                    bytesPerFrame = bytesPerFrame,
+                    sampleRate = sampleRate,
+                    basePtsUs = expectedBasePtsUs,
+                    aacFrameSamples = FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    warmupFrames = 2L * FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    failFirstTimedInputThenFreeOnNextZeroPoll = true,
+                )
+            exporter.aacEncoderFactory = { _, _ -> staleLatchEncoder }
+
+            val staleLatchResult =
+                exporter.streamRawPcmToAac(
+                    source = FakeAudioSampleSource(warmupChunks),
+                    clipStartUs = clipStartUs,
+                    endUs = 2_000_000L,
+                    sampleRate = sampleRate,
+                    channelCount = channelCount,
+                )
+
+            assertNotNull(staleLatchResult)
+            assertTrue(staleLatchEncoder.stoppedAndReleased)
+            assertEquals(1, staleLatchEncoder.failedTimedInputWaitCount)
+            assertEquals(
+                "Expected zero spurious 10 ms output timeouts after non-blocking feed clears stale latch",
+                0,
+                staleLatchEncoder.spuriousOutputTimeoutCount,
+            )
+            assertArrayEquals(warmupExpectedPcm, staleLatchEncoder.receivedPcm.toByteArray())
+        }
+
+    @Test
+    fun `streamCompressedToAac drains split decoder outputs without spurious decoder input wait and recovers encoder output fallback`() =
+        runTest {
+            val context = createTestContext()
+            val exporter = FrameExporter(context)
+            val sampleRate = 48_000
+            val channelCount = 2
+            val bytesPerFrame = 2 * channelCount
+            val framesPerSplitOutput = 512
+            val splitOutputBytes = framesPerSplitOutput * bytesPerFrame
+            // 5 compressed inputs, each splitting into 2 PCM outputs (10 PCM buffers = 5,120 frames)
+            val inputCount = 5
+            val totalOutputs = inputCount * 2
+            val expectedPcm = ByteArray(totalOutputs * splitOutputBytes) { ((it * 23 + 3) and 0xFF).toByte() }
+            val clipStartUs = 2_000_000L
+            val firstDecodedPtsUs = 2_040_000L
+            val expectedBasePtsUs = firstDecodedPtsUs - clipStartUs
+
+            val decodedFormat =
+                mockAudioFormat(
+                    mime = MediaFormat.MIMETYPE_AUDIO_RAW,
+                    sampleRate = sampleRate,
+                    channelCount = channelCount,
+                    pcmEncoding = AudioFormat.ENCODING_PCM_16BIT,
+                )
+            val encoderFormat = mockk<MediaFormat>(relaxed = true)
+
+            var spuriousDecoderInputTimeoutCount = 0
+            val splitDecoder =
+                object : AudioCodecAdapter {
+                    private val inBuf = ByteBuffer.allocate(128)
+                    private val outBuf = ByteBuffer.allocate(splitOutputBytes)
+                    private val pendingSplits = ArrayDeque<Pair<ByteArray, Long>>()
+                    private var producedInputs = 0
+                    private var formatSent = false
+                    private var sawEos = false
+                    private var eosEmitted = false
+                    var released = false
+                    override val outputFormat: MediaFormat get() = decodedFormat
+
+                    override fun dequeueInputBuffer(timeoutUs: Long): Int {
+                        if (pendingSplits.isNotEmpty()) {
+                            // Input slot remains occupied until all split PCM outputs for this input are drained.
+                            if (timeoutUs > 0L) {
+                                spuriousDecoderInputTimeoutCount++
+                            }
+                            return MediaCodec.INFO_TRY_AGAIN_LATER
+                        }
+                        return 0
+                    }
+
+                    override fun getInputBuffer(index: Int): ByteBuffer = inBuf.apply { clear() }
+
+                    override fun queueInputBuffer(
+                        index: Int,
+                        offset: Int,
+                        size: Int,
+                        presentationTimeUs: Long,
+                        flags: Int,
+                    ) {
+                        if (flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                            sawEos = true
+                            return
+                        }
+                        val firstIdx = producedInputs * 2
+                        repeat(2) { splitOffset ->
+                            val globalIdx = firstIdx + splitOffset
+                            val byteStart = globalIdx * splitOutputBytes
+                            val payload = expectedPcm.copyOfRange(byteStart, byteStart + splitOutputBytes)
+                            val pts = firstDecodedPtsUs + pcmFramesToUs(globalIdx.toLong() * framesPerSplitOutput, sampleRate)
+                            pendingSplits.addLast(payload to pts)
+                        }
+                        producedInputs++
+                    }
+
+                    override fun dequeueOutputBuffer(
+                        info: CodecOutputInfo,
+                        timeoutUs: Long,
+                    ): Int {
+                        if (!formatSent && pendingSplits.isNotEmpty()) {
+                            formatSent = true
+                            return MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
+                        }
+                        if (pendingSplits.isNotEmpty()) {
+                            // Require timed output dequeue on the 2nd split buffer of each input so any
+                            // premature decoderInputsInFlight==0 drift would trigger a spurious input wait.
+                            if (pendingSplits.size == 1 && timeoutUs == 0L) {
+                                return MediaCodec.INFO_TRY_AGAIN_LATER
+                            }
+                            val (payload, pts) = pendingSplits.removeFirst()
+                            outBuf.clear()
+                            outBuf.put(payload)
+                            outBuf.flip()
+                            info.offset = 0
+                            info.size = payload.size
+                            info.presentationTimeUs = pts
+                            info.flags = 0
+                            return 0
+                        }
+                        if (sawEos && !eosEmitted) {
+                            eosEmitted = true
+                            info.offset = 0
+                            info.size = 0
+                            info.presentationTimeUs = firstDecodedPtsUs
+                            info.flags = MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            return 0
+                        }
+                        return MediaCodec.INFO_TRY_AGAIN_LATER
+                    }
+
+                    override fun getOutputBuffer(index: Int): ByteBuffer = outBuf
+
+                    override fun releaseOutputBuffer(index: Int) {}
+
+                    override fun stopAndRelease() {
+                        released = true
+                    }
+                }
+
+            val fallbackEncoder =
+                SubFrameWarmupAacEncoder(
+                    outputFormat = encoderFormat,
+                    inputBufferCapacity = splitOutputBytes,
+                    inputSlotCount = 4,
+                    bytesPerFrame = bytesPerFrame,
+                    sampleRate = sampleRate,
+                    basePtsUs = expectedBasePtsUs,
+                    aacFrameSamples = FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    warmupFrames = 2L * FrameExporter.AAC_LC_FRAME_SAMPLES,
+                    retainOccupiedSlotsUntilOutputDrained = true,
+                )
+
+            exporter.decoderFactory = { _, _ -> splitDecoder }
+            exporter.aacEncoderFactory = { _, _ -> fallbackEncoder }
+
+            val inputChunks =
+                List(inputCount) { idx ->
+                    SampleChunk(
+                        timeUs = firstDecodedPtsUs + pcmFramesToUs(idx.toLong() * framesPerSplitOutput * 2, sampleRate),
+                        bytes = ByteArray(48) { idx.toByte() },
+                    )
+                }
+
+            val result =
+                exporter.streamCompressedToAac(
+                    source = FakeAudioSampleSource(inputChunks),
+                    mime = "audio/opus",
+                    audioFormat = mockAudioFormat("audio/opus", sampleRate, channelCount),
+                    clipStartUs = clipStartUs,
+                    endUs = 4_000_000L,
+                    initialSampleRate = sampleRate,
+                    initialChannelCount = channelCount,
+                )
+
+            assertNotNull(result)
+            assertEquals(encoderFormat, result!!.format)
+            assertTrue(splitDecoder.released)
+            assertTrue(fallbackEncoder.stoppedAndReleased)
+            assertEquals(
+                "Expected zero spurious 10 ms decoder input waits while split PCM outputs remain pending",
+                0,
+                spuriousDecoderInputTimeoutCount,
+            )
+            assertTrue(
+                "Expected timed encoder input wait to fail while occupied slots wait on pending output drain",
+                fallbackEncoder.failedTimedInputWaitCount > 0,
+            )
+            assertTrue(
+                "Expected fallback timed encoder output drain to recover and release input slots",
+                fallbackEncoder.timedOutputDrainCount > 0,
+            )
+            assertArrayEquals(expectedPcm, fallbackEncoder.receivedPcm.toByteArray())
+        }
+
+    @Test
     fun `extractVideoClipOnce seeks video track only once and aligns audio basePtsUs via isolated extractor`() =
         runTest {
             val resolver = mockk<ContentResolver>(relaxed = true)
@@ -3855,6 +4442,192 @@ class FrameExporterTest {
         }
     }
 
+    /**
+     * Simulates an asynchronous AAC-LC encoder with [aacFrameSamples]-frame packetization (1,024)
+     * and [warmupFrames]-frame lookahead (2,048). Input slots are absorbed on timed input waits once
+     * all [inputSlotCount] slots are occupied, exposing any spurious timed output waits while the
+     * encoder is still accumulating sub-frame PCM or awaiting EOS.
+     */
+    private class SubFrameWarmupAacEncoder(
+        override val outputFormat: MediaFormat,
+        inputBufferCapacity: Int,
+        private val inputSlotCount: Int = 4,
+        private val bytesPerFrame: Int = 4,
+        private val sampleRate: Int = 48_000,
+        private val basePtsUs: Long = 0L,
+        private val aacFrameSamples: Long = FrameExporter.AAC_LC_FRAME_SAMPLES,
+        private val warmupFrames: Long = 2L * FrameExporter.AAC_LC_FRAME_SAMPLES,
+        private val requireTimedWaitForEosSlot: Boolean = false,
+        private val retainOccupiedSlotsUntilOutputDrained: Boolean = false,
+        private val failFirstTimedInputThenFreeOnNextZeroPoll: Boolean = false,
+    ) : AudioCodecAdapter {
+        private val inputBuffers = Array(inputSlotCount) { ByteBuffer.allocate(inputBufferCapacity) }
+        private val freeInputs = ArrayDeque<Int>().apply { repeat(inputSlotCount) { add(it) } }
+        private val occupiedInputs = ArrayDeque<Int>()
+        private val outputBuf = ByteBuffer.allocate(512)
+        private val pendingOutputs = ArrayDeque<Triple<Int, Long, Int>>() // (size, pts, flags)
+        private var formatEmitted = false
+        private var configEmitted = false
+        private var accumulatedFrames = 0L
+        private var emittedFrames = 0L
+        private var lastDequeueUsedTimedWait = false
+        private var injectedTransientTimedInputFailure = false
+        private var releaseSlotOnNextZeroPoll = false
+
+        val receivedPcm = ByteArrayOutputStream()
+        val queuedSizes = ArrayList<Int>()
+        val queuedPtsUs = ArrayList<Long>()
+        var timedInputWaitCount = 0
+            private set
+        var failedTimedInputWaitCount = 0
+            private set
+        var timedOutputDrainCount = 0
+            private set
+        var eosTimedWaitTriggered = false
+            private set
+        var spuriousOutputTimeoutCount = 0
+            private set
+        var stoppedAndReleased = false
+            private set
+
+        private fun absorbOldestInputSlot(): Boolean {
+            val slot = occupiedInputs.pollFirst() ?: return false
+            freeInputs.addLast(slot)
+            return true
+        }
+
+        private fun emitReadyPackets(flushTail: Boolean) {
+            while (accumulatedFrames - emittedFrames >= warmupFrames ||
+                (flushTail && emittedFrames < accumulatedFrames)
+            ) {
+                val pktPtsUs = basePtsUs + pcmFramesToUs(emittedFrames, sampleRate)
+                pendingOutputs.addLast(Triple(64, pktPtsUs, 0))
+                emittedFrames += aacFrameSamples
+            }
+            if (flushTail) {
+                val eosPtsUs = basePtsUs + pcmFramesToUs(accumulatedFrames, sampleRate)
+                pendingOutputs.addLast(Triple(0, eosPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM))
+            }
+        }
+
+        override fun dequeueInputBuffer(timeoutUs: Long): Int {
+            if (freeInputs.isNotEmpty()) {
+                lastDequeueUsedTimedWait = false
+                return freeInputs.removeFirst()
+            }
+            if (timeoutUs == 0L && releaseSlotOnNextZeroPoll && absorbOldestInputSlot()) {
+                releaseSlotOnNextZeroPoll = false
+                lastDequeueUsedTimedWait = false
+                return freeInputs.removeFirst()
+            }
+            if (timeoutUs > 0L) {
+                if (failFirstTimedInputThenFreeOnNextZeroPoll && !injectedTransientTimedInputFailure) {
+                    injectedTransientTimedInputFailure = true
+                    releaseSlotOnNextZeroPoll = true
+                    failedTimedInputWaitCount++
+                    lastDequeueUsedTimedWait = false
+                    return MediaCodec.INFO_TRY_AGAIN_LATER
+                }
+                if (retainOccupiedSlotsUntilOutputDrained && pendingOutputs.isNotEmpty()) {
+                    failedTimedInputWaitCount++
+                    lastDequeueUsedTimedWait = false
+                    return MediaCodec.INFO_TRY_AGAIN_LATER
+                }
+                if (absorbOldestInputSlot()) {
+                    timedInputWaitCount++
+                    lastDequeueUsedTimedWait = true
+                    return freeInputs.removeFirst()
+                }
+            }
+            lastDequeueUsedTimedWait = false
+            return MediaCodec.INFO_TRY_AGAIN_LATER
+        }
+
+        override fun getInputBuffer(index: Int): ByteBuffer = inputBuffers[index]
+
+        override fun queueInputBuffer(
+            index: Int,
+            offset: Int,
+            size: Int,
+            presentationTimeUs: Long,
+            flags: Int,
+        ) {
+            occupiedInputs.addLast(index)
+            if (size > 0) {
+                val buf = inputBuffers[index]
+                val copy = ByteArray(size)
+                buf.position(offset)
+                buf.limit(offset + size)
+                buf.get(copy)
+                receivedPcm.write(copy)
+                queuedSizes.add(size)
+                queuedPtsUs.add(presentationTimeUs)
+                accumulatedFrames += (size / bytesPerFrame).toLong()
+                emitReadyPackets(flushTail = false)
+            }
+            if (flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                if (requireTimedWaitForEosSlot && lastDequeueUsedTimedWait) {
+                    eosTimedWaitTriggered = true
+                }
+                emitReadyPackets(flushTail = true)
+            }
+        }
+
+        override fun dequeueOutputBuffer(
+            info: CodecOutputInfo,
+            timeoutUs: Long,
+        ): Int {
+            if (retainOccupiedSlotsUntilOutputDrained && pendingOutputs.isNotEmpty() && timeoutUs == 0L) {
+                return MediaCodec.INFO_TRY_AGAIN_LATER
+            }
+            if (!formatEmitted && pendingOutputs.isNotEmpty()) {
+                if (timeoutUs > 0L) timedOutputDrainCount++
+                formatEmitted = true
+                return MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
+            }
+            if (!configEmitted && pendingOutputs.isNotEmpty()) {
+                if (timeoutUs > 0L) timedOutputDrainCount++
+                configEmitted = true
+                outputBuf.clear()
+                outputBuf.put(byteArrayOf(0x11, 0x90.toByte()))
+                outputBuf.flip()
+                info.offset = 0
+                info.size = 2
+                info.presentationTimeUs = 0L
+                info.flags = MediaCodec.BUFFER_FLAG_CODEC_CONFIG
+                return 0
+            }
+            if (pendingOutputs.isEmpty()) {
+                if (timeoutUs > 0L) {
+                    spuriousOutputTimeoutCount++
+                }
+                return MediaCodec.INFO_TRY_AGAIN_LATER
+            }
+
+            if (timeoutUs > 0L) timedOutputDrainCount++
+            val (pktSize, pts, flags) = pendingOutputs.removeFirst()
+            if (retainOccupiedSlotsUntilOutputDrained) {
+                absorbOldestInputSlot()
+            }
+            outputBuf.clear()
+            repeat(pktSize) { outputBuf.put(0xAA.toByte()) }
+            outputBuf.flip()
+            info.offset = 0
+            info.size = pktSize
+            info.presentationTimeUs = pts
+            info.flags = flags
+            return 0
+        }
+
+        override fun getOutputBuffer(index: Int): ByteBuffer = outputBuf
+
+        override fun releaseOutputBuffer(index: Int) {}
+
+        override fun stopAndRelease() {
+            stoppedAndReleased = true
+        }
+    }
+
     private class TimedSampleSource(
         private val totalChunks: Int,
         private val sampleRate: Int,
@@ -4263,5 +5036,446 @@ class FrameExporterTest {
                 unmockkConstructor(ContentValues::class)
                 io.mockk.unmockkObject(com.shangjin.frameecho.core.media.colorspace.HdrToneMapper)
             }
+        }
+
+    @Test
+    fun `writeMotionPhotoXmpToStream matches injectMotionPhotoXmp byte for byte`() {
+        val context = mockk<Context>()
+        val exporter = FrameExporter(context)
+        val validJpegBytes =
+            byteArrayOf(
+                0xFF.toByte(),
+                0xD8.toByte(),
+                0xFF.toByte(),
+                0xDB.toByte(),
+                0x00,
+                0x04,
+                0x11,
+                0x22,
+                0xFF.toByte(),
+                0xD9.toByte(),
+            )
+
+        val expected = exporter.injectMotionPhotoXmp(validJpegBytes, 24680L, 1_234_567L)
+        val actual = ByteArrayOutputStream()
+        java.io.ByteArrayInputStream(validJpegBytes).use { input ->
+            exporter.writeMotionPhotoXmpToStream(
+                jpegInputStream = input,
+                outputStream = actual,
+                videoLength = 24680L,
+                presentationTimestampUs = 1_234_567L,
+            )
+        }
+
+        assertArrayEquals(expected, actual.toByteArray())
+    }
+
+    @Test
+    fun `writeMotionPhotoXmpToStream streams multi-chunk JPEG payloads larger than 64 KB`() {
+        val context = mockk<Context>()
+        val exporter = FrameExporter(context)
+        val payloadSize = 200 * 1024 // > 3 x 64 KB chunks
+        val largeJpeg = ByteArray(payloadSize)
+        largeJpeg[0] = 0xFF.toByte()
+        largeJpeg[1] = 0xD8.toByte()
+        for (i in 2 until payloadSize - 2) {
+            largeJpeg[i] = ((i * 31) and 0xFF).toByte()
+        }
+        largeJpeg[payloadSize - 2] = 0xFF.toByte()
+        largeJpeg[payloadSize - 1] = 0xD9.toByte()
+
+        val expected = exporter.injectMotionPhotoXmp(largeJpeg, 512_000L, 750_000L)
+        val actual = ByteArrayOutputStream()
+        java.io.ByteArrayInputStream(largeJpeg).use { input ->
+            exporter.writeMotionPhotoXmpToStream(
+                jpegInputStream = input,
+                outputStream = actual,
+                videoLength = 512_000L,
+                presentationTimestampUs = 750_000L,
+            )
+        }
+
+        val actualBytes = actual.toByteArray()
+        assertEquals(expected.size, actualBytes.size)
+        assertArrayEquals(expected, actualBytes)
+    }
+
+    @Test
+    fun `writeMotionPhotoXmpToStream rejects invalid SOI before writing any bytes`() {
+        val context = mockk<Context>()
+        val exporter = FrameExporter(context)
+        val invalidInputs =
+            listOf(
+                ByteArray(0),
+                byteArrayOf(0xFF.toByte()),
+                byteArrayOf(0x00, 0x01, 0x02, 0x03),
+                byteArrayOf(0xFF.toByte(), 0xD9.toByte(), 0x00, 0x00),
+            )
+
+        for (invalid in invalidInputs) {
+            val output = ByteArrayOutputStream()
+            assertThrows(IllegalArgumentException::class.java) {
+                java.io.ByteArrayInputStream(invalid).use { input ->
+                    exporter.writeMotionPhotoXmpToStream(
+                        jpegInputStream = input,
+                        outputStream = output,
+                        videoLength = 1000L,
+                        presentationTimestampUs = 500L,
+                    )
+                }
+            }
+            assertEquals("No bytes should be written before SOI validation passes", 0, output.size())
+        }
+    }
+
+    @Test
+    fun `writeMotionPhotoXmpToStream avoids whole-image ByteArray heap allocations`() {
+        val context = mockk<Context>()
+        val exporter = FrameExporter(context)
+        val jpegSizeBytes = 4 * 1024 * 1024 // 4 MiB simulated 4K JPEG
+        val jpegFile = tempFolder.newFile("large_4k_primary.jpg")
+        FileOutputStream(jpegFile).use { fos ->
+            fos.write(byteArrayOf(0xFF.toByte(), 0xD8.toByte()))
+            val chunk = ByteArray(64 * 1024) { 0x5A }
+            var remaining = jpegSizeBytes - 4
+            while (remaining > 0) {
+                val toWrite = minOf(remaining, chunk.size)
+                fos.write(chunk, 0, toWrite)
+                remaining -= toWrite
+            }
+            fos.write(byteArrayOf(0xFF.toByte(), 0xD9.toByte()))
+        }
+
+        val countingSink =
+            object : OutputStream() {
+                var totalBytes = 0L
+
+                override fun write(b: Int) {
+                    totalBytes += 1
+                }
+
+                override fun write(
+                    b: ByteArray,
+                    off: Int,
+                    len: Int,
+                ) {
+                    totalBytes += len
+                }
+            }
+
+        // Warm up XML serializer and classloading
+        java.io.FileInputStream(jpegFile).use { input ->
+            exporter.writeMotionPhotoXmpToStream(input, countingSink, 2_000_000L, 1_500_000L)
+        }
+        countingSink.totalBytes = 0L
+
+        val allocatedBefore = currentThreadAllocatedBytesOrNull()
+        java.io.FileInputStream(jpegFile).use { input ->
+            exporter.writeMotionPhotoXmpToStream(input, countingSink, 2_000_000L, 1_500_000L)
+        }
+        val allocatedAfter = currentThreadAllocatedBytesOrNull()
+
+        assertTrue("Expected streamed output larger than input JPEG", countingSink.totalBytes > jpegSizeBytes)
+        if (allocatedBefore != null && allocatedAfter != null) {
+            val allocatedDelta = allocatedAfter - allocatedBefore
+            // Streaming uses a 64 KB copy buffer + ~1 KB XMP header; must stay well below 1 MiB
+            // (whereas whole-image ByteArray copies would allocate >= 8 MiB for a 4 MiB JPEG).
+            assertTrue(
+                "Expected streaming heap allocation < 1 MiB for 4 MiB JPEG, got $allocatedDelta bytes",
+                allocatedDelta < 1024L * 1024L,
+            )
+        }
+    }
+
+    @Test
+    fun `exportMotionPhoto recycles intermediate bitmaps before extractVideoClip and cleans up primary temp file`() =
+        runBlocking {
+            io.mockk.mockkObject(com.shangjin.frameecho.core.media.colorspace.HdrToneMapper)
+            mockkStatic(Bitmap::class, DocumentFile::class, DocumentsContract::class)
+            try {
+                val cacheDir = tempFolder.newFolder("early_recycle_cache")
+                val context = mockk<Context>(relaxed = true)
+                val resolver = mockk<ContentResolver>(relaxed = true)
+                val treeUri = mockk<Uri>(relaxed = true)
+                val createdUri = mockk<Uri>(relaxed = true)
+                val tree = mockk<DocumentFile>(relaxed = true)
+                val document = mockk<DocumentFile>(relaxed = true)
+                val videoUri = mockk<Uri>(relaxed = true)
+                val outputBytes = ByteArrayOutputStream()
+
+                every { context.cacheDir } returns cacheDir
+                every { context.contentResolver } returns resolver
+                every { DocumentFile.fromTreeUri(context, treeUri) } returns tree
+                every { tree.createFile(any(), any()) } returns document
+                every { document.uri } returns createdUri
+                every { treeUri.authority } returns "selected.provider"
+                every { createdUri.scheme } returns ContentResolver.SCHEME_CONTENT
+                every { createdUri.authority } returns "selected.provider"
+                every { DocumentsContract.isDocumentUri(context, createdUri) } returns true
+                every { DocumentsContract.isTreeUri(createdUri) } returns true
+                every { DocumentsContract.getTreeDocumentId(treeUri) } returns "selected-tree"
+                every { DocumentsContract.getTreeDocumentId(createdUri) } returns "selected-tree"
+                every { resolver.openOutputStream(createdUri) } returns outputBytes
+                every { resolver.openAssetFileDescriptor(videoUri, "r") } returns null
+                every { resolver.openFileDescriptor(any(), "r") } returns null
+
+                val validJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+                val inputBitmap = mockk<Bitmap>(relaxed = true)
+                val softBitmap = mockk<Bitmap>(relaxed = true)
+                val processedBitmap = mockk<Bitmap>(relaxed = true)
+                val finalBitmap = mockk<Bitmap>(relaxed = true)
+
+                var softRecycled = false
+                var processedRecycled = false
+                var finalRecycled = false
+                var inputRecycled = false
+
+                every { inputBitmap.config } returns Bitmap.Config.HARDWARE
+                every { inputBitmap.copy(Bitmap.Config.ARGB_8888, false) } returns softBitmap
+                every { inputBitmap.recycle() } answers { inputRecycled = true }
+                every { softBitmap.recycle() } answers { softRecycled = true }
+                every { processedBitmap.width } returns 3840
+                every { processedBitmap.height } returns 2160
+                every { processedBitmap.recycle() } answers { processedRecycled = true }
+                every { finalBitmap.width } returns 1920
+                every { finalBitmap.height } returns 1080
+                every { finalBitmap.compress(Bitmap.CompressFormat.JPEG, any(), any()) } answers {
+                    thirdArg<OutputStream>().write(validJpeg)
+                    true
+                }
+                every { finalBitmap.recycle() } answers { finalRecycled = true }
+
+                every {
+                    com.shangjin.frameecho.core.media.colorspace.HdrToneMapper.process(
+                        bitmap = softBitmap,
+                        colorSpaceInfo = any(),
+                        isAlreadyToneMapped = any(),
+                    )
+                } returns processedBitmap
+                every { Bitmap.createScaledBitmap(processedBitmap, 1920, 1080, true) } returns finalBitmap
+
+                var recycledBeforeExtract = false
+                var primaryExistsDuringExtract = false
+
+                val videoFormat = buildMockFormat(mime = MediaFormat.MIMETYPE_VIDEO_AVC, maxInputSize = 65_536)
+                val videoSample = FakeSample(1_500_000L, 16L, ByteArray(16) { 0x11 })
+                val tracks = listOf(FakeTrack(videoFormat, listOf(videoSample)))
+
+                val exporter =
+                    FrameExporter(context).apply {
+                        extractorFactory = {
+                            recycledBeforeExtract = softRecycled && processedRecycled && finalRecycled && !inputRecycled
+                            primaryExistsDuringExtract =
+                                cacheDir.listFiles()?.any { it.name.startsWith("primary_") } == true
+                            var cursor = ExtractorCursor(tracks)
+                            val ext = mockk<MediaExtractor>(relaxed = true)
+                            every { ext.trackCount } returns 1
+                            every { ext.getTrackFormat(0) } returns videoFormat
+                            every { ext.selectTrack(any()) } answers {
+                                cursor.selectedTrack = firstArg()
+                                cursor.sampleIndex = 0
+                            }
+                            every { ext.seekTo(any(), any()) } answers { cursor.sampleIndex = 0 }
+                            every { ext.sampleTrackIndex } answers { if (cursor.currentSample() != null) 0 else -1 }
+                            every { ext.sampleTime } answers { cursor.currentSample()?.timeUs ?: -1L }
+                            every { ext.sampleSize } answers { cursor.currentSample()?.reportedSampleSize ?: -1L }
+                            every { ext.sampleFlags } answers { cursor.currentSample()?.flags ?: 0 }
+                            every { ext.readSampleData(any(), any()) } answers {
+                                val buf = firstArg<ByteBuffer>()
+                                val off = secondArg<Int>()
+                                val sample = cursor.currentSample() ?: return@answers -1
+                                buf.limit(off + sample.payload.size)
+                                buf.position(off)
+                                buf.duplicate().put(sample.payload)
+                                sample.payload.size
+                            }
+                            every { ext.advance() } answers {
+                                cursor.sampleIndex++
+                                cursor.currentSample() != null
+                            }
+                            ext
+                        }
+                        muxerFactory = { path ->
+                            val clipFile = java.io.File(path)
+                            val muxer = mockk<MediaMuxer>(relaxed = true)
+                            every { muxer.addTrack(any()) } returns 0
+                            every { muxer.writeSampleData(any(), any(), any()) } answers {
+                                clipFile.writeBytes(byteArrayOf(0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70))
+                            }
+                            muxer
+                        }
+                    }
+
+                val result =
+                    exporter.exportMotionPhoto(
+                        videoUri = videoUri,
+                        bitmap = inputBitmap,
+                        frame =
+                            CapturedFrame(
+                                timestampUs = 1_500_000L,
+                                width = 3840,
+                                height = 2160,
+                                colorSpace = ColorSpaceInfo(),
+                                metadata = VideoMetadata(durationMs = 3_000L),
+                            ),
+                        config =
+                            ExportConfig(
+                                motionPhoto = true,
+                                preserveMetadata = false,
+                                maxResolution = 1920,
+                            ),
+                        customExportTreeUri = treeUri,
+                    )
+
+                assertTrue("Expected ExportResult.Success, got $result", result is ExportResult.Success)
+                assertTrue(
+                    "Intermediate bitmaps must be recycled before extractVideoClip starts",
+                    recycledBeforeExtract,
+                )
+                assertTrue("Primary JPEG cache file should exist during extractVideoClip", primaryExistsDuringExtract)
+                verify(exactly = 1) { finalBitmap.recycle() }
+                verify(exactly = 1) { processedBitmap.recycle() }
+                verify(exactly = 1) { softBitmap.recycle() }
+                verify(exactly = 0) { inputBitmap.recycle() }
+                assertTrue(
+                    "All temporary primary_*.jpg and motion_clip_*.mp4 files must be deleted after export",
+                    cacheDir.listFiles().isNullOrEmpty(),
+                )
+            } finally {
+                io.mockk.unmockkObject(com.shangjin.frameecho.core.media.colorspace.HdrToneMapper)
+                unmockkStatic(Bitmap::class, DocumentFile::class, DocumentsContract::class)
+            }
+        }
+
+    @Test
+    fun `exportMotionPhoto degrades metadataPreserved to false when ExifInterface fails on intact primaryFile`() =
+        runBlocking {
+            mockkConstructor(ExifInterface::class)
+            mockkStatic(DocumentFile::class, DocumentsContract::class)
+            try {
+                every { anyConstructed<ExifInterface>().saveAttributes() } throws IOException("Simulated EXIF error")
+
+                val cacheDir = tempFolder.newFolder("exif_fallback_cache")
+                val context = mockk<Context>(relaxed = true)
+                val resolver = mockk<ContentResolver>(relaxed = true)
+                val treeUri = mockk<Uri>(relaxed = true)
+                val createdUri = mockk<Uri>(relaxed = true)
+                val tree = mockk<DocumentFile>(relaxed = true)
+                val document = mockk<DocumentFile>(relaxed = true)
+                val videoUri = mockk<Uri>(relaxed = true)
+                val outputBytes = ByteArrayOutputStream()
+
+                every { context.cacheDir } returns cacheDir
+                every { context.contentResolver } returns resolver
+                every { DocumentFile.fromTreeUri(context, treeUri) } returns tree
+                every { tree.createFile(any(), any()) } returns document
+                every { document.uri } returns createdUri
+                every { treeUri.authority } returns "selected.provider"
+                every { createdUri.scheme } returns ContentResolver.SCHEME_CONTENT
+                every { createdUri.authority } returns "selected.provider"
+                every { DocumentsContract.isDocumentUri(context, createdUri) } returns true
+                every { DocumentsContract.isTreeUri(createdUri) } returns true
+                every { DocumentsContract.getTreeDocumentId(treeUri) } returns "selected-tree"
+                every { DocumentsContract.getTreeDocumentId(createdUri) } returns "selected-tree"
+                every { resolver.openOutputStream(createdUri) } returns outputBytes
+                every { resolver.openAssetFileDescriptor(videoUri, "r") } returns null
+                every { resolver.openFileDescriptor(any(), "r") } returns null
+
+                val validJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+                val bitmap = mockSoftwareBitmap(64, 64, validJpeg)
+                val videoFormat = buildMockFormat(mime = MediaFormat.MIMETYPE_VIDEO_AVC, maxInputSize = 65_536)
+                val videoSample = FakeSample(1_500_000L, 16L, ByteArray(16) { 0x11 })
+                val tracks = listOf(FakeTrack(videoFormat, listOf(videoSample)))
+
+                val exporter =
+                    FrameExporter(context).apply {
+                        extractorFactory = {
+                            var cursor = ExtractorCursor(tracks)
+                            val ext = mockk<MediaExtractor>(relaxed = true)
+                            every { ext.trackCount } returns 1
+                            every { ext.getTrackFormat(0) } returns videoFormat
+                            every { ext.selectTrack(any()) } answers {
+                                cursor.selectedTrack = firstArg()
+                                cursor.sampleIndex = 0
+                            }
+                            every { ext.seekTo(any(), any()) } answers { cursor.sampleIndex = 0 }
+                            every { ext.sampleTrackIndex } answers { if (cursor.currentSample() != null) 0 else -1 }
+                            every { ext.sampleTime } answers { cursor.currentSample()?.timeUs ?: -1L }
+                            every { ext.sampleSize } answers { cursor.currentSample()?.reportedSampleSize ?: -1L }
+                            every { ext.sampleFlags } answers { cursor.currentSample()?.flags ?: 0 }
+                            every { ext.readSampleData(any(), any()) } answers {
+                                val buf = firstArg<ByteBuffer>()
+                                val off = secondArg<Int>()
+                                val sample = cursor.currentSample() ?: return@answers -1
+                                buf.limit(off + sample.payload.size)
+                                buf.position(off)
+                                buf.duplicate().put(sample.payload)
+                                sample.payload.size
+                            }
+                            every { ext.advance() } answers {
+                                cursor.sampleIndex++
+                                cursor.currentSample() != null
+                            }
+                            ext
+                        }
+                        muxerFactory = { path ->
+                            val clipFile = java.io.File(path)
+                            val muxer = mockk<MediaMuxer>(relaxed = true)
+                            every { muxer.addTrack(any()) } returns 0
+                            every { muxer.writeSampleData(any(), any(), any()) } answers {
+                                clipFile.writeBytes(byteArrayOf(0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70))
+                            }
+                            muxer
+                        }
+                    }
+
+                val result =
+                    exporter.exportMotionPhoto(
+                        videoUri = videoUri,
+                        bitmap = bitmap,
+                        frame =
+                            CapturedFrame(
+                                timestampUs = 1_500_000L,
+                                width = 64,
+                                height = 64,
+                                colorSpace = ColorSpaceInfo(),
+                                metadata = VideoMetadata(durationMs = 3_000L),
+                            ),
+                        config = ExportConfig(motionPhoto = true, preserveMetadata = true),
+                        customExportTreeUri = treeUri,
+                    )
+
+                assertTrue("Expected ExportResult.Success, got $result", result is ExportResult.Success)
+                assertFalse((result as ExportResult.Success).metadataPreserved)
+                assertTrue(outputBytes.size() > validJpeg.size)
+                assertTrue(cacheDir.listFiles().isNullOrEmpty())
+            } finally {
+                unmockkConstructor(ExifInterface::class)
+                unmockkStatic(DocumentFile::class, DocumentsContract::class)
+            }
+        }
+
+    private fun currentThreadAllocatedBytesOrNull(): Long? =
+        try {
+            val mgmtFactory = Class.forName("java.lang.management.ManagementFactory")
+            val threadBean = mgmtFactory.getMethod("getThreadMXBean").invoke(null)
+            val sunThreadBeanClass = Class.forName("com.sun.management.ThreadMXBean")
+            if (!sunThreadBeanClass.isInstance(threadBean)) {
+                null
+            } else {
+                val isSupported =
+                    sunThreadBeanClass
+                        .getMethod("isThreadAllocatedMemorySupported")
+                        .invoke(threadBean) as Boolean
+                if (!isSupported) {
+                    null
+                } else {
+                    sunThreadBeanClass
+                        .getMethod("getCurrentThreadAllocatedBytes")
+                        .invoke(threadBean) as Long
+                }
+            }
+        } catch (ignored: Exception) {
+            null
         }
 }

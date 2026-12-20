@@ -21,6 +21,9 @@
     <string name="unmute">Unmute</string>
     <string name="play">Play</string>
     <string name="pause">Pause</string>
+    <string name="replay">Replay</string>
+    <string name="back_press_again_to_exit_video">Press back again to close video</string>
+    <string name="back_press_close_action">Close</string>
     <string name="motion_photo_on">Motion Photo On</string>
     <string name="motion_photo_off">Motion Photo Off</string>
     <string name="metadata_on">Metadata On</string>

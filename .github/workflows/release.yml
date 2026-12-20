@@ -48,7 +48,7 @@ jobs:
           fi
 
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -59,6 +59,9 @@ jobs:
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
+
+      - name: Run Spotless and Detekt
+        run: ./gradlew spotlessCheck detekt --no-daemon --stacktrace
 
       - name: Run Android Lint
         run: ./gradlew lintGithubDebug lintPlayDebug :core:common:lintDebug :core:media:lintDebug :core:model:lintDebug --no-daemon --stacktrace
@@ -90,6 +93,17 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Upload Detekt reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-verify-detekt-reports-${{ inputs.version }}
+          path: |
+            **/build/reports/detekt/
+          archive: true
+          if-no-files-found: ignore
+          retention-days: 7
+
   build:
     name: Build Signed Release Artifacts
     needs: [verify]
@@ -102,7 +116,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-tags: true
 

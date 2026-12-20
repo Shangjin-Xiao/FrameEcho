@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +49,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -516,14 +519,17 @@ private fun ColumnScope.ActiveVideoSessionContent(
     onExitExternalSession: () -> Unit,
 ) {
     val context = LocalContext.current
+    val hostView = LocalView.current
     val playerContext = context.applicationContext ?: context
     val sessionScope = rememberCoroutineScope()
     val hapticFeedback = LocalHapticFeedback.current
+    val playbackAudioAttributes = remember { createPlaybackAudioAttributes() }
+    val initialMuted = uiState.isMuted
 
     // ExoPlayer instance — created lazily only when a video session is active,
     // and released automatically in DisposableEffect.onDispose when leaving composition.
     val exoPlayer =
-        remember(playerContext) {
+        remember(playerContext, playbackAudioAttributes) {
             val renderersFactory =
                 DefaultRenderersFactory(playerContext)
                     .setEnableDecoderFallback(true)
@@ -536,12 +542,17 @@ private fun ColumnScope.ActiveVideoSessionContent(
                 .Builder(playerContext)
                 .setRenderersFactory(renderersFactory)
                 .setMediaSourceFactory(mediaSourceFactory)
+                .setAudioAttributes(playbackAudioAttributes, !initialMuted)
+                .setHandleAudioBecomingNoisy(true)
                 .experimentalSetDynamicSchedulingEnabled(true)
                 .build()
                 .apply {
                     playWhenReady = false
                 }
         }
+
+    // Low-frequency playback ended state (flips only on STATE_ENDED entry/exit or session change)
+    var isPlaybackEnded by remember { mutableStateOf(false) }
 
     // Scrub sync state (shared between PlaybackControls and ThumbnailTimeline)
     var isScrubbing by remember { mutableStateOf(false) }
@@ -552,6 +563,25 @@ private fun ColumnScope.ActiveVideoSessionContent(
 
     // Capture flash effect
     var showCaptureFlash by remember { mutableStateOf(false) }
+
+    // Guard against accidental edge-swipe back exits while scrubbing or browsing
+    val backExitGuard = remember { BackExitGuard() }
+    val backPressAgainMsg = stringResource(R.string.back_press_again_to_exit_video)
+    val backPressCloseActionLabel = stringResource(R.string.back_press_close_action)
+
+    // Keep screen awake during active playback, frame capture, and motion photo export
+    val keepScreenOn =
+        shouldKeepScreenOn(
+            isPlaying = uiState.isPlaying,
+            isCapturing = uiState.isCapturing,
+            isExporting = uiState.isExporting,
+        )
+    DisposableEffect(hostView, keepScreenOn) {
+        hostView.keepScreenOn = keepScreenOn
+        onDispose {
+            hostView.keepScreenOn = false
+        }
+    }
 
     // Coordinates seek precision, GOP pre-warm anchors, preview handoff, and initial-only
     // buffering indicator without subscribing this scope to transient seek states.
@@ -564,26 +594,86 @@ private fun ColumnScope.ActiveVideoSessionContent(
             )
         }
 
-    // Back handler: end external Intent session to return to caller app, or return to in-app home.
-    // Stop and clear playback immediately so audio cannot linger while recomposition unmounts
-    // this composable, leaving final release() to DisposableEffect.onDispose.
+    // Stop and clear playback immediately before clearing the video URI so audio cannot linger
+    // while recomposition unmounts this composable, leaving final release() to DisposableEffect.
+    val closeVideoSession: () -> Unit = {
+        if (!viewModel.isCaptureOrExportActive()) {
+            val shouldExitExternalSession = viewModel.uiState.value.isExternalSession
+            isScrubbing = false
+            backExitGuard.reset()
+            seekCoordinator.onVideoCleared(exoPlayer)
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            viewModel.clearVideoUri()
+            if (shouldExitExternalSession) {
+                onExitExternalSession()
+            }
+        }
+    }
+    val currentCloseVideoSession by rememberUpdatedState(closeVideoSession)
+    val currentIsScrubbing by rememberUpdatedState(isScrubbing)
+    val currentVideoSessionId by rememberUpdatedState(uiState.videoSessionId)
+    val dismissBackConfirmSnackbarIfShowing: () -> Unit = {
+        if (snackbarHostState.currentSnackbarData?.visuals?.message == backPressAgainMsg) {
+            snackbarHostState.currentSnackbarData?.dismiss()
+        }
+    }
+
+    // Back handler: ignore while exporting or scrubbing; require double-back or explicit
+    // Snackbar confirmation within 2 seconds to prevent accidental edge-swipe video clears.
     BackHandler(enabled = true) {
-        if (viewModel.isCaptureOrExportActive()) return@BackHandler
-        val shouldExitExternalSession = viewModel.uiState.value.isExternalSession
-        isScrubbing = false
-        seekCoordinator.onVideoCleared(exoPlayer)
-        exoPlayer.stop()
-        exoPlayer.clearMediaItems()
-        viewModel.clearVideoUri()
-        if (shouldExitExternalSession) {
-            onExitExternalSession()
+        when (
+            backExitGuard.onBackPressed(
+                nowMs = SystemClock.elapsedRealtime(),
+                isCapturingOrExporting = viewModel.isCaptureOrExportActive(),
+                isScrubbing = isScrubbing,
+            )
+        ) {
+            BackPressDecision.IGNORE -> Unit
+            BackPressDecision.PROMPT_CONFIRMATION -> {
+                val promptedSessionId = uiState.videoSessionId
+                snackbarScope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    val autoDismissJob =
+                        launch {
+                            delay(BackExitGuard.CONFIRM_WINDOW_MS)
+                            dismissBackConfirmSnackbarIfShowing()
+                        }
+                    val result =
+                        try {
+                            snackbarHostState.showSnackbar(
+                                message = backPressAgainMsg,
+                                actionLabel = backPressCloseActionLabel,
+                                duration = SnackbarDuration.Short,
+                            )
+                        } finally {
+                            autoDismissJob.cancel()
+                        }
+                    if (result == SnackbarResult.ActionPerformed &&
+                        currentVideoSessionId == promptedSessionId &&
+                        backExitGuard.confirmExit(
+                            nowMs = SystemClock.elapsedRealtime(),
+                            isCapturingOrExporting = viewModel.isCaptureOrExportActive(),
+                            isScrubbing = currentIsScrubbing,
+                        )
+                    ) {
+                        currentCloseVideoSession()
+                    }
+                }
+            }
+            BackPressDecision.EXIT_SESSION -> {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                closeVideoSession()
+            }
         }
     }
 
     // Bind immediate player teardown for PlayerTopBar's back button while this video session is active.
-    DisposableEffect(sessionExitBridge, exoPlayer, seekCoordinator) {
+    DisposableEffect(sessionExitBridge, exoPlayer, seekCoordinator, snackbarHostState, backPressAgainMsg) {
         val prepareExit: () -> Unit = {
             isScrubbing = false
+            backExitGuard.reset()
+            dismissBackConfirmSnackbarIfShowing()
             seekCoordinator.onVideoCleared(exoPlayer)
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
@@ -638,6 +728,9 @@ private fun ColumnScope.ActiveVideoSessionContent(
     // Update ExoPlayer when video URI or session changes
     LaunchedEffect(videoUri, uiState.videoSessionId) {
         isScrubbing = false
+        isPlaybackEnded = false
+        backExitGuard.reset()
+        dismissBackConfirmSnackbarIfShowing()
         val savedPositionMs = viewModel.playbackPositionMs.value.coerceAtLeast(0L)
         seekCoordinator.onNewVideoSession(exoPlayer, savedPositionMs)
         exoPlayer.pause()
@@ -647,8 +740,12 @@ private fun ColumnScope.ActiveVideoSessionContent(
         seekCoordinator.attachInitialSeekRenderBarrier(exoPlayer)
     }
 
-    LaunchedEffect(uiState.isMuted) {
-        exoPlayer.volume = if (uiState.isMuted) 0f else 1f
+    LaunchedEffect(exoPlayer, playbackAudioAttributes, uiState.isMuted) {
+        applyMuteAndAudioFocus(
+            exoPlayer = exoPlayer,
+            audioAttributes = playbackAudioAttributes,
+            isMuted = uiState.isMuted,
+        )
     }
 
     // Periodically sync player position to ViewModel
@@ -667,6 +764,7 @@ private fun ColumnScope.ActiveVideoSessionContent(
             object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     seekCoordinator.onPlaybackStateChanged(playbackState)
+                    isPlaybackEnded = playbackState == Player.STATE_ENDED
                     if (playbackState == Player.STATE_READY) {
                         val duration = exoPlayer.duration
                         if (duration > 0L && duration != seekCoordinator.lastReportedDurationMs) {
@@ -679,6 +777,13 @@ private fun ColumnScope.ActiveVideoSessionContent(
                             seekCoordinator.lastReportedFrameRate = frameRate
                             viewModel.updateVideoFrameRate(frameRate)
                         }
+                    } else if (playbackState == Player.STATE_ENDED && !seekCoordinator.isScrubbing) {
+                        val endPositionMs =
+                            exoPlayer.duration.takeIf { it > 0L }
+                                ?: viewModel.uiState.value.durationMs
+                                    .takeIf { it > 0L }
+                                ?: exoPlayer.currentPosition.coerceAtLeast(0L)
+                        viewModel.updatePosition(endPositionMs)
                     }
                 }
 
@@ -751,21 +856,29 @@ private fun ColumnScope.ActiveVideoSessionContent(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val handleTogglePlayPause: () -> PlaybackTapFeedback? =
+        remember(exoPlayer, seekCoordinator, viewModel) {
+            {
+                togglePlayback(
+                    exoPlayer = exoPlayer,
+                    onPrepareForPlayback = { seekCoordinator.prepareForPlayback(exoPlayer) },
+                    onReplayResetPosition = {
+                        isPlaybackEnded = false
+                        viewModel.updatePosition(0L)
+                    },
+                )
+            }
+        }
+
     // Video Player
     VideoSurface(
         exoPlayer = exoPlayer,
         isExporting = uiState.isExporting,
+        isPlaybackEnded = isPlaybackEnded,
         showBufferingIndicator = { seekCoordinator.showBufferingIndicator },
         isSliderDragging = isScrubbing,
         showCaptureFlash = showCaptureFlash,
-        onTogglePlayPause = {
-            if (exoPlayer.isPlaying) {
-                exoPlayer.pause()
-            } else {
-                seekCoordinator.prepareForPlayback(exoPlayer)
-                exoPlayer.play()
-            }
-        },
+        onTogglePlayPause = handleTogglePlayPause,
         onCancelExport = { viewModel.cancelExport() },
         scrubPreview = { scrubPreviewState.value },
         modifier =
@@ -781,18 +894,12 @@ private fun ColumnScope.ActiveVideoSessionContent(
         currentPositionMs = { playbackPositionState.value },
         durationMs = uiState.durationMs,
         isPlaying = uiState.isPlaying,
+        isPlaybackEnded = isPlaybackEnded,
         videoFrameRate = uiState.videoFrameRate,
         isExporting = uiState.isExporting,
         seekIntervalMs = uiState.seekIntervalMs,
         onUpdatePosition = { viewModel.updatePosition(it) },
-        onTogglePlayPause = {
-            if (exoPlayer.isPlaying) {
-                exoPlayer.pause()
-            } else {
-                seekCoordinator.prepareForPlayback(exoPlayer)
-                exoPlayer.play()
-            }
-        },
+        onTogglePlayPause = { handleTogglePlayPause() },
         onSeekTo = { targetMs ->
             seekCoordinator.issueExactSeek(
                 exoPlayer = exoPlayer,
@@ -803,9 +910,17 @@ private fun ColumnScope.ActiveVideoSessionContent(
         // Pre-warm the preview decoding session on pointer-down before touch-slop
         // confirmation, while keeping onDragStarted for confirmed slider drags.
         onSliderPressStarted = { viewModel.warmUpScrubPreview() },
-        onDragStarted = { viewModel.beginScrubPreview() },
+        onDragStarted = {
+            backExitGuard.reset()
+            dismissBackConfirmSnackbarIfShowing()
+            viewModel.beginScrubPreview()
+        },
         onDragEnded = { viewModel.preemptScrubPreview() },
         onScrubStateChanged = { scrubbing, posMs, isFine ->
+            if (scrubbing) {
+                backExitGuard.reset()
+                dismissBackConfirmSnackbarIfShowing()
+            }
             isScrubbing = scrubbing
             scrubPreviewPositionMs.longValue = posMs
             seekCoordinator.onScrubStateChanged(scrubbing, posMs, isFine)
@@ -909,6 +1024,7 @@ private fun ColumnScope.ActiveVideoSessionContent(
                 modifier =
                     Modifier
                         .fillMaxWidth()
+                        .systemGestureExclusion()
                         .padding(horizontal = 8.dp, vertical = 6.dp),
             )
         }

@@ -2554,4 +2554,42 @@ class PlayerViewModelTest {
             assertSame(recoveredBitmap, localViewModel.scrubPreview.value)
         }
     }
+
+    @Test
+    fun `setVideoUri resets playbackPositionMs to zero when loading a new video`() {
+        val firstUri = mockk<Uri>()
+        val secondUri = mockk<Uri>()
+
+        viewModel.setVideoUri(firstUri)
+        viewModel.updateDuration(30_000L)
+        viewModel.updatePosition(18_500L)
+        viewModel.setPlaying(true)
+        assertEquals(18_500L, viewModel.playbackPositionMs.value)
+        assertTrue(viewModel.uiState.value.isPlaying)
+
+        viewModel.setVideoUri(secondUri)
+
+        assertEquals(0L, viewModel.playbackPositionMs.value)
+        assertEquals(secondUri, viewModel.uiState.value.videoUri)
+        assertFalse(viewModel.uiState.value.isPlaying)
+    }
+
+    @Test
+    fun `captureAndSave clamps EOF playback position to valid last-frame timestamp`() =
+        runTest {
+            val uri = mockk<Uri>()
+            val bitmap = mockk<Bitmap>(relaxed = true)
+            val frame = mockk<CapturedFrame>(relaxed = true)
+
+            coEvery { frameExtractor.extractFrameWithInfo(uri, 9_999_999L) } returns Pair(bitmap, frame)
+
+            viewModel.setVideoUri(uri)
+            viewModel.updateDuration(10_000L)
+            viewModel.updatePosition(10_000L)
+            viewModel.captureAndSave(motionPhoto = false)
+
+            coVerify(exactly = 1) {
+                frameExtractor.extractFrameWithInfo(uri, 9_999_999L)
+            }
+        }
 }
