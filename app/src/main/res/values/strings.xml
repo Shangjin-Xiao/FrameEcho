@@ -53,6 +53,7 @@
     <string name="zoom_reset">Reset</string>
     <string name="about">About</string>
     <string name="go_back">Go back</string>
+    <string name="return_to_previous_app">Return to previous app</string>
     <string name="app_description">A professional video frame extraction tool. Capture any moment from your videos with high quality, supporting HDR and motion photos.</string>
     <string name="developer">Developer</string>
     <string name="project_homepage">Project Homepage</string>
@@ -88,6 +89,7 @@
     <!-- UX: snackbar & frame info card actions -->
     <string name="snackbar_action_view">View</string>
     <string name="snackbar_action_share">Share</string>
+    <string name="snackbar_action_return">Return</string>
     <string name="share_captured_frame">Share captured frame</string>
     <string name="view_captured_frame">View captured frame</string>
     <string name="captured_frame_thumbnail">Captured frame preview</string>

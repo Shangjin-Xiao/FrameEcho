@@ -53,6 +53,7 @@
     <string name="zoom_reset">リセット</string>
     <string name="about">概要</string>
     <string name="go_back">戻る</string>
+    <string name="return_to_previous_app">元のアプリに戻る</string>
     <string name="app_description">プロフェッショナルなビデオフレーム抽出ツール。HDRおよびモーションフォトをサポートし、ビデオのあらゆる瞬間を高品質でキャプチャします。</string>
     <string name="developer">開発者</string>
     <string name="project_homepage">プロジェクトのホームページ</string>
@@ -88,6 +89,7 @@
     <!-- UX: snackbar & frame info card actions -->
     <string name="snackbar_action_view">表示</string>
     <string name="snackbar_action_share">共有</string>
+    <string name="snackbar_action_return">戻る</string>
     <string name="share_captured_frame">キャプチャしたフレームを共有</string>
     <string name="view_captured_frame">キャプチャしたフレームを表示</string>
     <string name="captured_frame_thumbnail">キャプチャしたフレームのサムネイルプレビュー</string>
