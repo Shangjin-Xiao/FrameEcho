@@ -363,9 +363,23 @@ class FrameExporter internal constructor(
 
                     // Compute presentation timestamp = offset of the captured frame
                     // within the clip, measured from the actual keyframe start.
-                    // Reject clips starting after the captured moment rather than
-                    // clamping a negative offset to zero (which would misalign still and video).
-                    val capturedTimestampUs = maxOf(0L, frame.timestampUs)
+                    // Clamp to the video duration and actual final muxed frame timestamp so
+                    // captures at EOF (STATE_ENDED) never point past the last real frame,
+                    // while still rejecting clips starting after the captured moment.
+                    val videoDurationUs = frame.metadata.durationMs * 1000L
+                    val rawCapturedTimestampUs = maxOf(0L, frame.timestampUs)
+                    val durationClampedUs =
+                        if (videoDurationUs > 0L) {
+                            rawCapturedTimestampUs.coerceIn(0L, (videoDurationUs - 1L).coerceAtLeast(0L))
+                        } else {
+                            rawCapturedTimestampUs
+                        }
+                    val capturedTimestampUs =
+                        if (clipResult.lastVideoSampleUs >= clipResult.actualStartUs) {
+                            durationClampedUs.coerceAtMost(clipResult.lastVideoSampleUs)
+                        } else {
+                            durationClampedUs
+                        }
                     if (clipResult.actualStartUs > capturedTimestampUs) {
                         return@withContext ExportResult.Error(
                             "Failed to extract video clip containing the captured frame.",
@@ -448,6 +462,7 @@ class FrameExporter internal constructor(
         val videoSamplesWritten: Int,
         val audioIncluded: Boolean,
         val hasAudioTrack: Boolean = false,
+        val lastVideoSampleUs: Long = Long.MIN_VALUE,
     )
 
     /** One encoded AAC packet ready for [MediaMuxer.writeSampleData]. */
@@ -984,6 +999,7 @@ class FrameExporter internal constructor(
         try {
             var actualStartUs = startUs
             var videoSamplesWritten = 0
+            var lastVideoSampleUs = Long.MIN_VALUE
             var audioSamplesWritten = 0
             var audioTrackIndex = -1
             val sharedAfd = openSharedAssetFileDescriptor(videoUri)
@@ -1123,6 +1139,7 @@ class FrameExporter internal constructor(
                 try {
                     while (true) {
                         videoSamplesWritten = 0
+                        lastVideoSampleUs = Long.MIN_VALUE
                         audioSamplesWritten = 0
                         var retryWithoutAudio = false
                         var totalMuxedBytes = 0L
@@ -1385,6 +1402,7 @@ class FrameExporter internal constructor(
 
                                 activeMuxer.writeSampleData(muxerVideoTrack, requireNotNull(readBuffer), bufferInfo)
                                 videoSamplesWritten++
+                                lastVideoSampleUs = maxOf(lastVideoSampleUs, sampleTime)
 
                                 if (!extractor.advance()) break
                             }
@@ -1547,6 +1565,7 @@ class FrameExporter internal constructor(
                 videoSamplesWritten = videoSamplesWritten,
                 audioIncluded = audioSamplesWritten > 0,
                 hasAudioTrack = audioTrackIndex >= 0,
+                lastVideoSampleUs = lastVideoSampleUs,
             )
         } finally {
             if (!success) {

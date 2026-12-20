@@ -1088,7 +1088,14 @@ class PlayerViewModel : ViewModel() {
                 _uiState.update { it.copy(isCapturing = true, isExporting = true, error = null, exportResult = null) }
 
                 try {
-                    val timestampUs = _playbackPositionMs.value * 1000L
+                    val rawTimestampUs = _playbackPositionMs.value * 1000L
+                    val durationUs = _uiState.value.durationMs * 1000L
+                    val timestampUs =
+                        if (durationUs > 0L) {
+                            rawTimestampUs.coerceIn(0L, (durationUs - 1L).coerceAtLeast(0L))
+                        } else {
+                            rawTimestampUs.coerceAtLeast(0L)
+                        }
                     val result = extractor.extractFrameWithInfo(uri, timestampUs)
 
                     if (result != null) {
