@@ -60,6 +60,9 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Run Spotless and Detekt
+        run: ./gradlew spotlessCheck detekt --no-daemon --stacktrace
+
       - name: Run Android Lint
         run: ./gradlew lintGithubDebug lintPlayDebug :core:common:lintDebug :core:media:lintDebug :core:model:lintDebug --no-daemon --stacktrace
 
@@ -86,6 +89,17 @@ jobs:
           path: |
             **/build/reports/tests/
             **/build/test-results/
+          archive: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload Detekt reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-verify-detekt-reports-${{ inputs.version }}
+          path: |
+            **/build/reports/detekt/
           archive: true
           if-no-files-found: ignore
           retention-days: 7
