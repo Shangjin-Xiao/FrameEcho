@@ -186,4 +186,181 @@ class MetadataExtractorTest {
         assertEquals(1.4, enriched.fNumber!!, 0.0001)
         assertEquals(3.5, enriched.focalLength!!, 0.0001)
     }
+
+    @Test
+    fun `extractFromRetriever rejects MP4 1904 and Unix 1970 epoch sentinels`() {
+        val uri = io.mockk.mockk<android.net.Uri>(relaxed = true)
+        io.mockk.every { uri.lastPathSegment } returns "clip.mp4"
+
+        for (sentinel in listOf("19040101T000000.000Z", "1904-01-01T00:00:00Z", "1970-01-01T00:00:00Z", "not-a-date")) {
+            val retriever = io.mockk.mockk<android.media.MediaMetadataRetriever>(relaxed = true)
+            io.mockk.every { retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DATE) } returns sentinel
+
+            val metadata = MetadataExtractor.extractFromRetriever(retriever, uri)
+            assertNull("Expected null dateTime for sentinel $sentinel", metadata.dateTime)
+        }
+    }
+
+    @Test
+    fun `extractFromRetriever preserves valid container creation dates`() {
+        val uri = io.mockk.mockk<android.net.Uri>(relaxed = true)
+        io.mockk.every { uri.lastPathSegment } returns "clip.mp4"
+
+        val retriever = io.mockk.mockk<android.media.MediaMetadataRetriever>(relaxed = true)
+        io.mockk.every { retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DATE) } returns "20260315T123045Z"
+
+        val metadata = MetadataExtractor.extractFromRetriever(retriever, uri)
+        assertEquals("2026-03-15T12:30:45Z", metadata.dateTime)
+    }
+
+    @Test
+    fun `extract falls back to Photo Picker DATE_TAKEN when container date is 1904 sentinel`() {
+        val expectedMillis = 1_773_577_845_000L // 2026-03-15T12:30:45Z
+        val uri =
+            io.mockk.mockk<android.net.Uri>(relaxed = true) {
+                io.mockk.every { scheme } returns android.content.ContentResolver.SCHEME_CONTENT
+                io.mockk.every { authority } returns android.provider.MediaStore.AUTHORITY
+                io.mockk.every { lastPathSegment } returns "1000012345"
+            }
+        val cursor =
+            io.mockk.mockk<android.database.Cursor>(relaxed = true) {
+                io.mockk.every { moveToFirst() } returns true
+                io.mockk.every { getColumnIndex(android.provider.MediaStore.Video.Media.DATE_TAKEN) } returns 0
+                io.mockk.every { isNull(0) } returns false
+                io.mockk.every { getLong(0) } returns expectedMillis
+            }
+        val resolver =
+            io.mockk.mockk<android.content.ContentResolver>(relaxed = true) {
+                io.mockk.every {
+                    query(uri, match { it.contentEquals(arrayOf(android.provider.MediaStore.Video.Media.DATE_TAKEN)) }, null, null, null)
+                } returns cursor
+            }
+        val context =
+            io.mockk.mockk<android.content.Context>(relaxed = true) {
+                io.mockk.every { contentResolver } returns resolver
+            }
+        val retriever =
+            io.mockk.mockk<android.media.MediaMetadataRetriever>(relaxed = true) {
+                io.mockk.every { extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DATE) } returns "19040101T000000.000Z"
+            }
+        val format = io.mockk.mockk<android.media.MediaFormat>(relaxed = true)
+
+        val metadata = MetadataExtractor.extract(context, uri, retriever, format)
+        assertEquals("2026-03-15T12:30:45Z", metadata.dateTime)
+    }
+
+    @Test
+    fun `queryContentResolverCreationDate falls back to DATE_MODIFIED on MediaStore and COLUMN_LAST_MODIFIED on MediaDocumentsProvider`() {
+        val expectedSec = 1_773_577_845L // 2026-03-15T12:30:45Z
+        val expectedMillis = expectedSec * 1000L
+
+        // 1. Multi-user MediaStore URI (0@media) with missing DATE_TAKEN -> uses DATE_MODIFIED (seconds)
+        val mediaUri =
+            io.mockk.mockk<android.net.Uri>(relaxed = true) {
+                io.mockk.every { scheme } returns android.content.ContentResolver.SCHEME_CONTENT
+                io.mockk.every { authority } returns "0@media"
+            }
+        val emptyTakenCursor =
+            io.mockk.mockk<android.database.Cursor>(relaxed = true) {
+                io.mockk.every { moveToFirst() } returns true
+                io.mockk.every { getColumnIndex(android.provider.MediaStore.Video.Media.DATE_TAKEN) } returns 0
+                io.mockk.every { isNull(0) } returns true
+            }
+        val modifiedCursor =
+            io.mockk.mockk<android.database.Cursor>(relaxed = true) {
+                io.mockk.every { moveToFirst() } returns true
+                io.mockk.every { getColumnIndex(android.provider.MediaStore.MediaColumns.DATE_MODIFIED) } returns 0
+                io.mockk.every { isNull(0) } returns false
+                io.mockk.every { getLong(0) } returns expectedSec
+            }
+        val mediaResolver =
+            io.mockk.mockk<android.content.ContentResolver>(relaxed = true) {
+                io.mockk.every {
+                    query(mediaUri, match { it.contentEquals(arrayOf(android.provider.MediaStore.Video.Media.DATE_TAKEN)) }, null, null, null)
+                } returns emptyTakenCursor
+                io.mockk.every {
+                    query(mediaUri, match { it.contentEquals(arrayOf(android.provider.MediaStore.MediaColumns.DATE_MODIFIED)) }, null, null, null)
+                } returns modifiedCursor
+            }
+        val mediaContext =
+            io.mockk.mockk<android.content.Context>(relaxed = true) {
+                io.mockk.every { contentResolver } returns mediaResolver
+            }
+
+        assertEquals("2026-03-15T12:30:45Z", MetadataExtractor.queryContentResolverCreationDate(mediaContext, mediaUri))
+
+        // 2. SAF MediaDocumentsProvider URI where DATE_TAKEN throws IllegalArgumentException -> uses COLUMN_LAST_MODIFIED
+        val docUri =
+            io.mockk.mockk<android.net.Uri>(relaxed = true) {
+                io.mockk.every { scheme } returns android.content.ContentResolver.SCHEME_CONTENT
+                io.mockk.every { authority } returns "com.android.providers.media.documents"
+            }
+        val lastModifiedCursor =
+            io.mockk.mockk<android.database.Cursor>(relaxed = true) {
+                io.mockk.every { moveToFirst() } returns true
+                io.mockk.every { getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED) } returns 0
+                io.mockk.every { isNull(0) } returns false
+                io.mockk.every { getLong(0) } returns expectedMillis
+            }
+        val docResolver =
+            io.mockk.mockk<android.content.ContentResolver>(relaxed = true) {
+                io.mockk.every {
+                    query(docUri, match { it.contentEquals(arrayOf(android.provider.MediaStore.Video.Media.DATE_TAKEN)) }, null, null, null)
+                } throws IllegalArgumentException("Invalid column datetaken")
+                io.mockk.every {
+                    query(docUri, match { it.contentEquals(arrayOf(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED)) }, null, null, null)
+                } returns lastModifiedCursor
+            }
+        val docContext =
+            io.mockk.mockk<android.content.Context>(relaxed = true) {
+                io.mockk.every { contentResolver } returns docResolver
+            }
+
+        assertEquals("2026-03-15T12:30:45Z", MetadataExtractor.queryContentResolverCreationDate(docContext, docUri))
+    }
+
+    @Test
+    fun `queryContentResolverCreationDate does not fabricate modified date for third-party FileProvider and rejects 1904 timestamps`() {
+        val shareUri =
+            io.mockk.mockk<android.net.Uri>(relaxed = true) {
+                io.mockk.every { scheme } returns android.content.ContentResolver.SCHEME_CONTENT
+                io.mockk.every { authority } returns "com.example.oemgallery.fileprovider"
+            }
+        val invalidTakenCursor =
+            io.mockk.mockk<android.database.Cursor>(relaxed = true) {
+                io.mockk.every { moveToFirst() } returns true
+                io.mockk.every { getColumnIndex(android.provider.MediaStore.Video.Media.DATE_TAKEN) } returns 0
+                io.mockk.every { isNull(0) } returns false
+                io.mockk.every { getLong(0) } returns -2_082_844_800_000L // 1904-01-01
+            }
+        val resolver =
+            io.mockk.mockk<android.content.ContentResolver>(relaxed = true) {
+                io.mockk.every {
+                    query(shareUri, match { it.contentEquals(arrayOf(android.provider.MediaStore.Video.Media.DATE_TAKEN)) }, null, null, null)
+                } returns invalidTakenCursor
+            }
+        val context =
+            io.mockk.mockk<android.content.Context>(relaxed = true) {
+                io.mockk.every { contentResolver } returns resolver
+            }
+
+        assertNull(MetadataExtractor.queryContentResolverCreationDate(context, shareUri))
+        io.mockk.verify(exactly = 0) {
+            resolver.query(shareUri, match { it.contentEquals(arrayOf(android.provider.MediaStore.MediaColumns.DATE_MODIFIED)) }, any(), any(), any())
+        }
+        io.mockk.verify(exactly = 0) {
+            resolver.query(shareUri, match { it.contentEquals(arrayOf(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED)) }, any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `normalizeProviderTimestampMillis handles seconds millis and invalid sentinels`() {
+        assertEquals(1_773_577_845_000L, MetadataExtractor.normalizeProviderTimestampMillis(1_773_577_845_000L, defaultInSeconds = false))
+        assertEquals(1_773_577_845_000L, MetadataExtractor.normalizeProviderTimestampMillis(1_773_577_845L, defaultInSeconds = true))
+        assertEquals(1_773_577_845_000L, MetadataExtractor.normalizeProviderTimestampMillis(1_773_577_845L, defaultInSeconds = false))
+        assertEquals(1_773_577_845_000L, MetadataExtractor.normalizeProviderTimestampMillis(1_773_577_845_000L, defaultInSeconds = true))
+        assertNull(MetadataExtractor.normalizeProviderTimestampMillis(0L, defaultInSeconds = false))
+        assertNull(MetadataExtractor.normalizeProviderTimestampMillis(-2_082_844_800_000L, defaultInSeconds = false))
+        assertNull(MetadataExtractor.normalizeProviderTimestampMillis(1_000L, defaultInSeconds = false))
+    }
 }

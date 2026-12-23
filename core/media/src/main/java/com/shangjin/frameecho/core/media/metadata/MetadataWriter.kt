@@ -55,13 +55,18 @@ object MetadataWriter {
         exif: ExifInterface,
         metadata: VideoMetadata,
     ) {
-        // Date/Time
+        // Date/Time (ignore unset epoch sentinels such as 1904-01-01 / 1970-01-01)
         metadata.dateTime?.let { dateTime ->
-            val exifDate = DateTimeUtils.convertToExif(dateTime)
+            val exifDate = DateTimeUtils.convertCreationDateToExif(dateTime)
             exifDate?.let {
                 exif.setAttribute(ExifInterface.TAG_DATETIME, it)
                 exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, it)
                 exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, it)
+                DateTimeUtils.extractCreationDateExifOffset(dateTime)?.let { offset ->
+                    exif.setAttribute(ExifInterface.TAG_OFFSET_TIME, offset)
+                    exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, offset)
+                    exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_DIGITIZED, offset)
+                }
             }
         }
 

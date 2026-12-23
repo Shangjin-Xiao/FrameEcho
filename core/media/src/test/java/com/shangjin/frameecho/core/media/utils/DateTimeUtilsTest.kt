@@ -123,4 +123,76 @@ class DateTimeUtilsTest {
         val elapsedTimeMs = (System.nanoTime() - startTime) / 1_000_000.0
         println("BENCHMARK_RESULT: Total time for ${iterations * testInputs.size} operations: $elapsedTimeMs ms")
     }
+
+    @Test
+    fun normalizeToIso_supportsCompactWithoutMillisNegativeOffsetsSpaceOffsetsAndExif() {
+        val testCases =
+            mapOf(
+                "20231027T103000Z" to "2023-10-27T10:30:00Z",
+                "20231027T103000+0800" to "2023-10-27T10:30:00+08:00",
+                "20231027T103000+08:00" to "2023-10-27T10:30:00+08:00",
+                "20231027T103000.500-0500" to "2023-10-27T10:30:00-05:00",
+                "20231027T103000-0500" to "2023-10-27T10:30:00-05:00",
+                "20231027T103000.500" to "2023-10-27T10:30:00",
+                "2023-10-27 10:30:00Z" to "2023-10-27T10:30:00Z",
+                "2023-10-27 18:30:00+08:00" to "2023-10-27T18:30:00+08:00",
+                "2023:10:27 10:30:00" to "2023-10-27T10:30:00",
+                "2023-10-27" to "2023-10-27T00:00:00",
+            )
+
+        for ((input, expected) in testCases) {
+            assertEquals("Failed for input: $input", expected, DateTimeUtils.normalizeToIso(input))
+        }
+    }
+
+    @Test
+    fun creationDateHelpers_rejectMp4AndUnixEpochSentinelsAcrossTimezones() {
+        val sentinels =
+            listOf(
+                null,
+                "",
+                "   ",
+                "invalid",
+                "0000:00:00 00:00:00",
+                "19040101T000000.000Z",
+                "19040101T000000Z",
+                "1904-01-01T00:00:00Z",
+                "1904-01-01T05:00:00",
+                "1903-12-31T19:00:00",
+                "1904-01-01T00:02:15Z",
+                "1970-01-01T00:00:00Z",
+                "1970-01-01T00:00:00",
+                "1970-01-01T08:00:00+08:00",
+                "19700101T000000.000Z",
+            )
+
+        for (zoneId in listOf("UTC", "Asia/Shanghai", "Asia/Karachi", "America/New_York")) {
+            TimeZone.setDefault(TimeZone.getTimeZone(zoneId))
+            for (sentinel in sentinels) {
+                assertNull("normalizeCreationDate should reject $sentinel in $zoneId", DateTimeUtils.normalizeCreationDate(sentinel))
+                assertNull("convertCreationDateToExif should reject $sentinel in $zoneId", DateTimeUtils.convertCreationDateToExif(sentinel))
+                assertNull("parseValidCreationMillis should reject $sentinel in $zoneId", DateTimeUtils.parseValidCreationMillis(sentinel))
+                assertNull("extractCreationDateExifOffset should reject $sentinel in $zoneId", DateTimeUtils.extractCreationDateExifOffset(sentinel))
+            }
+        }
+    }
+
+    @Test
+    fun creationDateHelpers_acceptValidDatesAndFormatOffsets() {
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"))
+        assertEquals("2026-07-15T14:30:45Z", DateTimeUtils.normalizeCreationDate("20260715T143045.000Z"))
+        assertEquals("2026:07:15 22:30:45", DateTimeUtils.convertCreationDateToExif("2026-07-15T14:30:45Z"))
+        assertEquals("+08:00", DateTimeUtils.extractCreationDateExifOffset("2026-07-15T14:30:45Z"))
+        assertNull(DateTimeUtils.extractCreationDateExifOffset("2026-07-15T14:30:45"))
+
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+        assertEquals("+00:00", DateTimeUtils.extractCreationDateExifOffset("2026-07-15T14:30:45Z"))
+
+        TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"))
+        assertEquals("-04:00", DateTimeUtils.extractCreationDateExifOffset("2026-07-15T14:30:45Z"))
+
+        assertNull(DateTimeUtils.formatEpochMillisToIso(0L))
+        assertNull(DateTimeUtils.formatEpochMillisToIso(-2_082_844_800_000L))
+        assertEquals("2023-10-27T10:30:00Z", DateTimeUtils.formatEpochMillisToIso(1_698_402_600_000L))
+    }
 }

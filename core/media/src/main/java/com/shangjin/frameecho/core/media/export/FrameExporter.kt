@@ -204,7 +204,12 @@ class FrameExporter internal constructor(
 
                 checkCancellation()
                 // Save to MediaStore or custom directory (scoped storage compatible)
-                val dateTakenMs = frame.metadata.dateTime?.let { DateTimeUtils.parseToMillis(it) }
+                val dateTakenMs =
+                    if (config.preserveMetadata) {
+                        frame.metadata.dateTime?.let { DateTimeUtils.parseValidCreationMillis(it) }
+                    } else {
+                        null
+                    }
                 val saveOutcome =
                     if (customExportTreeUri != null) {
                         saveStaticToCustomDirectory(
@@ -398,7 +403,12 @@ class FrameExporter internal constructor(
                     val presentationTimestampUs = capturedTimestampUs - clipResult.actualStartUs
 
                     // Step 3 & 4: Stream XMP-enriched primary JPEG + video clip directly to storage.
-                    val dateTakenMs = frame.metadata.dateTime?.let { DateTimeUtils.parseToMillis(it) }
+                    val dateTakenMs =
+                        if (config.preserveMetadata) {
+                            frame.metadata.dateTime?.let { DateTimeUtils.parseValidCreationMillis(it) }
+                        } else {
+                            null
+                        }
                     val savedUri =
                         if (customExportTreeUri != null) {
                             saveMotionPhotoToCustomDirectory(

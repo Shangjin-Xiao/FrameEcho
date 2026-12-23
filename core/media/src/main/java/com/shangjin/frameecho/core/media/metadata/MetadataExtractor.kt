@@ -1,10 +1,14 @@
 package com.shangjin.frameecho.core.media.metadata
 
+import android.content.ContentResolver
 import android.content.Context
+import android.database.Cursor
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import com.shangjin.frameecho.core.media.utils.DateTimeUtils
 import com.shangjin.frameecho.core.media.utils.ExifUtils
 import com.shangjin.frameecho.core.media.utils.LogUtils
@@ -17,9 +21,9 @@ import com.shangjin.frameecho.core.model.VideoMetadata
 /**
  * Extracts metadata from video files for lossless preservation in exported images.
  *
- * Uses both [MediaMetadataRetriever] and [MediaExtractor] to capture the fullest
- * possible set of original recording data:
- * - Creation date/time
+ * Uses [MediaMetadataRetriever], [MediaExtractor], and [ContentResolver] fallbacks to capture
+ * the fullest possible set of original recording data:
+ * - Creation date/time (validating against unset epoch sentinels like 1904-01-01 / 1970-01-01)
  * - GPS location (latitude, longitude, altitude)
  * - Device information (make, model)
  * - Camera settings (ISO, exposure time, f-number, focal length)
@@ -27,6 +31,10 @@ import com.shangjin.frameecho.core.model.VideoMetadata
  */
 object MetadataExtractor {
     private const val TAG = "MetadataExtractor"
+    private const val MEDIA_DOCUMENTS_AUTHORITY = "com.android.providers.media.documents"
+    private const val EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY = "com.android.externalstorage.documents"
+    private const val MIN_VALID_CREATION_EPOCH_SEC = DateTimeUtils.MIN_VALID_CREATION_EPOCH_MS / 1000L
+    private const val MAX_REASONABLE_EPOCH_SEC = 9_999_999_999L
 
     internal val KEYS_ISO = arrayOf("iso", "iso-speed", "iso_speed", "com.android.iso")
     internal val KEYS_EXPOSURE_TIME =
@@ -90,16 +98,27 @@ object MetadataExtractor {
             val format = mediaFormat ?: getVideoTrackFormat(context, videoUri)
 
             val base = extractFromRetriever(useRetriever, videoUri, format)
+            val baseWithDate =
+                if (base.dateTime == null) {
+                    val fallbackDate = queryContentResolverCreationDate(context, videoUri)
+                    if (fallbackDate != null) base.copy(dateTime = fallbackDate) else base
+                } else {
+                    base
+                }
 
             // Enrich with MediaExtractor track-level data (frame rate, codec, etc.)
             if (format != null) {
-                enrichWithTrackFormat(base, format)
+                enrichWithTrackFormat(baseWithDate, format)
             } else {
-                base
+                baseWithDate
             }
         } catch (e: Exception) {
             LogUtils.e(context, TAG, "Failed to extract metadata", e)
-            VideoMetadata(sourceFileName = videoUri.lastPathSegment)
+            val fallbackDate = queryContentResolverCreationDate(context, videoUri)
+            VideoMetadata(
+                dateTime = fallbackDate,
+                sourceFileName = videoUri.lastPathSegment,
+            )
         } finally {
             if (shouldRelease) {
                 try {
@@ -211,6 +230,136 @@ object MetadataExtractor {
             durationMs = duration,
             sourceFileName = videoUri.lastPathSegment,
         )
+    }
+
+    // ── ContentResolver creation-date fallback ──────────────────────────
+
+    /**
+     * Queries [ContentResolver] for a valid creation date when embedded container metadata is
+     * missing, unparseable, or an unset epoch sentinel (such as MP4 epoch zero `1904-01-01`).
+     *
+     * Priority:
+     * 1. `MediaStore.Video.Media.DATE_TAKEN` (`"datetaken"`) — supported by Android Photo Picker
+     *    (`PickVisualMedia`) and `MediaStore`.
+     * 2. For trusted local gallery/storage providers (`media`, `media.documents`,
+     *    `externalstorage.documents`), falls back to `DATE_MODIFIED` or `COLUMN_LAST_MODIFIED`
+     *    (the same timestamp gallery apps display when `DATE_TAKEN` is absent). Third-party
+     *    `FileProvider` URIs (e.g. share-sheet copies) deliberately skip modified-time fallback
+     *    so stripped media never receives a fabricated copy timestamp.
+     */
+    internal fun queryContentResolverCreationDate(
+        context: Context,
+        videoUri: Uri,
+    ): String? {
+        if (videoUri.scheme != ContentResolver.SCHEME_CONTENT) return null
+
+        queryTimestampColumn(
+            context = context,
+            uri = videoUri,
+            columnName = MediaStore.Video.Media.DATE_TAKEN,
+            defaultInSeconds = false,
+        )?.let { millis ->
+            return DateTimeUtils.formatEpochMillisToIso(millis)
+        }
+
+        val normalizedAuthority = videoUri.authority?.substringAfterLast('@') ?: return null
+        val fallbackColumn =
+            when (normalizedAuthority) {
+                MediaStore.AUTHORITY -> MediaStore.MediaColumns.DATE_MODIFIED to true
+                MEDIA_DOCUMENTS_AUTHORITY,
+                EXTERNAL_STORAGE_DOCUMENTS_AUTHORITY,
+                -> DocumentsContract.Document.COLUMN_LAST_MODIFIED to false
+                else -> return null
+            }
+
+        val fallbackMillis =
+            queryTimestampColumn(
+                context = context,
+                uri = videoUri,
+                columnName = fallbackColumn.first,
+                defaultInSeconds = fallbackColumn.second,
+            ) ?: return null
+
+        return DateTimeUtils.formatEpochMillisToIso(fallbackMillis)
+    }
+
+    private fun queryTimestampColumn(
+        context: Context,
+        uri: Uri,
+        columnName: String,
+        defaultInSeconds: Boolean,
+    ): Long? =
+        try {
+            val resolver = context.contentResolver ?: return null
+            resolver.query(uri, arrayOf(columnName), null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return null
+                readCursorTimestampMillis(
+                    cursor = cursor,
+                    columnIndex = cursor.getColumnIndex(columnName),
+                    defaultInSeconds = defaultInSeconds,
+                )
+            }
+        } catch (ignored: IllegalArgumentException) {
+            // Expected when a ContentProvider (e.g. Photo Picker or DocumentsProvider) does not
+            // expose the probed column name in its projection.
+            null
+        } catch (ignored: UnsupportedOperationException) {
+            // Expected on providers that do not support metadata queries.
+            null
+        } catch (e: Exception) {
+            LogUtils.w(context, TAG, "Failed to query $columnName from ContentResolver", e)
+            null
+        }
+
+    private fun readCursorTimestampMillis(
+        cursor: Cursor,
+        columnIndex: Int,
+        defaultInSeconds: Boolean,
+    ): Long? {
+        if (columnIndex < 0 || cursor.isNull(columnIndex)) return null
+        val numericValue =
+            try {
+                cursor.getLong(columnIndex)
+            } catch (ignored: Exception) {
+                // Provider may store the timestamp column as text rather than an integer.
+                null
+            }
+        if (numericValue != null && numericValue != 0L) {
+            return normalizeProviderTimestampMillis(numericValue, defaultInSeconds)
+        }
+        val stringValue =
+            try {
+                cursor.getString(columnIndex)
+            } catch (ignored: Exception) {
+                // Column cannot be coerced to text.
+                null
+            } ?: return null
+        stringValue.trim().toLongOrNull()?.let { parsedLong ->
+            return normalizeProviderTimestampMillis(parsedLong, defaultInSeconds)
+        }
+        return DateTimeUtils.parseValidCreationMillis(stringValue)
+    }
+
+    internal fun normalizeProviderTimestampMillis(
+        rawValue: Long,
+        defaultInSeconds: Boolean,
+    ): Long? {
+        if (rawValue <= 0L) return null
+        val candidateMillis =
+            if (defaultInSeconds) {
+                when {
+                    rawValue in MIN_VALID_CREATION_EPOCH_SEC..MAX_REASONABLE_EPOCH_SEC -> rawValue * 1000L
+                    DateTimeUtils.isValidCreationEpochMillis(rawValue) -> rawValue
+                    else -> return null
+                }
+            } else {
+                when {
+                    DateTimeUtils.isValidCreationEpochMillis(rawValue) -> rawValue
+                    rawValue in MIN_VALID_CREATION_EPOCH_SEC..MAX_REASONABLE_EPOCH_SEC -> rawValue * 1000L
+                    else -> return null
+                }
+            }
+        return candidateMillis.takeIf(DateTimeUtils::isValidCreationEpochMillis)
     }
 
     // ── MediaExtractor enrichment ───────────────────────────────────────
@@ -379,7 +528,7 @@ object MetadataExtractor {
 
     // ── Date/time normalisation ─────────────────────────────────────────
 
-    private fun normalizeDateTime(dateStr: String): String = DateTimeUtils.normalizeToIso(dateStr)
+    private fun normalizeDateTime(dateStr: String): String? = DateTimeUtils.normalizeCreationDate(dateStr)
 
     // ── Track format helpers ────────────────────────────────────────────
 

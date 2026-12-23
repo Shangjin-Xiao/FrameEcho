@@ -827,7 +827,7 @@ class FrameExtractor(
             val extracted = MetadataExtractor.extract(context, videoUri, null, format)
             synchronized(this@FrameExtractor) {
                 cachedMetadata?.takeIf { it.first == cacheKey }?.second ?: run {
-                    if (cacheGeneration.get() == startGeneration) {
+                    if (cacheGeneration.get() == startGeneration && isCacheableMetadata(extracted)) {
                         cachedMetadata = cacheKey to extracted
                     }
                     extracted
@@ -865,12 +865,21 @@ class FrameExtractor(
         val extracted = MetadataExtractor.extract(context, videoUri, retriever, mediaFormat)
         return synchronized(this) {
             cachedMetadata?.takeIf { it.first == cacheKey }?.second ?: run {
-                if (cacheGeneration.get() == startGeneration) {
+                if (cacheGeneration.get() == startGeneration && isCacheableMetadata(extracted)) {
                     cachedMetadata = cacheKey to extracted
                 }
                 extracted
             }
         }
+    }
+
+    private fun isCacheableMetadata(metadata: VideoMetadata): Boolean {
+        val hasDimensionsOrDuration =
+            metadata.videoWidth > 0 || metadata.videoHeight > 0 || metadata.durationMs > 0L
+        val hasDescriptiveFields =
+            metadata.dateTime != null || metadata.codec != null || metadata.make != null || metadata.model != null
+        val hasLocation = metadata.latitude != null && metadata.longitude != null
+        return hasDimensionsOrDuration || hasDescriptiveFields || hasLocation
     }
 
     private fun safeGetVideoTrackFormat(videoUri: Uri): MediaFormat? =

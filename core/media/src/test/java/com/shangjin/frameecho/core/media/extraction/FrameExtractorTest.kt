@@ -2388,4 +2388,50 @@ class FrameExtractorTest {
                 gpuConfigs.map { (it.targetWidth ?: 0) to (it.targetHeight ?: 0) },
             )
         }
+
+    @Test
+    fun `extractFrameWithInfo does not cache empty fallback metadata so subsequent capture recovers creation date`(): Unit =
+        runBlocking {
+            mockkObject(MetadataExtractor, ColorSpaceDetector)
+            val uri =
+                mockk<Uri> {
+                    every { this@mockk.toString() } returns "content://media/picker/0/transient_clip.mp4"
+                    every { lastPathSegment } returns "transient_clip.mp4"
+                }
+            val decodedBitmap =
+                mockk<Bitmap>(relaxed = true) {
+                    every { width } returns 1920
+                    every { height } returns 1080
+                }
+            val mediaFormat = mockk<MediaFormat>(relaxed = true)
+            every { anyConstructed<MediaMetadataRetriever>().setDataSource(any<Context>(), any<Uri>()) } returns Unit
+            every { anyConstructed<MediaMetadataRetriever>().getFrameAtTime(any(), any()) } returns decodedBitmap
+            every { anyConstructed<MediaMetadataRetriever>().release() } returns Unit
+
+            val emptyFallback = VideoMetadata(sourceFileName = "transient_clip.mp4")
+            val validMetadata =
+                VideoMetadata(
+                    dateTime = "2026-03-15T12:30:45Z",
+                    videoWidth = 1920,
+                    videoHeight = 1080,
+                    durationMs = 5_000L,
+                    sourceFileName = "transient_clip.mp4",
+                )
+            var calls = 0
+            every { MetadataExtractor.getVideoTrackFormat(context, uri) } returns mediaFormat
+            every { ColorSpaceDetector.detect(mediaFormat) } returns ColorSpaceInfo()
+            every { MetadataExtractor.extract(context, uri, any(), mediaFormat) } answers {
+                calls += 1
+                if (calls == 1) emptyFallback else validMetadata
+            }
+
+            val first = frameExtractor.extractFrameWithInfo(uri, 500_000L)!!
+            val second = frameExtractor.extractFrameWithInfo(uri, 1_000_000L)!!
+            val third = frameExtractor.extractFrameWithInfo(uri, 1_500_000L)!!
+
+            org.junit.Assert.assertNull(first.second.metadata.dateTime)
+            assertEquals("2026-03-15T12:30:45Z", second.second.metadata.dateTime)
+            assertEquals("2026-03-15T12:30:45Z", third.second.metadata.dateTime)
+            assertEquals("Empty fallback must not be cached; valid metadata must be cached", 2, calls)
+        }
 }

@@ -87,4 +87,43 @@ class MetadataWriterTest {
         assertTrue("Comment should contain truncated codec", comment.contains(expectedCodecPart))
         assertFalse("Comment should not contain full length codec", comment.contains("a".repeat(101)))
     }
+
+    @Test
+    fun `skips EXIF date tags for invalid MP4 and Unix epoch sentinels`() {
+        for (sentinel in listOf("1904-01-01T00:00:00Z", "19040101T000000.000Z", "1970-01-01T00:00:00Z", "invalid")) {
+            val exif = mockk<ExifInterface>(relaxed = true)
+            MetadataWriter.writeExifData(exif, VideoMetadata(dateTime = sentinel))
+
+            verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_DATETIME, any()) }
+            verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, any()) }
+            verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, any()) }
+            verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_OFFSET_TIME, any()) }
+            verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, any()) }
+            verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_DIGITIZED, any()) }
+        }
+    }
+
+    @Test
+    fun `writes EXIF date and offset tags for valid offset-bearing timestamps and omits offset for local timestamps`() {
+        val originalTz = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Shanghai"))
+
+            val offsetExif = mockk<ExifInterface>(relaxed = true)
+            MetadataWriter.writeExifData(offsetExif, VideoMetadata(dateTime = "2026-07-15T14:30:45Z"))
+            verify { offsetExif.setAttribute(ExifInterface.TAG_DATETIME, "2026:07:15 22:30:45") }
+            verify { offsetExif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, "2026:07:15 22:30:45") }
+            verify { offsetExif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, "2026:07:15 22:30:45") }
+            verify { offsetExif.setAttribute(ExifInterface.TAG_OFFSET_TIME, "+08:00") }
+            verify { offsetExif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "+08:00") }
+            verify { offsetExif.setAttribute(ExifInterface.TAG_OFFSET_TIME_DIGITIZED, "+08:00") }
+
+            val localExif = mockk<ExifInterface>(relaxed = true)
+            MetadataWriter.writeExifData(localExif, VideoMetadata(dateTime = "2026-07-15T14:30:45"))
+            verify { localExif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, "2026:07:15 14:30:45") }
+            verify(exactly = 0) { localExif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, any()) }
+        } finally {
+            java.util.TimeZone.setDefault(originalTz)
+        }
+    }
 }

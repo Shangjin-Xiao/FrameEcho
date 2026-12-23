@@ -5610,4 +5610,129 @@ class FrameExporterTest {
         } catch (ignored: Exception) {
             null
         }
+
+    @Test
+    fun `exportStaticFrame omits MediaStore DATE_TAKEN and EXIF dates for 1904 sentinel and when preserveMetadata is false`() =
+        runBlocking {
+            val rawJpeg = encodeSampleJpeg(320, 180, 1.0f)
+            val sentinelMeta = sampleVideoMetadata().copy(dateTime = "1904-01-01T00:00:00Z")
+            val validMeta = sampleVideoMetadata().copy(dateTime = "2026-07-15T14:30:45Z")
+
+            val putLongCalls = mutableListOf<Pair<String, Long>>()
+            mockkConstructor(ContentValues::class)
+            try {
+                every { anyConstructed<ContentValues>().put(any(), any<String>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Int>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Long>()) } answers {
+                    putLongCalls.add(firstArg<String>() to secondArg<Long>())
+                }
+                every { anyConstructed<ContentValues>().clear() } returns Unit
+
+                // Case 1: preserveMetadata = true with 1904 sentinel -> no DATE_TAKEN and no EXIF date tags
+                val sentinelFile = tempFolder.newFile("sentinel_1904.jpg")
+                val sentinelCache = tempFolder.newFolder("sentinel_1904_cache")
+                val sentinelResolver = mockk<ContentResolver>()
+                val sentinelUri = mockk<Uri> { every { this@mockk.toString() } returns "content://media/external/images/media/901" }
+                val sentinelContext =
+                    mockk<Context>(relaxed = true) {
+                        every { contentResolver } returns sentinelResolver
+                        every { cacheDir } returns sentinelCache
+                    }
+                every { sentinelResolver.insert(any(), any()) } returns sentinelUri
+                every { sentinelResolver.openOutputStream(sentinelUri) } answers { FileOutputStream(sentinelFile) }
+                every { sentinelResolver.update(sentinelUri, any(), null, null) } returns 1
+
+                val sentinelFrame =
+                    CapturedFrame(
+                        timestampUs = 0L,
+                        width = 320,
+                        height = 180,
+                        colorSpace = ColorSpaceInfo(),
+                        metadata = sentinelMeta,
+                    )
+                val sentinelResult =
+                    FrameExporter(sentinelContext, Build.VERSION_CODES.Q).exportStaticFrame(
+                        bitmap = mockSoftwareBitmap(320, 180, rawJpeg),
+                        frame = sentinelFrame,
+                        config = ExportConfig(format = ExportFormat.JPEG, quality = 95, preserveMetadata = true),
+                    ) as ExportResult.Success
+                assertTrue(sentinelResult.metadataPreserved)
+                assertTrue(
+                    "DATE_TAKEN must not be written for 1904 sentinel",
+                    putLongCalls.none { it.first == MediaStore.Images.Media.DATE_TAKEN },
+                )
+                val sentinelExif = ExifInterface(sentinelFile.absolutePath)
+                assertNull(sentinelExif.getAttribute(ExifInterface.TAG_DATETIME))
+                assertNull(sentinelExif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL))
+                assertNull(sentinelExif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED))
+
+                // Case 2: preserveMetadata = false with valid date -> DATE_TAKEN must not be written
+                putLongCalls.clear()
+                val disabledFile = tempFolder.newFile("disabled_meta.jpg")
+                val disabledCache = tempFolder.newFolder("disabled_meta_cache")
+                val disabledResolver = mockk<ContentResolver>()
+                val disabledUri = mockk<Uri> { every { this@mockk.toString() } returns "content://media/external/images/media/902" }
+                val disabledContext =
+                    mockk<Context>(relaxed = true) {
+                        every { contentResolver } returns disabledResolver
+                        every { cacheDir } returns disabledCache
+                    }
+                every { disabledResolver.insert(any(), any()) } returns disabledUri
+                every { disabledResolver.openOutputStream(disabledUri) } answers { FileOutputStream(disabledFile) }
+                every { disabledResolver.update(disabledUri, any(), null, null) } returns 1
+
+                val validFrame =
+                    CapturedFrame(
+                        timestampUs = 0L,
+                        width = 320,
+                        height = 180,
+                        colorSpace = ColorSpaceInfo(),
+                        metadata = validMeta,
+                    )
+                val disabledResult =
+                    FrameExporter(disabledContext, Build.VERSION_CODES.Q).exportStaticFrame(
+                        bitmap = mockSoftwareBitmap(320, 180, rawJpeg),
+                        frame = validFrame,
+                        config = ExportConfig(format = ExportFormat.JPEG, quality = 95, preserveMetadata = false),
+                    ) as ExportResult.Success
+                assertFalse(disabledResult.metadataPreserved)
+                assertTrue(
+                    "DATE_TAKEN must not be written when preserveMetadata is false",
+                    putLongCalls.none { it.first == MediaStore.Images.Media.DATE_TAKEN },
+                )
+
+                // Case 3: preserveMetadata = true with valid UTC date -> DATE_TAKEN and EXIF date + offset written
+                putLongCalls.clear()
+                val validFile = tempFolder.newFile("valid_meta.jpg")
+                val validCache = tempFolder.newFolder("valid_meta_cache")
+                val validResolver = mockk<ContentResolver>()
+                val validUri = mockk<Uri> { every { this@mockk.toString() } returns "content://media/external/images/media/903" }
+                val validContext =
+                    mockk<Context>(relaxed = true) {
+                        every { contentResolver } returns validResolver
+                        every { cacheDir } returns validCache
+                    }
+                every { validResolver.insert(any(), any()) } returns validUri
+                every { validResolver.openOutputStream(validUri) } answers { FileOutputStream(validFile) }
+                every { validResolver.update(validUri, any(), null, null) } returns 1
+
+                val validResult =
+                    FrameExporter(validContext, Build.VERSION_CODES.Q).exportStaticFrame(
+                        bitmap = mockSoftwareBitmap(320, 180, rawJpeg),
+                        frame = validFrame,
+                        config = ExportConfig(format = ExportFormat.JPEG, quality = 95, preserveMetadata = true),
+                    ) as ExportResult.Success
+                assertTrue(validResult.metadataPreserved)
+                val expectedEpochMs = 1_784_125_845_000L // 2026-07-15T14:30:45Z
+                assertTrue(
+                    "Expected DATE_TAKEN=$expectedEpochMs, got $putLongCalls",
+                    putLongCalls.any { it.first == MediaStore.Images.Media.DATE_TAKEN && it.second == expectedEpochMs },
+                )
+                val validExif = ExifInterface(validFile.absolutePath)
+                assertNotNull(validExif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL))
+                assertNotNull(validExif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL))
+            } finally {
+                unmockkConstructor(ContentValues::class)
+            }
+        }
 }
