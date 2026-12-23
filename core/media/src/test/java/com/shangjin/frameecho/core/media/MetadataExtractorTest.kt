@@ -363,4 +363,43 @@ class MetadataExtractorTest {
         assertNull(MetadataExtractor.normalizeProviderTimestampMillis(-2_082_844_800_000L, defaultInSeconds = false))
         assertNull(MetadataExtractor.normalizeProviderTimestampMillis(1_000L, defaultInSeconds = false))
     }
+
+    @Test(expected = kotlinx.coroutines.CancellationException::class)
+    fun `queryContentResolverCreationDate rethrows CancellationException`() {
+        val uri =
+            io.mockk.mockk<android.net.Uri>(relaxed = true) {
+                io.mockk.every { scheme } returns android.content.ContentResolver.SCHEME_CONTENT
+                io.mockk.every { authority } returns android.provider.MediaStore.AUTHORITY
+            }
+        val resolver =
+            io.mockk.mockk<android.content.ContentResolver>(relaxed = true) {
+                io.mockk.every {
+                    query(uri, any(), null, null, null)
+                } throws kotlinx.coroutines.CancellationException("cancelled")
+            }
+        val context =
+            io.mockk.mockk<android.content.Context>(relaxed = true) {
+                io.mockk.every { contentResolver } returns resolver
+            }
+
+        MetadataExtractor.queryContentResolverCreationDate(context, uri)
+    }
+
+    @Test(expected = kotlinx.coroutines.CancellationException::class)
+    fun `extract rethrows CancellationException from retriever`() {
+        val uri =
+            io.mockk.mockk<android.net.Uri>(relaxed = true) {
+                io.mockk.every { scheme } returns android.content.ContentResolver.SCHEME_CONTENT
+            }
+        val retriever =
+            io.mockk.mockk<android.media.MediaMetadataRetriever>(relaxed = true) {
+                io.mockk.every {
+                    extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DATE)
+                } throws kotlinx.coroutines.CancellationException("cancelled")
+            }
+        val context = io.mockk.mockk<android.content.Context>(relaxed = true)
+        val mediaFormat = io.mockk.mockk<android.media.MediaFormat>(relaxed = true)
+
+        MetadataExtractor.extract(context, uri, retriever, mediaFormat = mediaFormat)
+    }
 }

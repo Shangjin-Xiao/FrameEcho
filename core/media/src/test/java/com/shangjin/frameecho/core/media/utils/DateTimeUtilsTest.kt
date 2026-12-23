@@ -195,4 +195,39 @@ class DateTimeUtilsTest {
         assertNull(DateTimeUtils.formatEpochMillisToIso(-2_082_844_800_000L))
         assertEquals("2023-10-27T10:30:00Z", DateTimeUtils.formatEpochMillisToIso(1_698_402_600_000L))
     }
+
+    @Test
+    fun parseAndCreationHelpers_rejectInvalidCalendarDatesAndAcceptLeapDayAndVariants() {
+        val invalidDates =
+            listOf(
+                "2023-02-29",
+                "2023-02-29T12:00:00",
+                "2023-02-29T12:00:00Z",
+                "20230229T120000Z",
+                "2024-02-30",
+                "2026-04-31T10:00:00Z",
+                "2026-03-15 24:00:00",
+            )
+        for (input in invalidDates) {
+            assertNull("Expected null for invalid calendar date: $input", DateTimeUtils.parseToMillis(input))
+            assertNull("Expected null from normalizeCreationDate for: $input", DateTimeUtils.normalizeCreationDate(input))
+            assertNull("Expected null from convertCreationDateToExif for: $input", DateTimeUtils.convertCreationDateToExif(input))
+        }
+
+        assertEquals("2024-02-29T00:00:00", DateTimeUtils.normalizeCreationDate("2024-02-29"))
+        assertEquals("2024-02-29T12:00:00Z", DateTimeUtils.normalizeCreationDate("2024-02-29T12:00:00Z"))
+        assertEquals("2026-03-15T12:30:45Z", DateTimeUtils.normalizeCreationDate("2026-03-15t12:30:45z"))
+        assertEquals("2026-03-15T12:30:45Z", DateTimeUtils.normalizeCreationDate("20260315t123045z"))
+        assertEquals("2026-03-15T12:30:45Z", DateTimeUtils.normalizeCreationDate("2026-03-15 12:30:45z"))
+        assertEquals("2026-03-15T12:30:45", DateTimeUtils.normalizeCreationDate("2026-03-15 12:30:45.500"))
+    }
+
+    @Test
+    fun exifHelpers_rejectFiveDigitYearAfterTimezoneConversion() {
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"))
+        assertNull(DateTimeUtils.convertCreationDateToExif("9999-12-31T16:00:00Z"))
+        assertNull(DateTimeUtils.extractCreationDateExifOffset("9999-12-31T16:00:00Z"))
+        assertEquals("9999:12:31 23:59:59", DateTimeUtils.convertCreationDateToExif("9999-12-31T15:59:59Z"))
+        assertEquals("+08:00", DateTimeUtils.extractCreationDateExifOffset("9999-12-31T15:59:59Z"))
+    }
 }

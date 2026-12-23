@@ -2408,7 +2408,11 @@ class FrameExtractorTest {
             every { anyConstructed<MediaMetadataRetriever>().getFrameAtTime(any(), any()) } returns decodedBitmap
             every { anyConstructed<MediaMetadataRetriever>().release() } returns Unit
 
-            val emptyFallback = VideoMetadata(sourceFileName = "transient_clip.mp4")
+            val dateOnlyFallback =
+                VideoMetadata(
+                    dateTime = "2026-03-15T12:30:45Z",
+                    sourceFileName = "transient_clip.mp4",
+                )
             val validMetadata =
                 VideoMetadata(
                     dateTime = "2026-03-15T12:30:45Z",
@@ -2422,16 +2426,16 @@ class FrameExtractorTest {
             every { ColorSpaceDetector.detect(mediaFormat) } returns ColorSpaceInfo()
             every { MetadataExtractor.extract(context, uri, any(), mediaFormat) } answers {
                 calls += 1
-                if (calls == 1) emptyFallback else validMetadata
+                if (calls == 1) dateOnlyFallback else validMetadata
             }
 
             val first = frameExtractor.extractFrameWithInfo(uri, 500_000L)!!
             val second = frameExtractor.extractFrameWithInfo(uri, 1_000_000L)!!
             val third = frameExtractor.extractFrameWithInfo(uri, 1_500_000L)!!
 
-            org.junit.Assert.assertNull(first.second.metadata.dateTime)
-            assertEquals("2026-03-15T12:30:45Z", second.second.metadata.dateTime)
-            assertEquals("2026-03-15T12:30:45Z", third.second.metadata.dateTime)
-            assertEquals("Empty fallback must not be cached; valid metadata must be cached", 2, calls)
+            assertEquals(0, first.second.metadata.videoWidth)
+            assertEquals(1920, second.second.metadata.videoWidth)
+            assertEquals(1920, third.second.metadata.videoWidth)
+            assertEquals("Date-only fallback must not be cached; valid metadata must be cached", 2, calls)
         }
 }

@@ -17,6 +17,7 @@ import com.shangjin.frameecho.core.media.utils.getIntegerSafe
 import com.shangjin.frameecho.core.media.utils.getLongOrNullSafe
 import com.shangjin.frameecho.core.media.utils.getStringOrNullSafe
 import com.shangjin.frameecho.core.model.VideoMetadata
+import kotlinx.coroutines.CancellationException
 
 /**
  * Extracts metadata from video files for lossless preservation in exported images.
@@ -112,6 +113,8 @@ object MetadataExtractor {
             } else {
                 baseWithDate
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             LogUtils.e(context, TAG, "Failed to extract metadata", e)
             val fallbackDate = queryContentResolverCreationDate(context, videoUri)
@@ -306,6 +309,8 @@ object MetadataExtractor {
         } catch (ignored: UnsupportedOperationException) {
             // Expected on providers that do not support metadata queries.
             null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             LogUtils.w(context, TAG, "Failed to query $columnName from ContentResolver", e)
             null
@@ -320,6 +325,8 @@ object MetadataExtractor {
         val numericValue =
             try {
                 cursor.getLong(columnIndex)
+            } catch (e: CancellationException) {
+                throw e
             } catch (ignored: Exception) {
                 // Provider may store the timestamp column as text rather than an integer.
                 null
@@ -330,6 +337,8 @@ object MetadataExtractor {
         val stringValue =
             try {
                 cursor.getString(columnIndex)
+            } catch (e: CancellationException) {
+                throw e
             } catch (ignored: Exception) {
                 // Column cannot be coerced to text.
                 null

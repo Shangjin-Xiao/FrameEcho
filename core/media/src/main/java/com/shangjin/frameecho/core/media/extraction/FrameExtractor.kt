@@ -876,10 +876,11 @@ class FrameExtractor(
     private fun isCacheableMetadata(metadata: VideoMetadata): Boolean {
         val hasDimensionsOrDuration =
             metadata.videoWidth > 0 || metadata.videoHeight > 0 || metadata.durationMs > 0L
-        val hasDescriptiveFields =
-            metadata.dateTime != null || metadata.codec != null || metadata.make != null || metadata.model != null
+        // Exclude dateTime alone so a failure-path ContentResolver date fallback cannot poison the session cache.
+        val hasMediaDetails =
+            metadata.codec != null || metadata.make != null || metadata.model != null
         val hasLocation = metadata.latitude != null && metadata.longitude != null
-        return hasDimensionsOrDuration || hasDescriptiveFields || hasLocation
+        return hasDimensionsOrDuration || hasMediaDetails || hasLocation
     }
 
     private fun safeGetVideoTrackFormat(videoUri: Uri): MediaFormat? =

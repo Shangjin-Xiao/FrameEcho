@@ -9,6 +9,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeFormatterBuilder
 import java.time.format.DateTimeParseException
+import java.time.format.ResolverStyle
 import java.time.temporal.ChronoField
 import java.util.Locale
 import kotlin.math.abs
@@ -30,12 +31,25 @@ object DateTimeUtils {
      */
     internal const val MAX_VALID_CREATION_EPOCH_MS: Long = 253_402_300_799_999L
 
+    private const val MAX_EXIF_YEAR: Int = 9999
+
     private val systemZone: ZoneId
         get() = ZoneId.systemDefault()
 
     private val ISO_LOCAL_OUT_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
     private val ISO_OFFSET_OUT_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
     private val EXIF_OUT_FORMATTER = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss", Locale.US)
+
+    private fun buildStrictFormatter(
+        pattern: String,
+        caseInsensitive: Boolean = false,
+    ): DateTimeFormatter =
+        DateTimeFormatterBuilder()
+            .apply {
+                if (caseInsensitive) parseCaseInsensitive()
+            }.appendPattern(pattern)
+            .toFormatter(Locale.US)
+            .withResolverStyle(ResolverStyle.STRICT)
 
     private fun buildOffsetFormatter(
         basePattern: String,
@@ -49,34 +63,37 @@ object DateTimeUtils {
             .optionalEnd()
             .appendPattern(offsetPattern)
             .toFormatter(Locale.US)
+            .withResolverStyle(ResolverStyle.STRICT)
 
     private fun buildLocalFractionFormatter(basePattern: String): DateTimeFormatter =
         DateTimeFormatterBuilder()
+            .parseCaseInsensitive()
             .appendPattern(basePattern)
             .optionalStart()
             .appendFraction(ChronoField.NANO_OF_SECOND, 1, 9, true)
             .optionalEnd()
             .toFormatter(Locale.US)
+            .withResolverStyle(ResolverStyle.STRICT)
 
     // Offset/Z-aware input formats
-    private val FMT_COMPACT_OFFSET_X = buildOffsetFormatter("yyyyMMdd'T'HHmmss", "X")
-    private val FMT_COMPACT_OFFSET_XXX = buildOffsetFormatter("yyyyMMdd'T'HHmmss", "XXX")
-    private val FMT_ISO_SECONDS_X = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssX", Locale.US)
-    private val FMT_ISO_OFFSET_NO_COLON = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US)
-    private val FMT_ISO_MILLIS_OFFSET_NO_COLON = buildOffsetFormatter("yyyy-MM-dd'T'HH:mm:ss", "Z")
-    private val FMT_SPACE_OFFSET_X = buildOffsetFormatter("yyyy-MM-dd HH:mm:ss", "X")
-    private val FMT_SPACE_OFFSET_XXX = buildOffsetFormatter("yyyy-MM-dd HH:mm:ss", "XXX")
+    private val FMT_COMPACT_OFFSET_X = buildOffsetFormatter("uuuuMMdd'T'HHmmss", "X")
+    private val FMT_COMPACT_OFFSET_XXX = buildOffsetFormatter("uuuuMMdd'T'HHmmss", "XXX")
+    private val FMT_ISO_SECONDS_X = buildStrictFormatter("uuuu-MM-dd'T'HH:mm:ssX", caseInsensitive = true)
+    private val FMT_ISO_OFFSET_NO_COLON = buildStrictFormatter("uuuu-MM-dd'T'HH:mm:ssZ", caseInsensitive = true)
+    private val FMT_ISO_MILLIS_OFFSET_NO_COLON = buildOffsetFormatter("uuuu-MM-dd'T'HH:mm:ss", "Z")
+    private val FMT_SPACE_OFFSET_X = buildOffsetFormatter("uuuu-MM-dd HH:mm:ss", "X")
+    private val FMT_SPACE_OFFSET_XXX = buildOffsetFormatter("uuuu-MM-dd HH:mm:ss", "XXX")
 
     // Local (no offset) input formats
-    private val FMT_COMPACT_LOCAL = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss", Locale.US)
-    private val FMT_COMPACT_MILLIS_LOCAL = buildLocalFractionFormatter("yyyyMMdd'T'HHmmss")
-    private val FMT_ISO_LOCAL = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
-    private val FMT_ISO_MILLIS_LOCAL = buildLocalFractionFormatter("yyyy-MM-dd'T'HH:mm:ss")
-    private val FMT_SPACE_SEP_DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US)
-    private val FMT_EXIF_DATE_TIME = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss", Locale.US)
-    private val FMT_COMPACT_NO_T = DateTimeFormatter.ofPattern("yyyyMMddHHmmss", Locale.US)
-    private val FMT_SPACE_SEP_LOCAL = DateTimeFormatter.ofPattern("yyyy MM dd", Locale.US)
-    private val FMT_ISO_DATE_ONLY = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.US)
+    private val FMT_COMPACT_LOCAL = buildStrictFormatter("uuuuMMdd'T'HHmmss", caseInsensitive = true)
+    private val FMT_COMPACT_MILLIS_LOCAL = buildLocalFractionFormatter("uuuuMMdd'T'HHmmss")
+    private val FMT_ISO_LOCAL = buildStrictFormatter("uuuu-MM-dd'T'HH:mm:ss", caseInsensitive = true)
+    private val FMT_ISO_MILLIS_LOCAL = buildLocalFractionFormatter("uuuu-MM-dd'T'HH:mm:ss")
+    private val FMT_SPACE_SEP_DATE_TIME = buildLocalFractionFormatter("uuuu-MM-dd HH:mm:ss")
+    private val FMT_EXIF_DATE_TIME = buildStrictFormatter("uuuu:MM:dd HH:mm:ss")
+    private val FMT_COMPACT_NO_T = buildStrictFormatter("uuuuMMddHHmmss")
+    private val FMT_SPACE_SEP_LOCAL = buildStrictFormatter("uuuu MM dd")
+    private val FMT_ISO_DATE_ONLY = buildStrictFormatter("uuuu-MM-dd")
 
     private val FORMATTERS_OFFSET_COMPACT = listOf(FMT_COMPACT_OFFSET_X, FMT_COMPACT_OFFSET_XXX)
     private val FORMATTERS_OFFSET_ISO_MILLIS =
@@ -137,7 +154,9 @@ object DateTimeUtils {
         if (dateStr.isNullOrBlank()) return null
         val parsed = parseDateTime(dateStr) ?: return null
         if (!isValidCreationEpochMillis(parsedToEpochMillis(parsed))) return null
-        return formatParsedToExif(parsed)
+        val localDateTime = toExifLocalDateTime(parsed)
+        if (localDateTime.year > MAX_EXIF_YEAR) return null
+        return EXIF_OUT_FORMATTER.format(localDateTime)
     }
 
     /**
@@ -151,6 +170,7 @@ object DateTimeUtils {
         if (parsed !is ParsedDateTime.Offset) return null
         if (!isValidCreationEpochMillis(parsed.value.toInstant().toEpochMilli())) return null
         val zoned = parsed.value.atZoneSameInstant(systemZone)
+        if (zoned.year > MAX_EXIF_YEAR) return null
         return formatExifOffset(zoned.offset)
     }
 
@@ -222,23 +242,23 @@ object DateTimeUtils {
             is ParsedDateTime.DateOnly -> ISO_LOCAL_OUT_FORMATTER.format(parsed.value.atStartOfDay())
         }
 
-    private fun formatParsedToExif(parsed: ParsedDateTime): String =
+    private fun toExifLocalDateTime(parsed: ParsedDateTime): LocalDateTime =
         when (parsed) {
-            is ParsedDateTime.Offset ->
-                EXIF_OUT_FORMATTER.format(
-                    parsed.value.atZoneSameInstant(systemZone).toLocalDateTime(),
-                )
-            is ParsedDateTime.Local -> EXIF_OUT_FORMATTER.format(parsed.value)
-            is ParsedDateTime.DateOnly -> EXIF_OUT_FORMATTER.format(parsed.value.atStartOfDay())
+            is ParsedDateTime.Offset -> parsed.value.atZoneSameInstant(systemZone).toLocalDateTime()
+            is ParsedDateTime.Local -> parsed.value
+            is ParsedDateTime.DateOnly -> parsed.value.atStartOfDay()
         }
+
+    private fun formatParsedToExif(parsed: ParsedDateTime): String = EXIF_OUT_FORMATTER.format(toExifLocalDateTime(parsed))
 
     private fun parseDateTime(dateStr: String): ParsedDateTime? {
         val trimmed = dateStr.trim()
         if (trimmed.isEmpty()) return null
 
-        parseOffsetDateTime(trimmed)?.let { return ParsedDateTime.Offset(it) }
-        parseLocalDateTime(trimmed)?.let { return ParsedDateTime.Local(it) }
-        parseLocalDate(trimmed)?.let { return ParsedDateTime.DateOnly(it) }
+        val normalized = trimmed.replace('t', 'T').replace('z', 'Z')
+        parseOffsetDateTime(normalized)?.let { return ParsedDateTime.Offset(it) }
+        parseLocalDateTime(normalized)?.let { return ParsedDateTime.Local(it) }
+        parseLocalDate(normalized)?.let { return ParsedDateTime.DateOnly(it) }
         return null
     }
 
