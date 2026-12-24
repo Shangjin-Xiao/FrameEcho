@@ -11,6 +11,7 @@ import java.time.format.DateTimeFormatterBuilder
 import java.time.format.DateTimeParseException
 import java.time.format.ResolverStyle
 import java.time.temporal.ChronoField
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
 
@@ -36,8 +37,16 @@ object DateTimeUtils {
     private val systemZone: ZoneId
         get() = ZoneId.systemDefault()
 
+    internal data class ExifDateTimeParts(
+        val dateTime: String,
+        val subSec: String,
+        val offset: String?,
+    )
+
     private val ISO_LOCAL_OUT_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
+    private val ISO_LOCAL_MILLIS_OUT_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US)
     private val ISO_OFFSET_OUT_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US)
+    private val ISO_OFFSET_MILLIS_OUT_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.US)
     private val EXIF_OUT_FORMATTER = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss", Locale.US)
 
     private fun buildStrictFormatter(
@@ -147,32 +156,78 @@ object DateTimeUtils {
     }
 
     /**
-     * Converts a valid media creation date string to EXIF format (`yyyy:MM:dd HH:mm:ss`).
-     * Returns null if parsing fails or the timestamp is an invalid epoch sentinel.
+     * Adds a non-negative playback offset in microseconds to a valid creation date string,
+     * preserving its original timezone offset (if any) and millisecond precision.
+     * Returns null if [dateStr] is blank, unparseable, an invalid epoch sentinel, or overflows
+     * the valid EXIF/creation timestamp range.
      */
-    fun convertCreationDateToExif(dateStr: String?): String? {
+    fun addOffsetToCreationDate(
+        dateStr: String?,
+        offsetUs: Long,
+    ): String? {
+        if (dateStr.isNullOrBlank()) return null
+        val parsed = parseDateTime(dateStr) ?: return null
+        val baseEpochMs = parsedToEpochMillis(parsed)
+        if (!isValidCreationEpochMillis(baseEpochMs)) return null
+        val clampedOffsetUs = maxOf(0L, offsetUs)
+        if (clampedOffsetUs / 1000L > MAX_VALID_CREATION_EPOCH_MS - baseEpochMs) return null
+        val adjusted =
+            when (parsed) {
+                is ParsedDateTime.Offset -> ParsedDateTime.Offset(parsed.value.plus(clampedOffsetUs, ChronoUnit.MICROS))
+                is ParsedDateTime.Local -> ParsedDateTime.Local(parsed.value.plus(clampedOffsetUs, ChronoUnit.MICROS))
+                is ParsedDateTime.DateOnly ->
+                    ParsedDateTime.Local(parsed.value.atStartOfDay().plus(clampedOffsetUs, ChronoUnit.MICROS))
+            }
+        if (!isValidCreationEpochMillis(parsedToEpochMillis(adjusted))) return null
+        if (toExifLocalDateTime(adjusted).year > MAX_EXIF_YEAR) return null
+        return formatParsedToIso(adjusted)
+    }
+
+    /**
+     * Resolves all EXIF 2.31 date/time components (`DateTime*`, 3-digit `SubSecTime*`, and
+     * original `OffsetTime*` when present) from a valid creation date string in a single parse pass.
+     *
+     * Offset-bearing inputs preserve their original wall-clock time and UTC offset (`Z` as `+00:00`).
+     * Local/date-only inputs keep their wall-clock time and omit the offset (`null`).
+     */
+    internal fun resolveCreationDateExifParts(dateStr: String?): ExifDateTimeParts? {
         if (dateStr.isNullOrBlank()) return null
         val parsed = parseDateTime(dateStr) ?: return null
         if (!isValidCreationEpochMillis(parsedToEpochMillis(parsed))) return null
         val localDateTime = toExifLocalDateTime(parsed)
         if (localDateTime.year > MAX_EXIF_YEAR) return null
-        return EXIF_OUT_FORMATTER.format(localDateTime)
+        val offset =
+            if (parsed is ParsedDateTime.Offset) {
+                formatExifOffset(parsed.value.offset)
+            } else {
+                null
+            }
+        return ExifDateTimeParts(
+            dateTime = EXIF_OUT_FORMATTER.format(localDateTime),
+            subSec = formatExifSubSec(localDateTime.nano),
+            offset = offset,
+        )
     }
 
     /**
-     * Extracts the EXIF 2.31 `OffsetTime` (`±HH:MM`) corresponding to the local timestamp
-     * produced by [convertCreationDateToExif] when [dateStr] carries an explicit UTC offset.
+     * Converts a valid media creation date string to EXIF format (`yyyy:MM:dd HH:mm:ss`).
+     * Preserves the original wall-clock time for offset-bearing timestamps.
+     * Returns null if parsing fails or the timestamp is an invalid epoch sentinel.
+     */
+    fun convertCreationDateToExif(dateStr: String?): String? = resolveCreationDateExifParts(dateStr)?.dateTime
+
+    /**
+     * Extracts the 3-digit millisecond `SubSecTime` string (`000`..`999`) for a valid creation date.
+     * Returns null if parsing fails or the timestamp is an invalid epoch sentinel.
+     */
+    fun extractCreationDateExifSubSec(dateStr: String?): String? = resolveCreationDateExifParts(dateStr)?.subSec
+
+    /**
+     * Extracts the EXIF 2.31 `OffsetTime` (`±HH:MM`, with UTC formatted as `+00:00`) corresponding
+     * to the original UTC offset when [dateStr] carries an explicit offset.
      * Returns null for local/date-only inputs or invalid/sentinel timestamps.
      */
-    fun extractCreationDateExifOffset(dateStr: String?): String? {
-        if (dateStr.isNullOrBlank()) return null
-        val parsed = parseDateTime(dateStr) ?: return null
-        if (parsed !is ParsedDateTime.Offset) return null
-        if (!isValidCreationEpochMillis(parsed.value.toInstant().toEpochMilli())) return null
-        val zoned = parsed.value.atZoneSameInstant(systemZone)
-        if (zoned.year > MAX_EXIF_YEAR) return null
-        return formatExifOffset(zoned.offset)
-    }
+    fun extractCreationDateExifOffset(dateStr: String?): String? = resolveCreationDateExifParts(dateStr)?.offset
 
     /**
      * Normalizes a date string to ISO 8601 format.
@@ -238,13 +293,13 @@ object DateTimeUtils {
     private fun formatParsedToIso(parsed: ParsedDateTime): String =
         when (parsed) {
             is ParsedDateTime.Offset -> formatOffsetIso(parsed.value)
-            is ParsedDateTime.Local -> ISO_LOCAL_OUT_FORMATTER.format(parsed.value)
+            is ParsedDateTime.Local -> formatLocalIso(parsed.value)
             is ParsedDateTime.DateOnly -> ISO_LOCAL_OUT_FORMATTER.format(parsed.value.atStartOfDay())
         }
 
     private fun toExifLocalDateTime(parsed: ParsedDateTime): LocalDateTime =
         when (parsed) {
-            is ParsedDateTime.Offset -> parsed.value.atZoneSameInstant(systemZone).toLocalDateTime()
+            is ParsedDateTime.Offset -> parsed.value.toLocalDateTime()
             is ParsedDateTime.Local -> parsed.value
             is ParsedDateTime.DateOnly -> parsed.value.atStartOfDay()
         }
@@ -357,14 +412,32 @@ object DateTimeUtils {
         return null
     }
 
+    private fun formatLocalIso(localDateTime: LocalDateTime): String {
+        val formatter =
+            if (localDateTime.nano / 1_000_000 > 0) {
+                ISO_LOCAL_MILLIS_OUT_FORMATTER
+            } else {
+                ISO_LOCAL_OUT_FORMATTER
+            }
+        return formatter.format(localDateTime)
+    }
+
     private fun formatOffsetIso(offsetDateTime: OffsetDateTime): String {
-        val formatted = ISO_OFFSET_OUT_FORMATTER.format(offsetDateTime)
+        val formatter =
+            if (offsetDateTime.nano / 1_000_000 > 0) {
+                ISO_OFFSET_MILLIS_OUT_FORMATTER
+            } else {
+                ISO_OFFSET_OUT_FORMATTER
+            }
+        val formatted = formatter.format(offsetDateTime)
         return if (formatted.endsWith("+00:00")) {
             formatted.removeSuffix("+00:00") + "Z"
         } else {
             formatted
         }
     }
+
+    private fun formatExifSubSec(nano: Int): String = String.format(Locale.US, "%03d", (nano / 1_000_000).coerceIn(0, 999))
 
     private fun formatExifOffset(offset: ZoneOffset): String {
         val totalSeconds = offset.totalSeconds

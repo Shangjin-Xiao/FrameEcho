@@ -1293,7 +1293,7 @@ class FrameExporterTest {
         val rawJpeg = encodeSampleJpeg(320, 180, 1.0f)
         val fullRefFile = tempFolder.newFile("full_ref.jpg").apply { writeBytes(rawJpeg) }
         val refExif = ExifInterface(fullRefFile.absolutePath)
-        MetadataWriter.writeExifData(refExif, metadata)
+        MetadataWriter.writeExifData(refExif, metadata, outputWidth = 320, outputHeight = 180)
         refExif.saveAttributes()
         val fullRefBytes = fullRefFile.readBytes()
 
@@ -1413,7 +1413,7 @@ class FrameExporterTest {
                     assertEquals(0, recordedValues[MediaStore.Images.Media.IS_PENDING])
                     // Verify EXIF attributes are ALREADY completely readable on disk at the moment IS_PENDING becomes 0
                     val exif = ExifInterface(mediaFile.absolutePath)
-                    assertEquals("2026:07:15 14:30:45", exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL))
+                    assertEquals("2026:07:15 14:30:47", exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL))
                     assertEquals("Sony", exif.getAttribute(ExifInterface.TAG_MAKE))
                     assertEquals("ILCE-7SM3", exif.getAttribute(ExifInterface.TAG_MODEL))
                     assertEquals("800", exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY))
@@ -1675,7 +1675,12 @@ class FrameExporterTest {
                 // Verify byte-for-byte APP1 match with full ExifInterface.saveAttributes()
                 val refFile = tempFolder.newFile("saf_ref.jpg").apply { writeBytes(rawJpeg) }
                 val refExif = ExifInterface(refFile.absolutePath)
-                MetadataWriter.writeExifData(refExif, metadata)
+                MetadataWriter.writeExifData(
+                    refExif,
+                    exporter.resolveFrameMetadata(frame),
+                    outputWidth = 640,
+                    outputHeight = 360,
+                )
                 refExif.saveAttributes()
                 assertArrayEquals(
                     exporter.extractApp1Segment(refFile.readBytes()),
@@ -5732,6 +5737,277 @@ class FrameExporterTest {
                 assertNotNull(validExif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL))
                 assertNotNull(validExif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL))
             } finally {
+                unmockkConstructor(ContentValues::class)
+            }
+        }
+
+    @Test
+    fun `exportStaticFrame applies frame timestamp offset, preserves original timezone and subsec, and writes scaled EXIF dimensions`() =
+        runBlocking {
+            val originalTz = java.util.TimeZone.getDefault()
+            val scaledJpeg = encodeSampleJpeg(1920, 1080, 0.25f)
+            val baseDateStr = "20260405T193000.450+0900"
+            val baseEpochMs =
+                com.shangjin.frameecho.core.media.utils.DateTimeUtils
+                    .parseValidCreationMillis(baseDateStr)!!
+            val sourceMeta =
+                sampleVideoMetadata().copy(
+                    dateTime = baseDateStr,
+                    make = "Google",
+                    model = "Pixel 9 Pro",
+                    videoWidth = 3840,
+                    videoHeight = 2160,
+                    durationMs = 2_000_000L,
+                )
+
+            val checkpoints =
+                listOf(
+                    Triple(0L, "2026:04:05 19:30:00", "450"),
+                    Triple(350_000L, "2026:04:05 19:30:00", "800"),
+                    Triple(70_000_000L, "2026:04:05 19:31:10", "450"),
+                    Triple(1_725_000_000L, "2026:04:05 19:58:45", "450"),
+                )
+
+            val putLongCalls = mutableListOf<Pair<String, Long>>()
+            mockkConstructor(ContentValues::class)
+            mockkStatic(Bitmap::class)
+            try {
+                every { anyConstructed<ContentValues>().put(any(), any<String>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Int>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Long>()) } answers {
+                    putLongCalls.add(firstArg<String>() to secondArg<Long>())
+                }
+                every { anyConstructed<ContentValues>().clear() } returns Unit
+
+                for (zoneId in listOf("Asia/Shanghai", "America/Los_Angeles")) {
+                    java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(zoneId))
+                    for ((index, checkpoint) in checkpoints.withIndex()) {
+                        val (timestampUs, expectedWallClock, expectedSubSec) = checkpoint
+                        putLongCalls.clear()
+                        val outFile = tempFolder.newFile("static_offset_${zoneId.replace('/', '_')}_$index.jpg")
+                        val cacheDir = tempFolder.newFolder("static_offset_cache_${zoneId.replace('/', '_')}_$index")
+                        val resolver = mockk<ContentResolver>()
+                        val uri = mockk<Uri> { every { this@mockk.toString() } returns "content://media/external/images/media/${1000 + index}" }
+                        val context =
+                            mockk<Context>(relaxed = true) {
+                                every { contentResolver } returns resolver
+                                every { this@mockk.cacheDir } returns cacheDir
+                            }
+                        every { resolver.insert(any(), any()) } returns uri
+                        every { resolver.openOutputStream(uri) } answers { FileOutputStream(outFile) }
+                        every { resolver.update(uri, any(), null, null) } returns 1
+
+                        val sourceBitmap = mockSoftwareBitmap(3840, 2160, scaledJpeg)
+                        val scaledBitmap = mockSoftwareBitmap(1920, 1080, scaledJpeg)
+                        every { Bitmap.createScaledBitmap(sourceBitmap, 1920, 1080, true) } returns scaledBitmap
+
+                        val frame =
+                            CapturedFrame(
+                                timestampUs = timestampUs,
+                                width = 3840,
+                                height = 2160,
+                                colorSpace = ColorSpaceInfo(),
+                                metadata = sourceMeta,
+                            )
+                        val result =
+                            FrameExporter(context, Build.VERSION_CODES.Q).exportStaticFrame(
+                                bitmap = sourceBitmap,
+                                frame = frame,
+                                config =
+                                    ExportConfig(
+                                        format = ExportFormat.JPEG,
+                                        quality = 95,
+                                        maxResolution = 1920,
+                                        preserveMetadata = true,
+                                    ),
+                            ) as ExportResult.Success
+
+                        assertTrue(result.metadataPreserved)
+                        assertEquals(1920, result.width)
+                        assertEquals(1080, result.height)
+
+                        val expectedDateTaken = baseEpochMs + timestampUs / 1000L
+                        assertTrue(
+                            "Expected DATE_TAKEN=$expectedDateTaken for $zoneId offset=$timestampUs, got $putLongCalls",
+                            putLongCalls.any { it.first == MediaStore.Images.Media.DATE_TAKEN && it.second == expectedDateTaken },
+                        )
+
+                        val exif = ExifInterface(outFile.absolutePath)
+                        assertEquals(expectedWallClock, exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL))
+                        assertEquals(expectedWallClock, exif.getAttribute(ExifInterface.TAG_DATETIME))
+                        assertEquals(expectedSubSec, exif.getAttribute(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL))
+                        assertEquals(expectedSubSec, exif.getAttribute(ExifInterface.TAG_SUBSEC_TIME))
+                        assertEquals("+09:00", exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL))
+                        assertEquals("+09:00", exif.getAttribute(ExifInterface.TAG_OFFSET_TIME))
+                        assertEquals("Google", exif.getAttribute(ExifInterface.TAG_MAKE))
+                        assertEquals("Pixel 9 Pro", exif.getAttribute(ExifInterface.TAG_MODEL))
+                        assertEquals("1920", exif.getAttribute(ExifInterface.TAG_IMAGE_WIDTH))
+                        assertEquals("1080", exif.getAttribute(ExifInterface.TAG_IMAGE_LENGTH))
+                        assertEquals("1920", exif.getAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION))
+                        assertEquals("1080", exif.getAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION))
+                    }
+                }
+            } finally {
+                java.util.TimeZone.setDefault(originalTz)
+                unmockkStatic(Bitmap::class)
+                unmockkConstructor(ContentValues::class)
+            }
+        }
+
+    @Test
+    fun `exportMotionPhoto applies frame timestamp offset, preserves original timezone and subsec, and writes scaled EXIF dimensions`() =
+        runBlocking {
+            val originalTz = java.util.TimeZone.getDefault()
+            val scaledJpeg = encodeSampleJpeg(1920, 1080, 0.25f)
+            val baseDateStr = "20260405T193000.450+0900"
+            val baseEpochMs =
+                com.shangjin.frameecho.core.media.utils.DateTimeUtils
+                    .parseValidCreationMillis(baseDateStr)!!
+            val sourceMeta =
+                sampleVideoMetadata().copy(
+                    dateTime = baseDateStr,
+                    make = "Apple",
+                    model = "iPhone 16 Pro",
+                    videoWidth = 3840,
+                    videoHeight = 2160,
+                    durationMs = 2_000_000L,
+                )
+
+            val checkpoints =
+                listOf(
+                    Triple(0L, "2026:04:05 19:30:00", "450"),
+                    Triple(350_000L, "2026:04:05 19:30:00", "800"),
+                    Triple(70_000_000L, "2026:04:05 19:31:10", "450"),
+                    Triple(1_725_000_000L, "2026:04:05 19:58:45", "450"),
+                )
+
+            val putLongCalls = mutableListOf<Pair<String, Long>>()
+            mockkConstructor(ContentValues::class)
+            mockkStatic(Bitmap::class)
+            try {
+                java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/Los_Angeles"))
+                every { anyConstructed<ContentValues>().put(any(), any<String>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Int>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Long>()) } answers {
+                    putLongCalls.add(firstArg<String>() to secondArg<Long>())
+                }
+                every { anyConstructed<ContentValues>().clear() } returns Unit
+
+                for ((index, checkpoint) in checkpoints.withIndex()) {
+                    val (timestampUs, expectedWallClock, expectedSubSec) = checkpoint
+                    putLongCalls.clear()
+                    val outFile = tempFolder.newFile("motion_offset_$index.jpg")
+                    val cacheDir = tempFolder.newFolder("motion_offset_cache_$index")
+                    val resolver = mockk<ContentResolver>(relaxed = true)
+                    val videoUri = mockk<Uri>(relaxed = true)
+                    val uri = mockk<Uri> { every { this@mockk.toString() } returns "content://media/external/images/media/${2000 + index}" }
+                    val context =
+                        mockk<Context>(relaxed = true) {
+                            every { contentResolver } returns resolver
+                            every { this@mockk.cacheDir } returns cacheDir
+                        }
+                    every { resolver.insert(any(), any()) } returns uri
+                    every { resolver.openOutputStream(uri) } answers { FileOutputStream(outFile) }
+                    every { resolver.update(uri, any(), null, null) } returns 1
+                    every { resolver.openAssetFileDescriptor(videoUri, "r") } returns null
+                    every { resolver.openFileDescriptor(any(), "r") } returns null
+
+                    val sourceBitmap = mockSoftwareBitmap(3840, 2160, scaledJpeg)
+                    val scaledBitmap = mockSoftwareBitmap(1920, 1080, scaledJpeg)
+                    every { Bitmap.createScaledBitmap(sourceBitmap, 1920, 1080, true) } returns scaledBitmap
+
+                    val videoFormat = buildMockFormat(mime = MediaFormat.MIMETYPE_VIDEO_AVC, maxInputSize = 65_536)
+                    val videoSample = FakeSample(timestampUs, 16L, ByteArray(16) { 0x11 })
+                    val tracks = listOf(FakeTrack(videoFormat, listOf(videoSample)))
+
+                    val exporter =
+                        FrameExporter(context, Build.VERSION_CODES.Q).apply {
+                            extractorFactory = {
+                                val cursor = ExtractorCursor(tracks)
+                                val ext = mockk<MediaExtractor>(relaxed = true)
+                                every { ext.trackCount } returns 1
+                                every { ext.getTrackFormat(0) } returns videoFormat
+                                every { ext.selectTrack(any()) } answers {
+                                    cursor.selectedTrack = firstArg()
+                                    cursor.sampleIndex = 0
+                                }
+                                every { ext.seekTo(any(), any()) } answers { cursor.sampleIndex = 0 }
+                                every { ext.sampleTrackIndex } answers { if (cursor.currentSample() != null) 0 else -1 }
+                                every { ext.sampleTime } answers { cursor.currentSample()?.timeUs ?: -1L }
+                                every { ext.sampleSize } answers { cursor.currentSample()?.reportedSampleSize ?: -1L }
+                                every { ext.sampleFlags } answers { cursor.currentSample()?.flags ?: 0 }
+                                every { ext.readSampleData(any(), any()) } answers {
+                                    val buf = firstArg<ByteBuffer>()
+                                    val off = secondArg<Int>()
+                                    val sample = cursor.currentSample() ?: return@answers -1
+                                    buf.limit(off + sample.payload.size)
+                                    buf.position(off)
+                                    buf.duplicate().put(sample.payload)
+                                    sample.payload.size
+                                }
+                                every { ext.advance() } answers {
+                                    cursor.sampleIndex++
+                                    cursor.currentSample() != null
+                                }
+                                ext
+                            }
+                            muxerFactory = { path ->
+                                val clipFile = java.io.File(path)
+                                val muxer = mockk<MediaMuxer>(relaxed = true)
+                                every { muxer.addTrack(any()) } returns 0
+                                every { muxer.writeSampleData(any(), any(), any()) } answers {
+                                    clipFile.writeBytes(byteArrayOf(0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70))
+                                }
+                                muxer
+                            }
+                        }
+
+                    val frame =
+                        CapturedFrame(
+                            timestampUs = timestampUs,
+                            width = 3840,
+                            height = 2160,
+                            colorSpace = ColorSpaceInfo(),
+                            metadata = sourceMeta,
+                        )
+                    val result =
+                        exporter.exportMotionPhoto(
+                            videoUri = videoUri,
+                            bitmap = sourceBitmap,
+                            frame = frame,
+                            config =
+                                ExportConfig(
+                                    motionPhoto = true,
+                                    maxResolution = 1920,
+                                    preserveMetadata = true,
+                                ),
+                        ) as ExportResult.Success
+
+                    assertTrue(result.metadataPreserved)
+                    assertEquals(1920, result.width)
+                    assertEquals(1080, result.height)
+
+                    val expectedDateTaken = baseEpochMs + timestampUs / 1000L
+                    assertTrue(
+                        "Expected motion DATE_TAKEN=$expectedDateTaken for offset=$timestampUs, got $putLongCalls",
+                        putLongCalls.any { it.first == MediaStore.Images.Media.DATE_TAKEN && it.second == expectedDateTaken },
+                    )
+
+                    val exif = ExifInterface(outFile.absolutePath)
+                    assertEquals(expectedWallClock, exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL))
+                    assertEquals(expectedSubSec, exif.getAttribute(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL))
+                    assertEquals("+09:00", exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL))
+                    assertEquals("+09:00", exif.getAttribute(ExifInterface.TAG_OFFSET_TIME))
+                    assertEquals("Apple", exif.getAttribute(ExifInterface.TAG_MAKE))
+                    assertEquals("iPhone 16 Pro", exif.getAttribute(ExifInterface.TAG_MODEL))
+                    assertEquals("1920", exif.getAttribute(ExifInterface.TAG_IMAGE_WIDTH))
+                    assertEquals("1080", exif.getAttribute(ExifInterface.TAG_IMAGE_LENGTH))
+                    assertEquals("1920", exif.getAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION))
+                    assertEquals("1080", exif.getAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION))
+                }
+            } finally {
+                java.util.TimeZone.setDefault(originalTz)
+                unmockkStatic(Bitmap::class)
                 unmockkConstructor(ContentValues::class)
             }
         }

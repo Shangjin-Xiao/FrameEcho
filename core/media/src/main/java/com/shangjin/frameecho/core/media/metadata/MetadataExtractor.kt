@@ -37,6 +37,36 @@ object MetadataExtractor {
     private const val MIN_VALID_CREATION_EPOCH_SEC = DateTimeUtils.MIN_VALID_CREATION_EPOCH_MS / 1000L
     private const val MAX_REASONABLE_EPOCH_SEC = 9_999_999_999L
 
+    internal val KEYS_MAKE =
+        arrayOf(
+            "com.android.manufacturer",
+            "com.apple.quicktime.make",
+            "manufacturer",
+            "make",
+        )
+    internal val KEYS_MODEL =
+        arrayOf(
+            "com.android.model",
+            "com.apple.quicktime.model",
+            "model",
+        )
+    internal val KEYS_CREATION_DATE =
+        arrayOf(
+            "com.apple.quicktime.creationdate",
+            "creation-time",
+            "creation_time",
+        )
+    private val GENERIC_DEVICE_PLACEHOLDERS =
+        setOf(
+            "android",
+            "unknown",
+            "generic",
+            "none",
+            "null",
+            "n/a",
+            "default",
+        )
+
     internal val KEYS_ISO = arrayOf("iso", "iso-speed", "iso_speed", "com.android.iso")
     internal val KEYS_EXPOSURE_TIME =
         arrayOf(
@@ -99,19 +129,19 @@ object MetadataExtractor {
             val format = mediaFormat ?: getVideoTrackFormat(context, videoUri)
 
             val base = extractFromRetriever(useRetriever, videoUri, format)
-            val baseWithDate =
-                if (base.dateTime == null) {
-                    val fallbackDate = queryContentResolverCreationDate(context, videoUri)
-                    if (fallbackDate != null) base.copy(dateTime = fallbackDate) else base
+            // Enrich with MediaExtractor track-level data (explicit creation date, camera make/model,
+            // frame rate, codec, etc.) before falling back to ContentResolver creation date.
+            val enriched =
+                if (format != null) {
+                    enrichWithTrackFormat(base, format)
                 } else {
                     base
                 }
-
-            // Enrich with MediaExtractor track-level data (frame rate, codec, etc.)
-            if (format != null) {
-                enrichWithTrackFormat(baseWithDate, format)
+            if (enriched.dateTime == null) {
+                val fallbackDate = queryContentResolverCreationDate(context, videoUri)
+                if (fallbackDate != null) enriched.copy(dateTime = fallbackDate) else enriched
             } else {
-                baseWithDate
+                enriched
             }
         } catch (e: CancellationException) {
             throw e
@@ -204,21 +234,19 @@ object MetadataExtractor {
         val formatCodec = format?.let { it.getStringOrNullSafe(MediaFormat.KEY_MIME) }
         val codec = formatCodec ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
 
-        // Author/writer fields may contain device info on some camera apps
-        val author =
-            retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_AUTHOR,
-            )
-        val writer =
-            retriever.extractMetadata(
-                MediaMetadataRetriever.METADATA_KEY_WRITER,
-            )
+        val trackDateTime =
+            format
+                ?.let { getStringFromKeyArray(it, KEYS_CREATION_DATE) }
+                ?.let { normalizeDateTime(it) }
+        val effectiveDateTime = trackDateTime ?: dateTime
 
-        val make = author?.takeIf { it.isNotBlank() }
-        val model = writer?.takeIf { it.isNotBlank() && it != author }
+        // Extract real camera make/model from track-level device keys instead of misusing
+        // METADATA_KEY_AUTHOR / METADATA_KEY_WRITER.
+        val make = format?.let { getStringFromKeyArray(it, KEYS_MAKE) }?.let(::sanitizeDeviceField)
+        val model = format?.let { getStringFromKeyArray(it, KEYS_MODEL) }?.let(::sanitizeDeviceField)
 
         return VideoMetadata(
-            dateTime = dateTime,
+            dateTime = effectiveDateTime,
             latitude = latitude,
             longitude = longitude,
             altitude = altitude,
@@ -382,7 +410,7 @@ object MetadataExtractor {
         base: VideoMetadata,
         format: MediaFormat,
     ): VideoMetadata {
-        val mime = format.getString(MediaFormat.KEY_MIME) ?: base.codec
+        val mime = format.getStringOrNullSafe(MediaFormat.KEY_MIME) ?: base.codec
         val trackWidth = format.getIntegerSafe(MediaFormat.KEY_WIDTH, base.videoWidth)
         val trackHeight = format.getIntegerSafe(MediaFormat.KEY_HEIGHT, base.videoHeight)
 
@@ -404,6 +432,12 @@ object MetadataExtractor {
         // Rotation from track (container-level rotation)
         val trackRotation = format.getIntegerSafe(MediaFormat.KEY_ROTATION, base.rotation)
 
+        val trackDateTime =
+            getStringFromKeyArray(format, KEYS_CREATION_DATE)
+                ?.let { normalizeDateTime(it) }
+        val trackMake = getStringFromKeyArray(format, KEYS_MAKE)?.let(::sanitizeDeviceField)
+        val trackModel = getStringFromKeyArray(format, KEYS_MODEL)?.let(::sanitizeDeviceField)
+
         val trackIso = getIntFromKeyArray(format, KEYS_ISO)
         val trackExposureTime =
             getStringFromKeyArray(format, KEYS_EXPOSURE_TIME)
@@ -412,6 +446,9 @@ object MetadataExtractor {
         val trackFocalLength = getFloatFromKeyArray(format, KEYS_FOCAL_LENGTH)
 
         return base.copy(
+            dateTime = trackDateTime ?: base.dateTime,
+            make = trackMake ?: sanitizeDeviceField(base.make),
+            model = trackModel ?: sanitizeDeviceField(base.model),
             codec = mime ?: base.codec,
             videoWidth = if (trackWidth > 0) trackWidth else base.videoWidth,
             videoHeight = if (trackHeight > 0) trackHeight else base.videoHeight,
@@ -425,6 +462,12 @@ object MetadataExtractor {
         )
     }
 
+    internal fun sanitizeDeviceField(value: String?): String? {
+        val trimmed = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (trimmed.lowercase(java.util.Locale.US) in GENERIC_DEVICE_PLACEHOLDERS) return null
+        return trimmed
+    }
+
     internal fun getStringFromKeys(
         format: MediaFormat,
         vararg keys: String,
@@ -435,13 +478,8 @@ object MetadataExtractor {
         keys: Array<out String>,
     ): String? {
         for (key in keys) {
-            val value =
-                try {
-                    format.getString(key)
-                } catch (ignored: Exception) {
-                    null
-                } ?: continue
-            if (!value.isNullOrBlank()) return value
+            val value = format.getStringOrNullSafe(key) ?: continue
+            if (value.isNotBlank()) return value
         }
         return null
     }
