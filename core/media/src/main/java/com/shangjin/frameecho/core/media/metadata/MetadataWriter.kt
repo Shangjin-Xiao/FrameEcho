@@ -30,10 +30,12 @@ object MetadataWriter {
         context: Context,
         imageFile: File,
         metadata: VideoMetadata,
+        outputWidth: Int? = null,
+        outputHeight: Int? = null,
     ) {
         try {
             val exif = ExifInterface(imageFile)
-            writeExifData(exif, metadata)
+            writeExifData(exif, metadata, outputWidth = outputWidth, outputHeight = outputHeight)
             exif.saveAttributes()
         } catch (e: Exception) {
             // Log but don't fail the export
@@ -54,15 +56,19 @@ object MetadataWriter {
     internal fun writeExifData(
         exif: ExifInterface,
         metadata: VideoMetadata,
+        outputWidth: Int? = null,
+        outputHeight: Int? = null,
     ) {
         // Date/Time (ignore unset epoch sentinels such as 1904-01-01 / 1970-01-01)
         metadata.dateTime?.let { dateTime ->
-            val exifDate = DateTimeUtils.convertCreationDateToExif(dateTime)
-            exifDate?.let {
-                exif.setAttribute(ExifInterface.TAG_DATETIME, it)
-                exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, it)
-                exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, it)
-                DateTimeUtils.extractCreationDateExifOffset(dateTime)?.let { offset ->
+            DateTimeUtils.resolveCreationDateExifParts(dateTime)?.let { parts ->
+                exif.setAttribute(ExifInterface.TAG_DATETIME, parts.dateTime)
+                exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, parts.dateTime)
+                exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, parts.dateTime)
+                exif.setAttribute(ExifInterface.TAG_SUBSEC_TIME, parts.subSec)
+                exif.setAttribute(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL, parts.subSec)
+                exif.setAttribute(ExifInterface.TAG_SUBSEC_TIME_DIGITIZED, parts.subSec)
+                parts.offset?.let { offset ->
                     exif.setAttribute(ExifInterface.TAG_OFFSET_TIME, offset)
                     exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, offset)
                     exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_DIGITIZED, offset)
@@ -87,11 +93,15 @@ object MetadataWriter {
         }
 
         // Device info
-        metadata.make?.let {
-            exif.setAttribute(ExifInterface.TAG_MAKE, sanitizeMetadataString(it))
+        metadata.make?.let { raw ->
+            sanitizeMetadataString(raw).takeIf { it.isNotEmpty() }?.let {
+                exif.setAttribute(ExifInterface.TAG_MAKE, it)
+            }
         }
-        metadata.model?.let {
-            exif.setAttribute(ExifInterface.TAG_MODEL, sanitizeMetadataString(it))
+        metadata.model?.let { raw ->
+            sanitizeMetadataString(raw).takeIf { it.isNotEmpty() }?.let {
+                exif.setAttribute(ExifInterface.TAG_MODEL, it)
+            }
         }
 
         // Camera settings
@@ -112,21 +122,27 @@ object MetadataWriter {
             exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH, ExifUtils.formatRational(it))
         }
 
-        // Image dimensions (effective after rotation)
-        val effectiveWidth: Int
-        val effectiveHeight: Int
+        // Image dimensions (prefer actual exported dimensions; fall back to rotated source video dimensions)
+        val rotatedSourceWidth: Int
+        val rotatedSourceHeight: Int
         if (metadata.rotation == 90 || metadata.rotation == 270) {
-            effectiveWidth = metadata.videoHeight
-            effectiveHeight = metadata.videoWidth
+            rotatedSourceWidth = metadata.videoHeight
+            rotatedSourceHeight = metadata.videoWidth
         } else {
-            effectiveWidth = metadata.videoWidth
-            effectiveHeight = metadata.videoHeight
+            rotatedSourceWidth = metadata.videoWidth
+            rotatedSourceHeight = metadata.videoHeight
         }
+        val effectiveWidth = outputWidth?.takeIf { it > 0 } ?: rotatedSourceWidth
+        val effectiveHeight = outputHeight?.takeIf { it > 0 } ?: rotatedSourceHeight
         if (effectiveWidth > 0) {
-            exif.setAttribute(ExifInterface.TAG_IMAGE_WIDTH, effectiveWidth.toString())
+            val widthStr = effectiveWidth.toString()
+            exif.setAttribute(ExifInterface.TAG_IMAGE_WIDTH, widthStr)
+            exif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, widthStr)
         }
         if (effectiveHeight > 0) {
-            exif.setAttribute(ExifInterface.TAG_IMAGE_LENGTH, effectiveHeight.toString())
+            val heightStr = effectiveHeight.toString()
+            exif.setAttribute(ExifInterface.TAG_IMAGE_LENGTH, heightStr)
+            exif.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, heightStr)
         }
 
         // Software tag

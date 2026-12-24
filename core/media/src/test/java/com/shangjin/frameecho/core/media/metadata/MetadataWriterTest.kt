@@ -97,6 +97,9 @@ class MetadataWriterTest {
             verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_DATETIME, any()) }
             verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, any()) }
             verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, any()) }
+            verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_SUBSEC_TIME, any()) }
+            verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL, any()) }
+            verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_SUBSEC_TIME_DIGITIZED, any()) }
             verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_OFFSET_TIME, any()) }
             verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, any()) }
             verify(exactly = 0) { exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_DIGITIZED, any()) }
@@ -104,26 +107,59 @@ class MetadataWriterTest {
     }
 
     @Test
-    fun `writes EXIF date and offset tags for valid offset-bearing timestamps and omits offset for local timestamps`() {
+    fun `writes EXIF date, subsec, and original offset tags for offset-bearing timestamps and omits offset for local timestamps`() {
         val originalTz = java.util.TimeZone.getDefault()
         try {
-            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Shanghai"))
+            for (zoneId in listOf("Asia/Shanghai", "America/Los_Angeles")) {
+                java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(zoneId))
 
-            val offsetExif = mockk<ExifInterface>(relaxed = true)
-            MetadataWriter.writeExifData(offsetExif, VideoMetadata(dateTime = "2026-07-15T14:30:45Z"))
-            verify { offsetExif.setAttribute(ExifInterface.TAG_DATETIME, "2026:07:15 22:30:45") }
-            verify { offsetExif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, "2026:07:15 22:30:45") }
-            verify { offsetExif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, "2026:07:15 22:30:45") }
-            verify { offsetExif.setAttribute(ExifInterface.TAG_OFFSET_TIME, "+08:00") }
-            verify { offsetExif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "+08:00") }
-            verify { offsetExif.setAttribute(ExifInterface.TAG_OFFSET_TIME_DIGITIZED, "+08:00") }
+                val tokyoExif = mockk<ExifInterface>(relaxed = true)
+                MetadataWriter.writeExifData(tokyoExif, VideoMetadata(dateTime = "2026-04-05T19:30:00.450+09:00"))
+                verify { tokyoExif.setAttribute(ExifInterface.TAG_DATETIME, "2026:04:05 19:30:00") }
+                verify { tokyoExif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, "2026:04:05 19:30:00") }
+                verify { tokyoExif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, "2026:04:05 19:30:00") }
+                verify { tokyoExif.setAttribute(ExifInterface.TAG_SUBSEC_TIME, "450") }
+                verify { tokyoExif.setAttribute(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL, "450") }
+                verify { tokyoExif.setAttribute(ExifInterface.TAG_SUBSEC_TIME_DIGITIZED, "450") }
+                verify { tokyoExif.setAttribute(ExifInterface.TAG_OFFSET_TIME, "+09:00") }
+                verify { tokyoExif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "+09:00") }
+                verify { tokyoExif.setAttribute(ExifInterface.TAG_OFFSET_TIME_DIGITIZED, "+09:00") }
+
+                val utcExif = mockk<ExifInterface>(relaxed = true)
+                MetadataWriter.writeExifData(utcExif, VideoMetadata(dateTime = "2026-07-15T14:30:45Z"))
+                verify { utcExif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, "2026:07:15 14:30:45") }
+                verify { utcExif.setAttribute(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL, "000") }
+                verify { utcExif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "+00:00") }
+            }
 
             val localExif = mockk<ExifInterface>(relaxed = true)
-            MetadataWriter.writeExifData(localExif, VideoMetadata(dateTime = "2026-07-15T14:30:45"))
+            MetadataWriter.writeExifData(localExif, VideoMetadata(dateTime = "2026-07-15T14:30:45.800"))
             verify { localExif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, "2026:07:15 14:30:45") }
+            verify { localExif.setAttribute(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL, "800") }
             verify(exactly = 0) { localExif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, any()) }
         } finally {
             java.util.TimeZone.setDefault(originalTz)
         }
+    }
+
+    @Test
+    fun `writes explicit scaled output dimensions to all four EXIF dimension tags and falls back to rotated source dimensions`() {
+        val sourceMetadata = VideoMetadata(videoWidth = 3840, videoHeight = 2160, rotation = 90)
+
+        // Explicit scaled dimensions take priority
+        val scaledExif = mockk<ExifInterface>(relaxed = true)
+        MetadataWriter.writeExifData(scaledExif, sourceMetadata, outputWidth = 1920, outputHeight = 1080)
+        verify { scaledExif.setAttribute(ExifInterface.TAG_IMAGE_WIDTH, "1920") }
+        verify { scaledExif.setAttribute(ExifInterface.TAG_IMAGE_LENGTH, "1080") }
+        verify { scaledExif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, "1920") }
+        verify { scaledExif.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, "1080") }
+
+        // Fallback to rotated source dimensions when output dimensions are omitted
+        val fallbackExif = mockk<ExifInterface>(relaxed = true)
+        MetadataWriter.writeExifData(fallbackExif, sourceMetadata)
+        verify { fallbackExif.setAttribute(ExifInterface.TAG_IMAGE_WIDTH, "2160") }
+        verify { fallbackExif.setAttribute(ExifInterface.TAG_IMAGE_LENGTH, "3840") }
+        verify { fallbackExif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, "2160") }
+        verify { fallbackExif.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, "3840") }
     }
 }

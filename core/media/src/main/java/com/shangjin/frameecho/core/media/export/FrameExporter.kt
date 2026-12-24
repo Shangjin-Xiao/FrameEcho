@@ -153,6 +153,16 @@ class FrameExporter internal constructor(
     }
 
     /**
+     * Resolve frame-level [VideoMetadata] by adding the non-negative playback offset
+     * (`maxOf(0L, frame.timestampUs)`) to the container-level creation timestamp.
+     */
+    internal fun resolveFrameMetadata(frame: CapturedFrame): VideoMetadata {
+        val baseDateTime = frame.metadata.dateTime ?: return frame.metadata
+        val adjustedDateTime = DateTimeUtils.addOffsetToCreationDate(baseDateTime, frame.timestampUs)
+        return frame.metadata.copy(dateTime = adjustedDateTime)
+    }
+
+    /**
      * Export a single static frame.
      */
     suspend fun exportStaticFrame(
@@ -188,6 +198,7 @@ class FrameExporter internal constructor(
 
                 val resultWidth = finalBitmap.width
                 val resultHeight = finalBitmap.height
+                val frameMetadata = resolveFrameMetadata(frame)
 
                 // Generate output file
                 val fileName = generateFileName(frame, config)
@@ -197,7 +208,7 @@ class FrameExporter internal constructor(
                 // the destination stream so JPEG static frames are written once with zero rewrite IPC.
                 val prebuiltApp1Segment =
                     if (config.preserveMetadata && config.format == ExportFormat.JPEG) {
-                        buildJpegExifApp1Segment(frame.metadata, resultWidth, resultHeight)
+                        buildJpegExifApp1Segment(frameMetadata, resultWidth, resultHeight)
                     } else {
                         null
                     }
@@ -206,7 +217,7 @@ class FrameExporter internal constructor(
                 // Save to MediaStore or custom directory (scoped storage compatible)
                 val dateTakenMs =
                     if (config.preserveMetadata) {
-                        frame.metadata.dateTime?.let { DateTimeUtils.parseValidCreationMillis(it) }
+                        frameMetadata.dateTime?.let { DateTimeUtils.parseValidCreationMillis(it) }
                     } else {
                         null
                     }
@@ -217,7 +228,7 @@ class FrameExporter internal constructor(
                             fileName = fileName,
                             config = config,
                             treeUri = customExportTreeUri,
-                            metadata = frame.metadata,
+                            metadata = frameMetadata,
                             prebuiltApp1Segment = prebuiltApp1Segment,
                             checkCancellation = checkCancellation,
                         )
@@ -227,7 +238,7 @@ class FrameExporter internal constructor(
                             fileName = fileName,
                             config = config,
                             dateTakenMs = dateTakenMs,
-                            metadata = frame.metadata,
+                            metadata = frameMetadata,
                             prebuiltApp1Segment = prebuiltApp1Segment,
                             checkCancellation = checkCancellation,
                         )
@@ -304,6 +315,7 @@ class FrameExporter internal constructor(
 
                 val resultWidth = finalBitmap.width
                 val resultHeight = finalBitmap.height
+                val frameMetadata = resolveFrameMetadata(frame)
 
                 val fileName = generateFileName(frame, effectiveConfig, isMotion = true)
 
@@ -337,7 +349,7 @@ class FrameExporter internal constructor(
                 // a plain JPEG avoids any risk of corrupting the XMP we inject later.
                 val metadataPreserved =
                     if (config.preserveMetadata) {
-                        writeExifToFile(tempPrimaryFile, frame.metadata)
+                        writeExifToFile(tempPrimaryFile, frameMetadata, resultWidth, resultHeight)
                     } else {
                         false
                     }
@@ -405,7 +417,7 @@ class FrameExporter internal constructor(
                     // Step 3 & 4: Stream XMP-enriched primary JPEG + video clip directly to storage.
                     val dateTakenMs =
                         if (config.preserveMetadata) {
-                            frame.metadata.dateTime?.let { DateTimeUtils.parseValidCreationMillis(it) }
+                            frameMetadata.dateTime?.let { DateTimeUtils.parseValidCreationMillis(it) }
                         } else {
                             null
                         }
@@ -2882,7 +2894,7 @@ class FrameExporter internal constructor(
             var metadataPreserved = splicingStream.app1Injected
 
             if (metadata != null && config.preserveMetadata && config.format != ExportFormat.JPEG) {
-                metadataPreserved = writeMetadataToUri(uri, metadata)
+                metadataPreserved = writeMetadataToUri(uri, metadata, bitmap.width, bitmap.height)
                 checkCancellation()
                 val queriedSize = getFileSize(uri)
                 if (queriedSize > 0L || finalFileSize == 0L) {
@@ -2969,7 +2981,7 @@ class FrameExporter internal constructor(
             var metadataPreserved = splicingStream.app1Injected
 
             if (metadata != null && config.preserveMetadata && config.format != ExportFormat.JPEG) {
-                metadataPreserved = writeMetadataToUri(uri, metadata)
+                metadataPreserved = writeMetadataToUri(uri, metadata, bitmap.width, bitmap.height)
                 checkCancellation()
                 val queriedSize = getFileSize(uri)
                 if (queriedSize > 0L || finalFileSize == 0L) {
@@ -3064,11 +3076,13 @@ class FrameExporter internal constructor(
     private fun writeMetadataToUri(
         uri: Uri,
         metadata: VideoMetadata,
+        outputWidth: Int? = null,
+        outputHeight: Int? = null,
     ): Boolean =
         try {
             context.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
                 val exif = androidx.exifinterface.media.ExifInterface(pfd.fileDescriptor)
-                MetadataWriter.writeExifData(exif, metadata)
+                MetadataWriter.writeExifData(exif, metadata, outputWidth = outputWidth, outputHeight = outputHeight)
                 exif.saveAttributes()
                 true
             } ?: false
@@ -3091,7 +3105,7 @@ class FrameExporter internal constructor(
             stubFile = java.io.File.createTempFile("exif_stub_", ".jpg", context.cacheDir)
             stubFile.writeBytes(createMinimalJpegStub(width, height))
             val exif = androidx.exifinterface.media.ExifInterface(stubFile.absolutePath)
-            MetadataWriter.writeExifData(exif, metadata)
+            MetadataWriter.writeExifData(exif, metadata, outputWidth = width, outputHeight = height)
             exif.saveAttributes()
             extractApp1Segment(stubFile.readBytes())
         } catch (e: Exception) {
@@ -3181,10 +3195,12 @@ class FrameExporter internal constructor(
     private fun writeExifToFile(
         primaryFile: File,
         metadata: VideoMetadata,
+        outputWidth: Int? = null,
+        outputHeight: Int? = null,
     ): Boolean =
         try {
             val exif = androidx.exifinterface.media.ExifInterface(primaryFile)
-            MetadataWriter.writeExifData(exif, metadata)
+            MetadataWriter.writeExifData(exif, metadata, outputWidth = outputWidth, outputHeight = outputHeight)
             exif.saveAttributes()
             true
         } catch (e: Exception) {

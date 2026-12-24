@@ -402,4 +402,79 @@ class MetadataExtractorTest {
 
         MetadataExtractor.extract(context, uri, retriever, mediaFormat = mediaFormat)
     }
+
+    @Test
+    fun `extract prefers Android and Apple track make and model over AUTHOR and WRITER`() {
+        val uri =
+            io.mockk.mockk<android.net.Uri>(relaxed = true) {
+                io.mockk.every { lastPathSegment } returns "camera_clip.mp4"
+            }
+        val context = io.mockk.mockk<android.content.Context>(relaxed = true)
+        val retriever =
+            io.mockk.mockk<android.media.MediaMetadataRetriever>(relaxed = true) {
+                io.mockk.every { extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_AUTHOR) } returns "SomeCreator"
+                io.mockk.every { extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_WRITER) } returns "SomeEditorApp"
+                io.mockk.every { extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DATE) } returns "20260405T103000Z"
+            }
+
+        // Case 1: Android track keys
+        val androidFormat =
+            io.mockk.mockk<android.media.MediaFormat>(relaxed = true) {
+                io.mockk.every { getString("com.android.manufacturer") } returns "Google"
+                io.mockk.every { getString("com.android.model") } returns "Pixel 9 Pro"
+            }
+        val androidMeta = MetadataExtractor.extract(context, uri, retriever, androidFormat)
+        assertEquals("Google", androidMeta.make)
+        assertEquals("Pixel 9 Pro", androidMeta.model)
+
+        // Case 2: Apple QuickTime track keys
+        val appleFormat =
+            io.mockk.mockk<android.media.MediaFormat>(relaxed = true) {
+                io.mockk.every { getString("com.apple.quicktime.make") } returns "Apple"
+                io.mockk.every { getString("com.apple.quicktime.model") } returns "iPhone 16 Pro"
+            }
+        val appleMeta = MetadataExtractor.extract(context, uri, retriever, appleFormat)
+        assertEquals("Apple", appleMeta.make)
+        assertEquals("iPhone 16 Pro", appleMeta.model)
+
+        // Case 3: No track device keys -> AUTHOR/WRITER must NOT be mapped to make/model
+        val emptyFormat = io.mockk.mockk<android.media.MediaFormat>(relaxed = true)
+        val noDeviceMeta = MetadataExtractor.extract(context, uri, retriever, emptyFormat)
+        assertNull(noDeviceMeta.make)
+        assertNull(noDeviceMeta.model)
+    }
+
+    @Test
+    fun `extract filters generic device placeholders such as Android and unknown`() {
+        val format =
+            io.mockk.mockk<android.media.MediaFormat>(relaxed = true) {
+                io.mockk.every { getString("com.android.manufacturer") } returns "Android"
+                io.mockk.every { getString("com.android.model") } returns "unknown"
+            }
+        val base = VideoMetadata(make = "generic", model = "Android")
+        val enriched = MetadataExtractor.enrichWithTrackFormat(base, format)
+        assertNull(enriched.make)
+        assertNull(enriched.model)
+    }
+
+    @Test
+    fun `extract prefers explicit track creation date with timezone over container UTC date`() {
+        val uri =
+            io.mockk.mockk<android.net.Uri>(relaxed = true) {
+                io.mockk.every { lastPathSegment } returns "tokyo_trip.mov"
+            }
+        val context = io.mockk.mockk<android.content.Context>(relaxed = true)
+        val retriever =
+            io.mockk.mockk<android.media.MediaMetadataRetriever>(relaxed = true) {
+                // Container mvhd date written at recording end in UTC
+                io.mockk.every { extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DATE) } returns "20260405T103500Z"
+            }
+        val format =
+            io.mockk.mockk<android.media.MediaFormat>(relaxed = true) {
+                io.mockk.every { getString("com.apple.quicktime.creationdate") } returns "2026-04-05T19:30:00.450+09:00"
+            }
+
+        val metadata = MetadataExtractor.extract(context, uri, retriever, format)
+        assertEquals("2026-04-05T19:30:00.450+09:00", metadata.dateTime)
+    }
 }
