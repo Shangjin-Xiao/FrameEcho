@@ -1,0 +1,88 @@
+name: Bug Report / 问题反馈
+description: Report a bug or unexpected behavior in FrameEcho / 反馈 Bug 或异常行为
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve FrameEcho! Feel free to write in English or Chinese.
+        感谢帮助改进 FrameEcho！中英文均可，请勿上传个人隐私视频。
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Brief Description / 问题简述
+      description: Briefly describe what went wrong. / 简单描述遇到的问题。
+      placeholder: e.g., Exported Motion Photo has no audio on my phone.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      description: How can we reproduce this issue? / 如何触发该问题？
+      placeholder: |
+        1. Open a video from ...
+        2. Tap ...
+        3. See error ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. Actual Behavior / 期望与实际结果
+      description: What did you expect to happen, and what actually happened?
+      placeholder: |
+        Expected / 期望：
+        Actual / 实际：
+    validations:
+      required: true
+
+  - type: input
+    id: device_android
+    attributes:
+      label: Device Model & Android Version / 设备型号与 Android 版本
+      placeholder: e.g., Pixel 9 / Android 16, Xiaomi 14 / HyperOS 2 (Android 15)
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: FrameEcho Version / FrameEcho 版本
+      description: You can check this in the About page. / 可在应用「关于」页面查看。
+      placeholder: e.g., 1.4.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_source
+    attributes:
+      label: Install Source / 安装来源
+      options:
+        - Google Play
+        - GitHub Releases
+        - Built from source / 自行编译
+        - Other / 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: video_info
+    attributes:
+      label: Video Source & Format / 视频来源与格式
+      description: Optional, but helpful for decoding, HDR, EXIF, or Motion Photo issues.
+      placeholder: e.g., Opened via Share from Gallery / Picker; Shot on iPhone 16 Pro (4K 60fps HDR/HLG, .mov or .mp4)
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or Logs / 截图或日志
+      description: Optional. Paste any error message, crash log, or drag-and-drop screenshots here.
+    validations:
+      required: false

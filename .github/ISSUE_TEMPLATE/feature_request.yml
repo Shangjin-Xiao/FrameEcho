@@ -1,0 +1,36 @@
+name: Feature Request / 功能建议
+description: Suggest a new feature or improvement for FrameEcho / 提出新功能或改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea to make FrameEcho better? Feel free to write in English or Chinese.
+        欢迎提出任何改进想法，中英文均可。
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Feature Description / 功能描述
+      description: Describe the feature or improvement you'd like to see.
+      placeholder: e.g., Support exporting PNG / WebP in addition to JPEG.
+    validations:
+      required: true
+
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use Case / 使用场景
+      description: What problem does this solve, or how would you use it?
+      placeholder: e.g., I want lossless frames for further editing without JPEG compression.
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional Context / 补充说明
+      description: Optional. Add any references, mockups, or examples.
+    validations:
+      required: false
