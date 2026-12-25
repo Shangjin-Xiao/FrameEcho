@@ -1,5 +1,39 @@
 # Release Notes
 
+## v1.4.0
+
+> 定格你所爱的每一帧 · Freeze Every Frame You Love
+
+### 更新内容
+
+- **EXIF 时间更准确。** 导出帧按当前播放位置计算拍摄时间并保留时区，过滤无效日期，相册排序不再错乱。
+- **拖动与启动更流畅。** 拖动进度条更跟手、松手不再闪烁加载，修复旋转视频缩略图比例，加快应用启动。
+- **动态照片更省内存。** 降低 4K 动态照片导出内存占用，改善长片段音画同步与导出错误提示。
+- **播放与隐私细节优化。** 新增播完重播、边缘防误触与播放常亮；改用免权限系统视频选择器，修复外部分享视频偶发丢失，关于页新增隐私政策入口。
+
+### 系统要求
+
+- Android 8.0（API 26）及以上
+
+---
+
+## v1.4.0
+
+> Freeze Every Frame You Love
+
+### Highlights
+
+- **Accurate EXIF timestamps.** Exported frames calculate capture time from the exact playback position, keep timezone data, and skip invalid dates so gallery order stays intact.
+- **Smoother scrubbing and faster launch.** Seeking settles without a loading flash, rotated thumbnails keep the right aspect ratio, and cold start is faster.
+- **Lighter Motion Photo exports.** Lower memory usage for 4K Motion Photos, steadier audio sync, and clearer export error messages.
+- **Playback and privacy updates.** Added replay after playback ends, edge-gesture protection, keep-screen-on, a zero-permission system video picker, a fix for lost shared videos, and privacy policy links in About.
+
+### Requirements
+
+- Android 8.0 (API 26) or higher
+
+---
+
 ## v1.3.0
 
 > 定格你所爱的每一帧 · Freeze Every Frame You Love
