@@ -1,18 +1,28 @@
 package com.shangjin.frameecho.app.ui.components
 
+import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import com.shangjin.frameecho.app.StartupProcessCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class OnboardingManagerTest {
@@ -30,12 +40,40 @@ class OnboardingManagerTest {
 
     @Before
     fun setup() {
+        StartupProcessCache.resetForTest()
         dataStore =
             PreferenceDataStoreFactory.create(
+                corruptionHandler = createOnboardingCorruptionHandler(),
                 scope = testScope,
                 produceFile = { tmpFolder.newFile("test_onboarding_prefs.preferences_pb") },
             )
         onboardingManager = OnboardingManager(dataStore)
+    }
+
+    @After
+    fun tearDown() {
+        StartupProcessCache.resetForTest()
+    }
+
+    private class FaultInjectingDataStore(
+        private val delegate: DataStore<Preferences>,
+    ) : DataStore<Preferences> {
+        var readFailure: Throwable? = null
+        var writeFailure: Throwable? = null
+
+        override val data: Flow<Preferences>
+            get() =
+                flow {
+                    readFailure?.let { throw it }
+                    delegate.data.collect { emit(it) }
+                }
+
+        override suspend fun updateData(
+            transform: suspend (t: Preferences) -> Preferences,
+        ): Preferences {
+            writeFailure?.let { throw it }
+            return delegate.updateData(transform)
+        }
     }
 
     @Test
@@ -110,5 +148,104 @@ class OnboardingManagerTest {
 
             val unseenWithEmptyLegacy = onboardingManager.getUnseenStepKeys(allStepKeys, emptySet())
             assertEquals(allStepKeys, unseenWithEmptyLegacy)
+        }
+
+    @Test
+    fun `getUnseenStepKeys recovers from corrupted preferences file and allows subsequent writes`() =
+        testScope.runTest {
+            val corruptedFile = tmpFolder.newFile("corrupted_onboarding_prefs.preferences_pb")
+            corruptedFile.writeBytes(byteArrayOf(0x00, 0xFF.toByte(), 0x7F, 0x12, 0x34, 0x56, 0x78))
+
+            val corruptedDataStore =
+                PreferenceDataStoreFactory.create(
+                    corruptionHandler = createOnboardingCorruptionHandler(),
+                    scope = testScope,
+                    produceFile = { corruptedFile },
+                )
+            val corruptedManager = OnboardingManager(corruptedDataStore)
+
+            assertEquals(allStepKeys, corruptedManager.getUnseenStepKeys(allStepKeys, legacyStepKeys))
+
+            corruptedManager.markStepsSeen(setOf("step_welcome"))
+            StartupProcessCache.resetForTest()
+
+            assertEquals(
+                listOf("step_player_controls", "step_export_settings", "step_new_feature"),
+                corruptedManager.getUnseenStepKeys(allStepKeys, legacyStepKeys),
+            )
+        }
+
+    @Test
+    fun `getUnseenStepKeys degrades to empty snapshot without caching on IOException or CorruptionException`() =
+        testScope.runTest {
+            val faultDataStore = FaultInjectingDataStore(dataStore)
+            val faultManager = OnboardingManager(faultDataStore)
+            faultManager.markStepsSeen(setOf("step_welcome"))
+            StartupProcessCache.resetForTest()
+
+            faultDataStore.readFailure = IOException("simulated read failure")
+            assertEquals(allStepKeys, faultManager.getUnseenStepKeys(allStepKeys, legacyStepKeys))
+            assertNull(StartupProcessCache.getOnboardingSnapshot(faultDataStore))
+
+            faultDataStore.readFailure = CorruptionException("simulated corruption")
+            assertEquals(allStepKeys, faultManager.getUnseenStepKeys(allStepKeys, legacyStepKeys))
+            assertNull(StartupProcessCache.getOnboardingSnapshot(faultDataStore))
+
+            faultDataStore.readFailure = null
+            assertEquals(
+                listOf("step_player_controls", "step_export_settings", "step_new_feature"),
+                faultManager.getUnseenStepKeys(allStepKeys, legacyStepKeys),
+            )
+            assertNotNull(StartupProcessCache.getOnboardingSnapshot(faultDataStore))
+        }
+
+    @Test
+    fun `write operations absorb IOException and CorruptionException while clearing stale cache`() =
+        testScope.runTest {
+            val faultDataStore = FaultInjectingDataStore(dataStore)
+            val faultManager = OnboardingManager(faultDataStore)
+
+            faultManager.getUnseenStepKeys(allStepKeys, legacyStepKeys)
+            assertNotNull(StartupProcessCache.getOnboardingSnapshot(faultDataStore))
+
+            faultDataStore.writeFailure = IOException("simulated ENOSPC")
+            faultManager.markStepsSeen(setOf("step_welcome"))
+            assertNull(StartupProcessCache.getOnboardingSnapshot(faultDataStore))
+
+            faultManager.getUnseenStepKeys(allStepKeys, legacyStepKeys)
+            assertNotNull(StartupProcessCache.getOnboardingSnapshot(faultDataStore))
+
+            faultManager.markOnboardingCompleted()
+            assertNull(StartupProcessCache.getOnboardingSnapshot(faultDataStore))
+
+            faultManager.getUnseenStepKeys(allStepKeys, legacyStepKeys)
+            assertNotNull(StartupProcessCache.getOnboardingSnapshot(faultDataStore))
+
+            faultDataStore.writeFailure = CorruptionException("simulated write corruption")
+            faultManager.resetOnboarding()
+            assertNull(StartupProcessCache.getOnboardingSnapshot(faultDataStore))
+        }
+
+    @Test
+    fun `CancellationException propagates on read and write`() =
+        testScope.runTest {
+            val faultDataStore = FaultInjectingDataStore(dataStore)
+            val faultManager = OnboardingManager(faultDataStore)
+
+            faultDataStore.readFailure = CancellationException("read cancelled")
+            val readResult = runCatching { faultManager.getUnseenStepKeys(allStepKeys, legacyStepKeys) }
+            assertTrue(readResult.exceptionOrNull() is CancellationException)
+
+            faultDataStore.readFailure = null
+            faultDataStore.writeFailure = CancellationException("write cancelled")
+
+            val markSeenResult = runCatching { faultManager.markStepsSeen(setOf("step_welcome")) }
+            assertTrue(markSeenResult.exceptionOrNull() is CancellationException)
+
+            val markCompletedResult = runCatching { faultManager.markOnboardingCompleted() }
+            assertTrue(markCompletedResult.exceptionOrNull() is CancellationException)
+
+            val resetResult = runCatching { faultManager.resetOnboarding() }
+            assertTrue(resetResult.exceptionOrNull() is CancellationException)
         }
 }
