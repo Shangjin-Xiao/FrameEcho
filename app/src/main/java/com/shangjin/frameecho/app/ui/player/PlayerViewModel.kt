@@ -1393,10 +1393,13 @@ class PlayerViewModel : ViewModel() {
                         exportConfig =
                             state.exportConfig.copy(
                                 format = savedFormat,
-                                quality = persisted.quality,
+                                quality = PlayerPreferencesStore.normalizePersistedQuality(persisted.quality),
                                 preserveMetadata = persisted.preserveMetadata,
                                 motionPhoto = persisted.motionPhoto,
-                                customFileName = persisted.customFileName,
+                                customFileName =
+                                    PlayerPreferencesStore.normalizePersistedCustomFileName(
+                                        persisted.customFileName,
+                                    ),
                                 exportDirectory = savedDirectory,
                                 muteAudio = persisted.isMuted,
                             ),

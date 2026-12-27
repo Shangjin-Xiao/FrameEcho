@@ -1,17 +1,26 @@
 package com.shangjin.frameecho.app.ui.components
 
 import android.content.Context
+import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.shangjin.frameecho.app.StartupProcessCache
 import kotlinx.coroutines.flow.first
+import java.io.IOException
+
+internal fun createOnboardingCorruptionHandler(): ReplaceFileCorruptionHandler<Preferences> = ReplaceFileCorruptionHandler { emptyPreferences() }
 
 /** Singleton DataStore instance for onboarding state. */
 private val Context.onboardingDataStore: DataStore<Preferences>
-    by preferencesDataStore(name = "onboarding_prefs")
+    by preferencesDataStore(
+        name = "onboarding_prefs",
+        corruptionHandler = createOnboardingCorruptionHandler(),
+    )
 
 /**
  * Manages onboarding state with per-step tracking.
@@ -36,9 +45,29 @@ class OnboardingManager(
         )
 
     private suspend fun readSnapshot(): StartupProcessCache.OnboardingSnapshot =
-        StartupProcessCache.getOrLoadOnboardingSnapshot(dataStore) {
-            parseSnapshot(dataStore.data.first())
+        try {
+            StartupProcessCache.getOrLoadOnboardingSnapshot(dataStore) {
+                parseSnapshot(dataStore.data.first())
+            }
+        } catch (expected: CorruptionException) {
+            // Degrade to empty snapshot without caching fallback on corruption.
+            EMPTY_SNAPSHOT
+        } catch (expected: IOException) {
+            // Degrade to empty snapshot without caching fallback on transient I/O failure.
+            EMPTY_SNAPSHOT
         }
+
+    private suspend fun updateSnapshotSafely(
+        mutator: suspend () -> StartupProcessCache.OnboardingSnapshot,
+    ) {
+        try {
+            StartupProcessCache.updateOnboardingSnapshot(dataStore, mutator)
+        } catch (expected: CorruptionException) {
+            // StartupProcessCache has already cleared stale cache; absorb to keep UI responsive.
+        } catch (expected: IOException) {
+            // StartupProcessCache has already cleared stale cache; absorb to keep UI responsive.
+        }
+    }
 
     /**
      * Returns the list of step keys that the user has NOT yet seen.
@@ -64,7 +93,7 @@ class OnboardingManager(
      * Mark a set of step keys as seen.
      */
     suspend fun markStepsSeen(keys: Set<String>) {
-        StartupProcessCache.updateOnboardingSnapshot(dataStore) {
+        updateSnapshotSafely {
             val updatedPrefs =
                 dataStore.edit { prefs ->
                     val current = prefs[KEY_SEEN_STEPS] ?: emptySet()
@@ -85,7 +114,7 @@ class OnboardingManager(
      * Legacy compat: mark old boolean as completed too.
      */
     suspend fun markOnboardingCompleted() {
-        StartupProcessCache.updateOnboardingSnapshot(dataStore) {
+        updateSnapshotSafely {
             val updatedPrefs =
                 dataStore.edit { prefs ->
                     @Suppress("DEPRECATION")
@@ -99,7 +128,7 @@ class OnboardingManager(
      * Reset all onboarding state (for "Show guide again" in About screen).
      */
     suspend fun resetOnboarding() {
-        StartupProcessCache.updateOnboardingSnapshot(dataStore) {
+        updateSnapshotSafely {
             val updatedPrefs =
                 dataStore.edit { prefs ->
                     prefs[KEY_SEEN_STEPS] = emptySet()
@@ -111,6 +140,11 @@ class OnboardingManager(
     }
 
     private companion object {
+        val EMPTY_SNAPSHOT =
+            StartupProcessCache.OnboardingSnapshot(
+                seenSteps = emptySet(),
+                legacyCompleted = false,
+            )
         val KEY_SEEN_STEPS = stringSetPreferencesKey("onboarding_seen_steps")
 
         // Keep the old key for migration detection
