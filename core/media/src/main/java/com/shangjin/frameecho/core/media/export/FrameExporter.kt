@@ -2802,7 +2802,10 @@ class FrameExporter internal constructor(
                 values,
             ) ?: throw java.io.IOException("Failed to create MediaStore entry — storage may be full or unavailable")
 
-        try {
+        return runWithCleanup(
+            cleanupFailureMessage = "Failed to delete URI after export failure",
+            onCleanup = { context.contentResolver.delete(uri, null, null) },
+        ) {
             val outputStream =
                 context.contentResolver.openOutputStream(uri)
                     ?: throw java.io.IOException("Failed to open output stream for MediaStore entry")
@@ -2830,14 +2833,7 @@ class FrameExporter internal constructor(
                 context.contentResolver.update(uri, values, null, null)
             }
 
-            return uri
-        } catch (e: Exception) {
-            try {
-                context.contentResolver.delete(uri, null, null)
-            } catch (deleteException: Exception) {
-                LogUtils.w(context, "FrameExporter", "Failed to delete URI after export failure", deleteException)
-            }
-            throw e
+            uri
         }
     }
 
@@ -2875,7 +2871,10 @@ class FrameExporter internal constructor(
                 values,
             ) ?: throw java.io.IOException("Failed to create MediaStore entry — storage may be full or unavailable")
 
-        try {
+        return runWithCleanup(
+            cleanupFailureMessage = "Failed to delete URI after export failure",
+            onCleanup = { context.contentResolver.delete(uri, null, null) },
+        ) {
             checkCancellation()
             val outputStream =
                 context.contentResolver.openOutputStream(uri)
@@ -2910,18 +2909,11 @@ class FrameExporter internal constructor(
                 context.contentResolver.update(uri, values, null, null)
             }
 
-            return StaticSaveOutcome(
+            StaticSaveOutcome(
                 uri = uri,
                 fileSizeBytes = finalFileSize,
                 metadataPreserved = metadataPreserved,
             )
-        } catch (e: Exception) {
-            try {
-                context.contentResolver.delete(uri, null, null)
-            } catch (deleteException: Exception) {
-                LogUtils.w(context, "FrameExporter", "Failed to delete URI after export failure", deleteException)
-            }
-            throw e
         }
     }
 
@@ -2962,7 +2954,10 @@ class FrameExporter internal constructor(
             tree.createFile(config.format.mimeType, fileName)
                 ?: throw java.io.IOException("Failed to create file in custom directory")
         val uri = validateCustomDocumentUri(docFile.uri, treeUri)
-        try {
+        return runWithCleanup(
+            cleanupFailureMessage = "Failed to delete file after export failure",
+            onCleanup = { DocumentsContract.deleteDocument(context.contentResolver, uri) },
+        ) {
             checkCancellation()
             val outputStream =
                 context.contentResolver.openOutputStream(uri)
@@ -2990,18 +2985,11 @@ class FrameExporter internal constructor(
             }
 
             checkCancellation()
-            return StaticSaveOutcome(
+            StaticSaveOutcome(
                 uri = uri,
                 fileSizeBytes = finalFileSize,
                 metadataPreserved = metadataPreserved,
             )
-        } catch (e: Exception) {
-            try {
-                DocumentsContract.deleteDocument(context.contentResolver, uri)
-            } catch (deleteException: Exception) {
-                LogUtils.w(context, "FrameExporter", "Failed to delete file after export failure", deleteException)
-            }
-            throw e
         }
     }
 
@@ -3022,7 +3010,10 @@ class FrameExporter internal constructor(
             tree.createFile(ExportFormat.JPEG.mimeType, fileName)
                 ?: throw java.io.IOException("Failed to create file in custom directory")
         val uri = validateCustomDocumentUri(docFile.uri, treeUri)
-        try {
+        return runWithCleanup(
+            cleanupFailureMessage = "Failed to delete file after export failure",
+            onCleanup = { DocumentsContract.deleteDocument(context.contentResolver, uri) },
+        ) {
             val outputStream =
                 context.contentResolver.openOutputStream(uri)
                     ?: throw java.io.IOException("Failed to open output stream for custom directory")
@@ -3042,14 +3033,7 @@ class FrameExporter internal constructor(
                     }
                 }
             }
-            return uri
-        } catch (e: Exception) {
-            try {
-                DocumentsContract.deleteDocument(context.contentResolver, uri)
-            } catch (deleteException: Exception) {
-                LogUtils.w(context, "FrameExporter", "Failed to delete file after export failure", deleteException)
-            }
-            throw e
+            uri
         }
     }
 
@@ -3315,13 +3299,31 @@ class FrameExporter internal constructor(
         return java.io.File(targetDir, fileName)
     }
 
-    private fun cleanupFailedOutput(uri: Uri) {
+    private inline fun <T> runWithCleanup(
+        cleanupFailureMessage: String,
+        onCleanup: () -> Unit,
+        block: () -> T,
+    ): T =
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            block()
+        } catch (t: Throwable) {
+            try {
+                onCleanup()
+            } catch (deleteException: Exception) {
+                LogUtils.w(context, "FrameExporter", cleanupFailureMessage, deleteException)
+            }
+            throw t
+        }
+
+    @SuppressLint("NewApi")
+    internal fun cleanupFailedOutput(uri: Uri) {
+        try {
+            if (DocumentsContract.isDocumentUri(context, uri)) {
+                DocumentsContract.deleteDocument(context.contentResolver, uri)
+            } else if (sdkInt >= Build.VERSION_CODES.R) {
                 context.contentResolver.delete(uri, null)
             } else {
-                val docFile = DocumentFile.fromSingleUri(context, uri)
-                docFile?.delete() ?: context.contentResolver.delete(uri, null, null)
+                context.contentResolver.delete(uri, null, null)
             }
         } catch (e: Exception) {
             LogUtils.w(context, "FrameExporter", "Failed to cleanup output file on cancellation", e)
