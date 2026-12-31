@@ -19,6 +19,8 @@ import re
 from pathlib import Path
 
 HEADER_RE = re.compile(r"^##\s+v?(?P<ver>\S+)\s*$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+DEFAULT_ASSET_NAME = "app-github-release.apk"
 
 FALLBACK_TEMPLATE = """> 定格你所爱的每一帧 · Freeze Every Frame You Love
 
@@ -30,6 +32,40 @@ FALLBACK_TEMPLATE = """> 定格你所爱的每一帧 · Freeze Every Frame You L
 
 def normalize(version: str) -> str:
     return version.strip().lstrip("vV")
+
+
+def validate_sha256(value: str) -> str:
+    digest = value.strip().lower()
+    if not SHA256_RE.fullmatch(digest):
+        raise ValueError(
+            f"Invalid --apk-sha256 value: expected 64 hexadecimal characters, got {value!r}."
+        )
+    return digest
+
+
+def validate_asset_name(value: str) -> str:
+    asset_name = value.strip()
+    if not asset_name or "/" in asset_name or "\\" in asset_name or any(ch.isspace() for ch in asset_name):
+        raise ValueError(
+            f"Invalid --asset-name value: expected a plain filename without path separators or whitespace, got {value!r}."
+        )
+    return asset_name
+
+
+def format_verification_section(asset_name: str, apk_sha256: str, repo: str = "") -> str:
+    attest_cmd = (
+        f"gh attestation verify {asset_name} --repo {repo}"
+        if repo
+        else f"gh attestation verify {asset_name}"
+    )
+    return (
+        "### 校验与构建溯源 / Verification & Provenance\n\n"
+        f"- **`{asset_name}` SHA-256**: `{apk_sha256}`\n\n"
+        "```bash\n"
+        f"sha256sum -c {asset_name}.sha256\n"
+        f"{attest_cmd}\n"
+        "```"
+    )
 
 
 def extract(notes_path: Path, version: str) -> str:
@@ -75,7 +111,26 @@ def main() -> None:
     parser.add_argument("--output", required=True, help="Where to write release body")
     parser.add_argument("--repo", default="", help="GitHub repo, e.g. owner/name")
     parser.add_argument("--previous-tag", default="", help="Previous tag for compare link")
+    parser.add_argument(
+        "--apk-sha256",
+        default="",
+        help="Optional 64-character hex SHA-256 digest of the release APK",
+    )
+    parser.add_argument(
+        "--asset-name",
+        default=DEFAULT_ASSET_NAME,
+        help="Release asset filename (default: app-github-release.apk)",
+    )
     args = parser.parse_args()
+
+    apk_sha256 = ""
+    asset_name = DEFAULT_ASSET_NAME
+    if args.apk_sha256:
+        try:
+            apk_sha256 = validate_sha256(args.apk_sha256)
+            asset_name = validate_asset_name(args.asset_name)
+        except ValueError as exc:
+            parser.error(str(exc))
 
     version = normalize(args.version)
     notes_path = Path(args.notes)
@@ -85,6 +140,9 @@ def main() -> None:
         print(f"No section for version {args.version} in {notes_path}, using fallback.")
     else:
         print(f"Using RELEASE_NOTES.md section for version {args.version}.")
+
+    if apk_sha256:
+        body += f"\n\n---\n\n{format_verification_section(asset_name, apk_sha256, args.repo)}"
 
     prev = normalize(args.previous_tag) if args.previous_tag else ""
     if args.repo and prev and prev != version:
