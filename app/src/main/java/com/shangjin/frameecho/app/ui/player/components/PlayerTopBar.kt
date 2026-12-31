@@ -2,6 +2,7 @@ package com.shangjin.frameecho.app.ui.player.components
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.outlined.Info
@@ -24,7 +25,7 @@ import com.shangjin.frameecho.app.ui.components.TooltipWrapper
  * Shows the app name with contextual navigation and action buttons:
  * - Navigation back icon is visible when a video is loaded or an external session is active.
  * - "Select Video" is always visible.
- * - "Export Settings" is visible only when a video is loaded.
+ * - "Gesture Guide" and "Export Settings" are visible only when a video is loaded.
  * - "About" is visible only on the empty (home) state.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -38,6 +39,7 @@ fun PlayerTopBar(
     onNavigateBack: () -> Unit,
     onSelectVideo: () -> Unit,
     onOpenSettings: () -> Unit,
+    onReplayOnboarding: () -> Unit = {},
     onNavigateToAbout: () -> Unit,
 ) {
     val navigateBackLabel =
@@ -76,6 +78,14 @@ fun PlayerTopBar(
                 }
             }
             if (hasVideo) {
+                TooltipWrapper(label = stringResource(R.string.onboarding_replay_guide)) {
+                    IconButton(onClick = onReplayOnboarding) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.HelpOutline,
+                            contentDescription = stringResource(R.string.onboarding_replay_guide),
+                        )
+                    }
+                }
                 TooltipWrapper(label = stringResource(R.string.export_settings)) {
                     IconButton(onClick = onOpenSettings) {
                         Icon(

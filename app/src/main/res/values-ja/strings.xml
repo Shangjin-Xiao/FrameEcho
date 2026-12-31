@@ -111,28 +111,15 @@
     <string name="onboarding_next">次へ</string>
     <string name="onboarding_got_it">了解！</string>
 
-    <string name="onboarding_capture_title">キャプチャして保存</string>
-    <string name="onboarding_capture_desc">右下のカメラボタンをタップすると、現在のフレームをキャプチャしてすぐに保存できます。</string>
-
-    <string name="onboarding_mute_title">ミュート / ミュート解除</string>
-    <string name="onboarding_mute_desc">動画の再生をミュートにし、エクスポートするモーションフォトから音声を削除します。</string>
-
-    <string name="onboarding_motion_title">モーションフォト</string>
-    <string name="onboarding_motion_desc">有効にすると、Googleモーションフォト形式でエクスポートできます。静止画にキャプチャフレーム前後の短い動画クリップが埋め込まれます。</string>
-
-    <string name="onboarding_metadata_title">メタデータを保持</string>
-    <string name="onboarding_metadata_desc">元のビデオのEXIFメタデータ（日付、位置、カメラ情報）をエクスポート画像に保持します。</string>
-
     <string name="onboarding_slider_title">シーク＆微調整</string>
     <string name="onboarding_slider_desc">スライダーをドラッグしてシークします。ドラッグ中に上にスワイプすると微調整モードに入り、フレーム単位の精密な制御が可能です。</string>
 
     <string name="onboarding_gestures_title">ビデオジェスチャー</string>
     <string name="onboarding_gestures_desc">ビデオをタップで再生/一時停止。ピンチで最大3倍までズーム。ズーム中はドラッグでパン、ダブルタップでズームをリセットできます。</string>
 
-    <string name="onboarding_frame_step_title">フレームステップ</string>
-    <string name="onboarding_frame_step_desc">‹‹ と ›› ボタンを使って、1フレームずつ前後に移動し、正確なフレーム選択が可能です。</string>
-
     <string name="onboarding_show_guide">ガイドを再表示</string>
+    <string name="onboarding_replay_guide">操作ガイド</string>
+    <string name="onboarding_reset_confirmed">ガイドをリセットしました。次回動画を開いたときに再表示されます。</string>
 
     <!-- アップデート確認 -->
     <string name="update_check_for_updates">アップデートを確認</string>

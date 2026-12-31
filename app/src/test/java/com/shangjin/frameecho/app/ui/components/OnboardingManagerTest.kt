@@ -248,4 +248,83 @@ class OnboardingManagerTest {
             val resetResult = runCatching { faultManager.resetOnboarding() }
             assertTrue(resetResult.exceptionOrNull() is CancellationException)
         }
+
+    @Test
+    fun `default onboarding steps contain only slider and gestures and return both when unseen`() =
+        testScope.runTest {
+            assertEquals(listOf("slider", "gestures"), DEFAULT_ONBOARDING_STEP_KEYS)
+
+            val unseen =
+                onboardingManager.getUnseenStepKeys(
+                    allStepKeys = DEFAULT_ONBOARDING_STEP_KEYS,
+                    legacyStepKeys = LEGACY_ONBOARDING_STEP_KEYS,
+                )
+
+            assertEquals(DEFAULT_ONBOARDING_STEP_KEYS, unseen)
+        }
+
+    @Test
+    fun `incremental markStepsSeen preserves remaining unseen step after dismissing early`() =
+        testScope.runTest {
+            // Simulate user viewing step 1 ("slider") and dismissing via system Back
+            onboardingManager.markStepsSeen(setOf("slider"))
+
+            val remaining =
+                onboardingManager.getUnseenStepKeys(
+                    allStepKeys = DEFAULT_ONBOARDING_STEP_KEYS,
+                    legacyStepKeys = LEGACY_ONBOARDING_STEP_KEYS,
+                )
+
+            assertEquals(listOf("gestures"), remaining)
+
+            // Simulate user viewing the remaining step 2 ("gestures")
+            onboardingManager.markStepsSeen(setOf("gestures"))
+
+            val afterAllSeen =
+                onboardingManager.getUnseenStepKeys(
+                    allStepKeys = DEFAULT_ONBOARDING_STEP_KEYS,
+                    legacyStepKeys = LEGACY_ONBOARDING_STEP_KEYS,
+                )
+
+            assertEquals(emptyList<String>(), afterAllSeen)
+        }
+
+    @Test
+    fun `legacy completed users treat simplified default steps as already seen`() =
+        testScope.runTest {
+            onboardingManager.markOnboardingCompleted()
+
+            val unseen =
+                onboardingManager.getUnseenStepKeys(
+                    allStepKeys = DEFAULT_ONBOARDING_STEP_KEYS,
+                    legacyStepKeys = LEGACY_ONBOARDING_STEP_KEYS,
+                )
+
+            assertEquals(emptyList<String>(), unseen)
+        }
+
+    @Test
+    fun `resetOnboarding restores full default steps after completion`() =
+        testScope.runTest {
+            onboardingManager.markAllSeen(DEFAULT_ONBOARDING_STEP_KEYS)
+            onboardingManager.markOnboardingCompleted()
+            assertEquals(
+                emptyList<String>(),
+                onboardingManager.getUnseenStepKeys(
+                    allStepKeys = DEFAULT_ONBOARDING_STEP_KEYS,
+                    legacyStepKeys = LEGACY_ONBOARDING_STEP_KEYS,
+                ),
+            )
+
+            onboardingManager.resetOnboarding()
+            StartupProcessCache.resetForTest()
+
+            val unseenAfterReset =
+                onboardingManager.getUnseenStepKeys(
+                    allStepKeys = DEFAULT_ONBOARDING_STEP_KEYS,
+                    legacyStepKeys = LEGACY_ONBOARDING_STEP_KEYS,
+                )
+
+            assertEquals(DEFAULT_ONBOARDING_STEP_KEYS, unseenAfterReset)
+        }
 }

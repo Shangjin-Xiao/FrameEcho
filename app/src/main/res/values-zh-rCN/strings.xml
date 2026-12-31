@@ -111,28 +111,15 @@
     <string name="onboarding_next">下一步</string>
     <string name="onboarding_got_it">知道了！</string>
 
-    <string name="onboarding_capture_title">截取并保存</string>
-    <string name="onboarding_capture_desc">点击右下角的相机按钮，即可截取当前帧并立即保存。</string>
-
-    <string name="onboarding_mute_title">静音</string>
-    <string name="onboarding_mute_desc">静音播放视频，同时去除导出动态照片中的音频。</string>
-
-    <string name="onboarding_motion_title">动态照片</string>
-    <string name="onboarding_motion_desc">开启后可导出 Google 动态照片——在静态图片中嵌入截取帧前后的短视频片段。</string>
-
-    <string name="onboarding_metadata_title">保留元数据</string>
-    <string name="onboarding_metadata_desc">将原始视频的 EXIF 元数据（日期、位置、相机信息等）写入导出的图片。</string>
-
     <string name="onboarding_slider_title">拖动与精细调节</string>
     <string name="onboarding_slider_desc">拖动进度条可快速定位。拖动时向上滑动可进入精细调节模式，实现逐帧精准控制。</string>
 
     <string name="onboarding_gestures_title">视频手势</string>
     <string name="onboarding_gestures_desc">点击视频可播放/暂停。双指缩放可放大画面（最大 3 倍）。放大后可拖动平移，双击可重置缩放。</string>
 
-    <string name="onboarding_frame_step_title">逐帧步进</string>
-    <string name="onboarding_frame_step_desc">使用 ‹‹ 和 ›› 按钮可逐帧前进或后退，精确选取目标画面。</string>
-
     <string name="onboarding_show_guide">再次显示引导</string>
+    <string name="onboarding_replay_guide">操作引导</string>
+    <string name="onboarding_reset_confirmed">已重置引导，下次打开视频时将再次显示</string>
 
     <!-- 检查更新 -->
     <string name="update_check_for_updates">检查更新</string>

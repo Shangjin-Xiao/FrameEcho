@@ -112,28 +112,15 @@
     <string name="onboarding_next">Siguiente</string>
     <string name="onboarding_got_it">¡Entendido!</string>
 
-    <string name="onboarding_capture_title">Capturar y guardar</string>
-    <string name="onboarding_capture_desc">Toca el botón de la cámara en la esquina inferior derecha para capturar el fotograma actual y guardarlo al instante.</string>
-
-    <string name="onboarding_mute_title">Silenciar audio</string>
-    <string name="onboarding_mute_desc">Silencia la reproducción del video y elimina el audio de las fotos en movimiento exportadas.</string>
-
-    <string name="onboarding_motion_title">Foto en movimiento</string>
-    <string name="onboarding_motion_desc">Activa esta opción para exportar una Google Motion Photo: una imagen fija con un breve clip de video incrustado alrededor del fotograma capturado.</string>
-
-    <string name="onboarding_metadata_title">Conservar metadatos</string>
-    <string name="onboarding_metadata_desc">Mantén los metadatos EXIF originales del video (fecha, ubicación, datos de la cámara) en la imagen exportada.</string>
-
     <string name="onboarding_slider_title">Búsqueda y ajuste preciso</string>
     <string name="onboarding_slider_desc">Arrastra el control deslizante para buscar. Desliza hacia ARRIBA mientras arrastras para entrar en el modo de búsqueda precisa y controlar fotograma a fotograma.</string>
 
     <string name="onboarding_gestures_title">Gestos en el video</string>
     <string name="onboarding_gestures_desc">Toca el video para reproducir/pausar. Pellizca para hacer zoom (hasta 3x). Con el zoom activado, arrastra para desplazarte o toca dos veces para restablecer el zoom.</string>
 
-    <string name="onboarding_frame_step_title">Avance por fotogramas</string>
-    <string name="onboarding_frame_step_desc">Usa los botones ‹‹ y ›› para retroceder o avanzar un fotograma cada vez y elegir el fotograma exacto.</string>
-
     <string name="onboarding_show_guide">Mostrar la guía de nuevo</string>
+    <string name="onboarding_replay_guide">Guía de gestos</string>
+    <string name="onboarding_reset_confirmed">Guía restablecida. Se mostrará de nuevo la próxima vez que abras un video.</string>
 
     <!-- Update checker -->
     <string name="update_check_for_updates">Buscar actualizaciones</string>

@@ -119,11 +119,13 @@ fun AboutScreen(
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var latestRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
+    var isResettingOnboarding by remember { mutableStateOf(false) }
 
     // Snackbar messages (read here to stay in @Composable context)
     val msgAlreadyLatest = stringResource(R.string.update_already_latest)
     val msgCheckFailed = stringResource(R.string.update_check_failed)
     val msgOpenUrlFailed = stringResource(R.string.error_no_app_to_open_media)
+    val msgOnboardingReset = stringResource(R.string.onboarding_reset_confirmed)
     val openExternalUri: (String) -> Unit = { url ->
         try {
             uriHandler.openUri(url)
@@ -425,11 +427,21 @@ fun AboutScreen(
                             )
                         },
                         modifier =
-                            Modifier.clickable(role = Role.Button) {
+                            Modifier.clickable(
+                                enabled = !isResettingOnboarding,
+                                role = Role.Button,
+                            ) {
+                                if (isResettingOnboarding) return@clickable
                                 scope.launch {
-                                    onboardingManager.resetOnboarding()
+                                    isResettingOnboarding = true
+                                    try {
+                                        onboardingManager.resetOnboarding()
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        snackbarHostState.showSnackbar(msgOnboardingReset)
+                                    } finally {
+                                        isResettingOnboarding = false
+                                    }
                                 }
-                                onNavigateBack()
                             },
                     )
                 }
