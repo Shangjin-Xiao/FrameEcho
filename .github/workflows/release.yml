@@ -110,6 +110,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      attestations: write
+      id-token: write
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       GITHUB_REPOSITORY_SLUG: ${{ github.repository }}
@@ -166,11 +168,40 @@ jobs:
         if: always()
         run: rm -f $RUNNER_TEMP/frameecho-release.jks
 
+      - name: Generate GitHub Release APK SHA-256 checksum
+        id: apk-checksum
+        working-directory: app/build/outputs/apk/github/release
+        run: |
+          sha256sum app-github-release.apk > app-github-release.apk.sha256
+          APK_SHA256=$(awk '{print $1}' app-github-release.apk.sha256)
+          echo "apk_sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
+          cat app-github-release.apk.sha256
+
+      - name: Generate Play Release AAB SHA-256 checksum
+        if: ${{ inputs.build_play_aab == true }}
+        working-directory: app/build/outputs/bundle/playRelease
+        run: |
+          sha256sum app-play-release.aab > app-play-release.aab.sha256
+          cat app-play-release.aab.sha256
+
+      - name: Attest GitHub Release APK build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: app/build/outputs/apk/github/release/app-github-release.apk
+
+      - name: Attest Play Release AAB build provenance
+        if: ${{ inputs.build_play_aab == true }}
+        uses: actions/attest@v4
+        with:
+          subject-path: app/build/outputs/bundle/playRelease/app-play-release.aab
+
       - name: Upload GitHub Release APK Artifact
         uses: actions/upload-artifact@v7
         with:
           name: frameecho-release-apk-${{ inputs.version }}
-          path: app/build/outputs/apk/github/release/app-github-release.apk
+          path: |
+            app/build/outputs/apk/github/release/app-github-release.apk
+            app/build/outputs/apk/github/release/app-github-release.apk.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -179,12 +210,16 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: frameecho-play-aab-${{ inputs.version }}
-          path: app/build/outputs/bundle/playRelease/app-play-release.aab
+          path: |
+            app/build/outputs/bundle/playRelease/app-play-release.aab
+            app/build/outputs/bundle/playRelease/app-play-release.aab.sha256
           if-no-files-found: error
           retention-days: 30
 
       - name: Resolve release notes
         if: ${{ inputs.publish_release == true }}
+        env:
+          APK_SHA256: ${{ steps.apk-checksum.outputs.apk_sha256 }}
         run: |
           PREV_TAG=$(git tag --sort=-v:refname | grep -v -x -e "$RELEASE_VERSION" -e "v$RELEASE_VERSION" | head -n 1 || true)
           echo "Previous tag: $PREV_TAG"
@@ -192,7 +227,8 @@ jobs:
             --version "$RELEASE_VERSION" \
             --output "$RUNNER_TEMP/release-body.md" \
             --repo "$GITHUB_REPOSITORY_SLUG" \
-            --previous-tag "$PREV_TAG"
+            --previous-tag "$PREV_TAG" \
+            --apk-sha256 "$APK_SHA256"
           echo "--- release body preview ---"
           cat "$RUNNER_TEMP/release-body.md"
 
@@ -203,7 +239,9 @@ jobs:
           tag_name: ${{ inputs.version }}
           name: FrameEcho ${{ inputs.version }}
           body_path: ${{ runner.temp }}/release-body.md
-          files: app/build/outputs/apk/github/release/app-github-release.apk
+          files: |
+            app/build/outputs/apk/github/release/app-github-release.apk
+            app/build/outputs/apk/github/release/app-github-release.apk.sha256
           generate_release_notes: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -121,6 +121,19 @@ FrameEcho/
 ./gradlew assembleRelease
 ```
 
+## 🔐 安装包校验与构建溯源
+
+从 [GitHub Releases](https://github.com/Shangjin-Xiao/FrameEcho/releases) 下载 `app-github-release.apk` 后，建议同时下载同版本的 `app-github-release.apk.sha256` 校验文件，并通过以下方式核验文件完整性与官方构建来源：
+
+```bash
+# 1. 离线校验 SHA-256 哈希（需将两个文件放在同一目录）
+sha256sum -c app-github-release.apk.sha256
+
+# 2. 使用 GitHub CLI 验证 SLSA 构建溯源证明（需要安装 gh）
+gh attestation verify app-github-release.apk --repo Shangjin-Xiao/FrameEcho
+```
+
+也可以在仓库的 [Attestations 页面](https://github.com/Shangjin-Xiao/FrameEcho/attestations) 查看各版本的加密构建溯源记录。
 
 ## 📄 许可证
 
@@ -207,6 +220,20 @@ Extract exact frames from any video with GPU HDR tone mapping, Motion Photo expo
 ./gradlew test             # Unit tests
 ./gradlew assembleRelease  # Release APK
 ```
+
+## 🔐 Checksum & Build Provenance Verification
+
+When downloading `app-github-release.apk` from [GitHub Releases](https://github.com/Shangjin-Xiao/FrameEcho/releases), also download the accompanying `app-github-release.apk.sha256` file from the same release to verify file integrity and official build provenance:
+
+```bash
+# 1. Offline SHA-256 checksum verification (keep both files in the same directory)
+sha256sum -c app-github-release.apk.sha256
+
+# 2. Verify SLSA build provenance with GitHub CLI (requires gh)
+gh attestation verify app-github-release.apk --repo Shangjin-Xiao/FrameEcho
+```
+
+Signed build provenance records can also be inspected on the repository [Attestations page](https://github.com/Shangjin-Xiao/FrameEcho/attestations).
 
 ## 📄 License
 
