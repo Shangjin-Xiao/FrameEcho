@@ -12,6 +12,7 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.MediaStore
@@ -6009,6 +6010,610 @@ class FrameExporterTest {
                 java.util.TimeZone.setDefault(originalTz)
                 unmockkStatic(Bitmap::class)
                 unmockkConstructor(ContentValues::class)
+            }
+        }
+
+    @Test
+    fun `exportStaticFrame deletes MediaStore entry on OOM during bitmap compress`() =
+        runBlocking {
+            val frame =
+                CapturedFrame(
+                    timestampUs = 1_000_000L,
+                    width = 1920,
+                    height = 1080,
+                    colorSpace = ColorSpaceInfo(),
+                    metadata = VideoMetadata(),
+                )
+            val bitmap =
+                mockk<Bitmap>(relaxed = true) {
+                    every { config } returns Bitmap.Config.ARGB_8888
+                    every { width } returns 1920
+                    every { height } returns 1080
+                    every { compress(any(), any(), any()) } throws OutOfMemoryError("compress oom")
+                }
+            val resolver = mockk<ContentResolver>(relaxed = true)
+            val uri = mockk<Uri>(relaxed = true)
+            val context =
+                mockk<Context>(relaxed = true) {
+                    every { contentResolver } returns resolver
+                    every { cacheDir } returns tempFolder.newFolder("static_ms_oom_cache")
+                }
+            every { resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, any()) } returns uri
+            every { resolver.openOutputStream(uri) } returns ByteArrayOutputStream()
+
+            mockkConstructor(ContentValues::class)
+            try {
+                every { anyConstructed<ContentValues>().put(any(), any<String>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Int>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Long>()) } returns Unit
+                every { anyConstructed<ContentValues>().clear() } returns Unit
+
+                val exporter = FrameExporter(context, Build.VERSION_CODES.Q)
+                val result = exporter.exportStaticFrame(bitmap, frame, ExportConfig(preserveMetadata = false))
+
+                assertTrue(result is ExportResult.Error)
+                val error = result as ExportResult.Error
+                assertEquals(ExportErrorType.OUT_OF_MEMORY, error.type)
+                assertTrue(error.cause is OutOfMemoryError)
+                verify(exactly = 1) { resolver.delete(uri, null, null) }
+                verify(exactly = 0) { resolver.update(uri, any(), null, null) }
+            } finally {
+                unmockkConstructor(ContentValues::class)
+            }
+        }
+
+    @Test
+    fun `exportStaticFrame deletes MediaStore entry on OOM during non-JPEG writeMetadataToUri`() =
+        runBlocking {
+            val frame =
+                CapturedFrame(
+                    timestampUs = 1_000_000L,
+                    width = 1920,
+                    height = 1080,
+                    colorSpace = ColorSpaceInfo(),
+                    metadata = VideoMetadata(make = "Sony"),
+                )
+            val pngPayload = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+            val bitmap = mockSoftwareBitmap(1920, 1080, pngPayload)
+            val resolver = mockk<ContentResolver>(relaxed = true)
+            val uri = mockk<Uri>(relaxed = true)
+            val context =
+                mockk<Context>(relaxed = true) {
+                    every { contentResolver } returns resolver
+                    every { cacheDir } returns tempFolder.newFolder("static_ms_meta_oom_cache")
+                }
+            every { resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, any()) } returns uri
+            every { resolver.openOutputStream(uri) } returns ByteArrayOutputStream()
+            every { resolver.openFileDescriptor(uri, "rw") } throws OutOfMemoryError("metadata oom")
+
+            mockkConstructor(ContentValues::class)
+            try {
+                every { anyConstructed<ContentValues>().put(any(), any<String>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Int>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Long>()) } returns Unit
+                every { anyConstructed<ContentValues>().clear() } returns Unit
+
+                val mockPngFormat =
+                    mockk<ExportFormat> {
+                        every { mimeType } returns "image/png"
+                        every { extension } returns "png"
+                    }
+                val mockPngConfig =
+                    mockk<ExportConfig> {
+                        every { format } returns mockPngFormat
+                        every { quality } returns 100
+                        every { preserveMetadata } returns true
+                        every { maxResolution } returns null
+                        every { customFileName } returns null
+                        every { exportDirectory } returns ExportDirectory.PICTURES_FRAMEECHO
+                    }
+
+                val exporter = FrameExporter(context, Build.VERSION_CODES.Q)
+                val result =
+                    exporter.exportStaticFrame(
+                        bitmap = bitmap,
+                        frame = frame,
+                        config = mockPngConfig,
+                    )
+
+                assertTrue(result is ExportResult.Error)
+                val error = result as ExportResult.Error
+                assertEquals(ExportErrorType.OUT_OF_MEMORY, error.type)
+                assertTrue(error.cause is OutOfMemoryError)
+                verify(exactly = 1) { resolver.delete(uri, null, null) }
+                verify(exactly = 0) { resolver.update(uri, any(), null, null) }
+            } finally {
+                unmockkConstructor(ContentValues::class)
+            }
+        }
+
+    @Test
+    fun `exportStaticFrame deletes SAF document on OOM during bitmap compress`() =
+        runBlocking {
+            mockkStatic(DocumentFile::class, DocumentsContract::class)
+            try {
+                val frame =
+                    CapturedFrame(
+                        timestampUs = 1_000_000L,
+                        width = 1920,
+                        height = 1080,
+                        colorSpace = ColorSpaceInfo(),
+                        metadata = VideoMetadata(),
+                    )
+                val bitmap =
+                    mockk<Bitmap>(relaxed = true) {
+                        every { config } returns Bitmap.Config.ARGB_8888
+                        every { width } returns 1920
+                        every { height } returns 1080
+                        every { compress(any(), any(), any()) } throws OutOfMemoryError("saf compress oom")
+                    }
+                val resolver = mockk<ContentResolver>(relaxed = true)
+                val treeUri = mockk<Uri>(relaxed = true)
+                val createdUri = mockk<Uri>(relaxed = true)
+                val tree = mockk<DocumentFile>(relaxed = true)
+                val document = mockk<DocumentFile>(relaxed = true)
+                val context =
+                    mockk<Context>(relaxed = true) {
+                        every { contentResolver } returns resolver
+                        every { cacheDir } returns tempFolder.newFolder("static_saf_oom_cache")
+                    }
+
+                every { DocumentFile.fromTreeUri(context, treeUri) } returns tree
+                every { tree.createFile(any(), any()) } returns document
+                every { document.uri } returns createdUri
+                every { treeUri.authority } returns "selected.provider"
+                every { createdUri.scheme } returns ContentResolver.SCHEME_CONTENT
+                every { createdUri.authority } returns "selected.provider"
+                every { DocumentsContract.isDocumentUri(context, createdUri) } returns true
+                every { DocumentsContract.isTreeUri(createdUri) } returns true
+                every { DocumentsContract.getTreeDocumentId(treeUri) } returns "selected-tree"
+                every { DocumentsContract.getTreeDocumentId(createdUri) } returns "selected-tree"
+                every { DocumentsContract.deleteDocument(resolver, createdUri) } returns true
+                every { resolver.openOutputStream(createdUri) } returns ByteArrayOutputStream()
+
+                val exporter = FrameExporter(context, Build.VERSION_CODES.Q)
+                val result =
+                    exporter.exportStaticFrame(
+                        bitmap = bitmap,
+                        frame = frame,
+                        config = ExportConfig(preserveMetadata = false),
+                        customExportTreeUri = treeUri,
+                    )
+
+                assertTrue(result is ExportResult.Error)
+                val error = result as ExportResult.Error
+                assertEquals(ExportErrorType.OUT_OF_MEMORY, error.type)
+                assertTrue(error.cause is OutOfMemoryError)
+                verify(exactly = 1) { DocumentsContract.deleteDocument(resolver, createdUri) }
+            } finally {
+                unmockkStatic(DocumentFile::class, DocumentsContract::class)
+            }
+        }
+
+    @Test
+    fun `exportMotionPhoto deletes MediaStore entry on OOM during streaming output`() =
+        runBlocking {
+            val frame =
+                CapturedFrame(
+                    timestampUs = 1_000_000L,
+                    width = 1920,
+                    height = 1080,
+                    colorSpace = ColorSpaceInfo(),
+                    metadata = VideoMetadata(durationMs = 5_000L),
+                )
+            val rawJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+            val bitmap = mockSoftwareBitmap(1920, 1080, rawJpeg)
+            val videoUri = mockk<Uri>(relaxed = true)
+            val resolver = mockk<ContentResolver>(relaxed = true)
+            val uri = mockk<Uri>(relaxed = true)
+            val failingOutput =
+                mockk<OutputStream>(relaxed = true) {
+                    every { write(any<ByteArray>()) } throws OutOfMemoryError("motion ms stream oom")
+                    every { write(any<ByteArray>(), any(), any()) } throws OutOfMemoryError("motion ms stream oom")
+                }
+            val context =
+                mockk<Context>(relaxed = true) {
+                    every { contentResolver } returns resolver
+                    every { cacheDir } returns tempFolder.newFolder("motion_ms_oom_cache")
+                }
+            every { resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, any()) } returns uri
+            every { resolver.openOutputStream(uri) } returns failingOutput
+
+            val clipFile = tempFolder.newFile("motion_ms_oom_clip.mp4").apply { writeBytes(byteArrayOf(0x00, 0x00, 0x00, 0x18)) }
+
+            mockkConstructor(ContentValues::class)
+            try {
+                every { anyConstructed<ContentValues>().put(any(), any<String>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Int>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Long>()) } returns Unit
+                every { anyConstructed<ContentValues>().clear() } returns Unit
+
+                val spyExporter = io.mockk.spyk(FrameExporter(context, Build.VERSION_CODES.Q))
+                io.mockk.coEvery {
+                    spyExporter.extractVideoClip(any(), any(), any(), any(), any(), any(), any())
+                } returns
+                    FrameExporter.VideoClipResult(
+                        file = clipFile,
+                        actualStartUs = 0L,
+                        videoSamplesWritten = 10,
+                        audioIncluded = false,
+                        lastVideoSampleUs = 1_500_000L,
+                    )
+
+                val result =
+                    spyExporter.exportMotionPhoto(
+                        videoUri = videoUri,
+                        bitmap = bitmap,
+                        frame = frame,
+                        config = ExportConfig(motionPhoto = true, preserveMetadata = false),
+                    )
+
+                assertTrue(result is ExportResult.Error)
+                val error = result as ExportResult.Error
+                assertEquals(ExportErrorType.OUT_OF_MEMORY, error.type)
+                assertTrue(error.cause is OutOfMemoryError)
+                verify(exactly = 1) { resolver.delete(uri, null, null) }
+                verify(exactly = 0) { resolver.update(uri, any(), null, null) }
+            } finally {
+                unmockkConstructor(ContentValues::class)
+            }
+        }
+
+    @Test
+    fun `exportMotionPhoto deletes SAF document on OOM during streaming output`() =
+        runBlocking {
+            mockkStatic(DocumentFile::class, DocumentsContract::class)
+            try {
+                val frame =
+                    CapturedFrame(
+                        timestampUs = 1_000_000L,
+                        width = 1920,
+                        height = 1080,
+                        colorSpace = ColorSpaceInfo(),
+                        metadata = VideoMetadata(durationMs = 5_000L),
+                    )
+                val rawJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+                val bitmap = mockSoftwareBitmap(1920, 1080, rawJpeg)
+                val videoUri = mockk<Uri>(relaxed = true)
+                val resolver = mockk<ContentResolver>(relaxed = true)
+                val treeUri = mockk<Uri>(relaxed = true)
+                val createdUri = mockk<Uri>(relaxed = true)
+                val tree = mockk<DocumentFile>(relaxed = true)
+                val document = mockk<DocumentFile>(relaxed = true)
+                val failingOutput =
+                    mockk<OutputStream>(relaxed = true) {
+                        every { write(any<ByteArray>()) } throws OutOfMemoryError("motion saf stream oom")
+                        every { write(any<ByteArray>(), any(), any()) } throws OutOfMemoryError("motion saf stream oom")
+                    }
+                val context =
+                    mockk<Context>(relaxed = true) {
+                        every { contentResolver } returns resolver
+                        every { cacheDir } returns tempFolder.newFolder("motion_saf_oom_cache")
+                    }
+
+                every { DocumentFile.fromTreeUri(context, treeUri) } returns tree
+                every { tree.createFile(any(), any()) } returns document
+                every { document.uri } returns createdUri
+                every { treeUri.authority } returns "selected.provider"
+                every { createdUri.scheme } returns ContentResolver.SCHEME_CONTENT
+                every { createdUri.authority } returns "selected.provider"
+                every { DocumentsContract.isDocumentUri(context, createdUri) } returns true
+                every { DocumentsContract.isTreeUri(createdUri) } returns true
+                every { DocumentsContract.getTreeDocumentId(treeUri) } returns "selected-tree"
+                every { DocumentsContract.getTreeDocumentId(createdUri) } returns "selected-tree"
+                every { DocumentsContract.deleteDocument(resolver, createdUri) } returns true
+                every { resolver.openOutputStream(createdUri) } returns failingOutput
+
+                val clipFile = tempFolder.newFile("motion_saf_oom_clip.mp4").apply { writeBytes(byteArrayOf(0x00, 0x00, 0x00, 0x18)) }
+
+                val spyExporter = io.mockk.spyk(FrameExporter(context, Build.VERSION_CODES.Q))
+                io.mockk.coEvery {
+                    spyExporter.extractVideoClip(any(), any(), any(), any(), any(), any(), any())
+                } returns
+                    FrameExporter.VideoClipResult(
+                        file = clipFile,
+                        actualStartUs = 0L,
+                        videoSamplesWritten = 10,
+                        audioIncluded = false,
+                        lastVideoSampleUs = 1_500_000L,
+                    )
+
+                val result =
+                    spyExporter.exportMotionPhoto(
+                        videoUri = videoUri,
+                        bitmap = bitmap,
+                        frame = frame,
+                        config = ExportConfig(motionPhoto = true, preserveMetadata = false),
+                        customExportTreeUri = treeUri,
+                    )
+
+                assertTrue(result is ExportResult.Error)
+                val error = result as ExportResult.Error
+                assertEquals(ExportErrorType.OUT_OF_MEMORY, error.type)
+                assertTrue(error.cause is OutOfMemoryError)
+                verify(exactly = 1) { DocumentsContract.deleteDocument(resolver, createdUri) }
+            } finally {
+                unmockkStatic(DocumentFile::class, DocumentsContract::class)
+            }
+        }
+
+    @Test
+    fun `cleanupFailedOutput routes MediaStore and SAF URIs using injected sdkInt across API 28, 29, and 30`() {
+        mockkStatic(DocumentsContract::class)
+        try {
+            val mediaUri = mockk<Uri>(relaxed = true)
+            val docUri = mockk<Uri>(relaxed = true)
+
+            for (api in listOf(Build.VERSION_CODES.P, Build.VERSION_CODES.Q)) {
+                val resolver = mockk<ContentResolver>(relaxed = true)
+                val context =
+                    mockk<Context>(relaxed = true) {
+                        every { contentResolver } returns resolver
+                    }
+                every { DocumentsContract.isDocumentUri(context, mediaUri) } returns false
+                every { DocumentsContract.isDocumentUri(context, docUri) } returns true
+                every { DocumentsContract.deleteDocument(resolver, docUri) } returns true
+
+                val exporter = FrameExporter(context, api)
+
+                exporter.cleanupFailedOutput(mediaUri)
+                verify(exactly = 1) { resolver.delete(mediaUri, null, null) }
+                verify(exactly = 0) { resolver.delete(mediaUri, null) }
+                verify(exactly = 0) { DocumentsContract.deleteDocument(resolver, mediaUri) }
+
+                exporter.cleanupFailedOutput(docUri)
+                verify(exactly = 1) { DocumentsContract.deleteDocument(resolver, docUri) }
+                verify(exactly = 0) { resolver.delete(docUri, any(), any()) }
+                verify(exactly = 0) { resolver.delete(docUri, any()) }
+            }
+
+            // API 30 (Android R)
+            val resolverR = mockk<ContentResolver>(relaxed = true)
+            val contextR =
+                mockk<Context>(relaxed = true) {
+                    every { contentResolver } returns resolverR
+                }
+            every { DocumentsContract.isDocumentUri(contextR, mediaUri) } returns false
+            every { DocumentsContract.isDocumentUri(contextR, docUri) } returns true
+            every { DocumentsContract.deleteDocument(resolverR, docUri) } returns true
+
+            val exporterR = FrameExporter(contextR, Build.VERSION_CODES.R)
+
+            exporterR.cleanupFailedOutput(mediaUri)
+            verify(exactly = 1) { resolverR.delete(mediaUri, null) }
+            verify(exactly = 0) { resolverR.delete(mediaUri, null, null) }
+            verify(exactly = 0) { DocumentsContract.deleteDocument(resolverR, mediaUri) }
+
+            exporterR.cleanupFailedOutput(docUri)
+            verify(exactly = 1) { DocumentsContract.deleteDocument(resolverR, docUri) }
+            verify(exactly = 0) { resolverR.delete(docUri, any()) }
+            verify(exactly = 0) { resolverR.delete(docUri, any(), any()) }
+        } finally {
+            unmockkStatic(DocumentsContract::class)
+        }
+    }
+
+    @Test
+    fun `cleanupFailedOutput logs warning and does not throw when deletion fails`() {
+        mockkStatic(DocumentsContract::class)
+        try {
+            val resolver = mockk<ContentResolver>(relaxed = true)
+            val context =
+                mockk<Context>(relaxed = true) {
+                    every { contentResolver } returns resolver
+                }
+            val mediaUri = mockk<Uri>(relaxed = true)
+            val docUri = mockk<Uri>(relaxed = true)
+
+            every { DocumentsContract.isDocumentUri(context, mediaUri) } returns false
+            every { DocumentsContract.isDocumentUri(context, docUri) } returns true
+            every { resolver.delete(mediaUri, null, null) } throws SecurityException("denied")
+            every { DocumentsContract.deleteDocument(resolver, docUri) } throws IllegalStateException("provider failed")
+
+            val exporter = FrameExporter(context, Build.VERSION_CODES.P)
+            exporter.cleanupFailedOutput(mediaUri)
+            exporter.cleanupFailedOutput(docUri)
+
+            verify(exactly = 1) { resolver.delete(mediaUri, null, null) }
+            verify(exactly = 1) { DocumentsContract.deleteDocument(resolver, docUri) }
+        } finally {
+            unmockkStatic(DocumentsContract::class)
+        }
+    }
+
+    @Test
+    fun `exportStaticFrame writes to legacy MediaStore DATA path on API 28 without IS_PENDING`() =
+        runBlocking {
+            val frame =
+                CapturedFrame(
+                    timestampUs = 2_000_000L,
+                    width = 1280,
+                    height = 720,
+                    colorSpace = ColorSpaceInfo(),
+                    metadata = VideoMetadata(),
+                )
+            val rawJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+            val bitmap = mockSoftwareBitmap(1280, 720, rawJpeg)
+            val resolver = mockk<ContentResolver>(relaxed = true)
+            val uri =
+                mockk<Uri> {
+                    every { this@mockk.toString() } returns "content://media/external/images/media/901"
+                }
+            val legacyRoot = tempFolder.newFolder("legacy_pictures_p")
+            val context =
+                mockk<Context>(relaxed = true) {
+                    every { contentResolver } returns resolver
+                    every { cacheDir } returns tempFolder.newFolder("legacy_p_cache")
+                }
+            val putStrings = mutableListOf<Pair<String, String>>()
+            val putInts = mutableListOf<Pair<String, Int>>()
+
+            every { resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, any()) } returns uri
+            every { resolver.openOutputStream(uri) } returns ByteArrayOutputStream()
+
+            mockkStatic(Environment::class)
+            mockkConstructor(ContentValues::class)
+            try {
+                every { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES) } returns legacyRoot
+                every { anyConstructed<ContentValues>().put(any(), any<String>()) } answers {
+                    putStrings.add(firstArg<String>() to secondArg<String>())
+                }
+                every { anyConstructed<ContentValues>().put(any(), any<Int>()) } answers {
+                    putInts.add(firstArg<String>() to secondArg<Int>())
+                }
+                every { anyConstructed<ContentValues>().put(any(), any<Long>()) } returns Unit
+                every { anyConstructed<ContentValues>().clear() } returns Unit
+
+                val exporter = FrameExporter(context, Build.VERSION_CODES.P)
+                val result =
+                    exporter.exportStaticFrame(
+                        bitmap = bitmap,
+                        frame = frame,
+                        config = ExportConfig(preserveMetadata = false),
+                    )
+
+                assertTrue(result is ExportResult.Success)
+                val success = result as ExportResult.Success
+                assertEquals(1280, success.width)
+                assertEquals(720, success.height)
+
+                val dataEntry = putStrings.firstOrNull { it.first == MediaStore.Images.Media.DATA }
+                assertNotNull("Expected legacy DATA column on API 28", dataEntry)
+                val expectedDir = java.io.File(legacyRoot, "FrameEcho").absolutePath
+                assertTrue(
+                    "Expected DATA path under $expectedDir, got ${dataEntry?.second}",
+                    dataEntry?.second?.startsWith(expectedDir) == true,
+                )
+                assertTrue(
+                    "RELATIVE_PATH must not be set on API 28",
+                    putStrings.none { it.first == MediaStore.Images.Media.RELATIVE_PATH },
+                )
+                assertTrue(
+                    "IS_PENDING must not be set on API 28",
+                    putInts.none { it.first == MediaStore.Images.Media.IS_PENDING },
+                )
+                verify(exactly = 0) { resolver.update(uri, any(), null, null) }
+            } finally {
+                unmockkConstructor(ContentValues::class)
+                unmockkStatic(Environment::class)
+            }
+        }
+
+    @Test
+    fun `exportStaticFrame converts HARDWARE bitmap via ensureSoftwareBitmap and recycles intermediate copy`() =
+        runBlocking {
+            val frame =
+                CapturedFrame(
+                    timestampUs = 1_500_000L,
+                    width = 1920,
+                    height = 1080,
+                    colorSpace = ColorSpaceInfo(),
+                    metadata = VideoMetadata(),
+                )
+            val rawJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+            val softwareCopy = mockSoftwareBitmap(1920, 1080, rawJpeg)
+            val hardwareBitmap =
+                mockk<Bitmap>(relaxed = true) {
+                    every { config } returns Bitmap.Config.HARDWARE
+                    every { width } returns 1920
+                    every { height } returns 1080
+                    every { copy(Bitmap.Config.ARGB_8888, false) } returns softwareCopy
+                }
+            val resolver = mockk<ContentResolver>(relaxed = true)
+            val uri =
+                mockk<Uri> {
+                    every { this@mockk.toString() } returns "content://media/external/images/media/902"
+                }
+            val context =
+                mockk<Context>(relaxed = true) {
+                    every { contentResolver } returns resolver
+                    every { cacheDir } returns tempFolder.newFolder("hw_bitmap_cache")
+                }
+            every { resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, any()) } returns uri
+            every { resolver.openOutputStream(uri) } returns ByteArrayOutputStream()
+            every { resolver.update(uri, any(), null, null) } returns 1
+
+            mockkConstructor(ContentValues::class)
+            try {
+                every { anyConstructed<ContentValues>().put(any(), any<String>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Int>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Long>()) } returns Unit
+                every { anyConstructed<ContentValues>().clear() } returns Unit
+
+                val exporter = FrameExporter(context, Build.VERSION_CODES.Q)
+                val result =
+                    exporter.exportStaticFrame(
+                        bitmap = hardwareBitmap,
+                        frame = frame,
+                        config = ExportConfig(preserveMetadata = false),
+                    )
+
+                assertTrue(result is ExportResult.Success)
+                verify(exactly = 1) { hardwareBitmap.copy(Bitmap.Config.ARGB_8888, false) }
+                verify(exactly = 1) { softwareCopy.compress(any(), any(), any()) }
+                verify(exactly = 1) { softwareCopy.recycle() }
+                verify(exactly = 0) { hardwareBitmap.recycle() }
+            } finally {
+                unmockkConstructor(ContentValues::class)
+            }
+        }
+
+    @Test
+    fun `exportStaticFrame scales bitmap when maxResolution is set and recycles scaled copy only`() =
+        runBlocking {
+            val frame =
+                CapturedFrame(
+                    timestampUs = 1_500_000L,
+                    width = 3840,
+                    height = 2160,
+                    colorSpace = ColorSpaceInfo(),
+                    metadata = VideoMetadata(),
+                )
+            val rawJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte())
+            val sourceBitmap = mockSoftwareBitmap(3840, 2160, rawJpeg)
+            val scaledBitmap = mockSoftwareBitmap(1920, 1080, rawJpeg)
+            val resolver = mockk<ContentResolver>(relaxed = true)
+            val uri =
+                mockk<Uri> {
+                    every { this@mockk.toString() } returns "content://media/external/images/media/903"
+                }
+            val context =
+                mockk<Context>(relaxed = true) {
+                    every { contentResolver } returns resolver
+                    every { cacheDir } returns tempFolder.newFolder("scale_bitmap_cache")
+                }
+            every { resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, any()) } returns uri
+            every { resolver.openOutputStream(uri) } returns ByteArrayOutputStream()
+            every { resolver.update(uri, any(), null, null) } returns 1
+
+            mockkStatic(Bitmap::class)
+            mockkConstructor(ContentValues::class)
+            try {
+                every { Bitmap.createScaledBitmap(sourceBitmap, 1920, 1080, true) } returns scaledBitmap
+                every { anyConstructed<ContentValues>().put(any(), any<String>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Int>()) } returns Unit
+                every { anyConstructed<ContentValues>().put(any(), any<Long>()) } returns Unit
+                every { anyConstructed<ContentValues>().clear() } returns Unit
+
+                val exporter = FrameExporter(context, Build.VERSION_CODES.Q)
+                val result =
+                    exporter.exportStaticFrame(
+                        bitmap = sourceBitmap,
+                        frame = frame,
+                        config = ExportConfig(maxResolution = 1920, preserveMetadata = false),
+                    )
+
+                assertTrue(result is ExportResult.Success)
+                val success = result as ExportResult.Success
+                assertEquals(1920, success.width)
+                assertEquals(1080, success.height)
+                verify(exactly = 1) { Bitmap.createScaledBitmap(sourceBitmap, 1920, 1080, true) }
+                verify(exactly = 1) { scaledBitmap.compress(any(), any(), any()) }
+                verify(exactly = 1) { scaledBitmap.recycle() }
+                verify(exactly = 0) { sourceBitmap.recycle() }
+            } finally {
+                unmockkConstructor(ContentValues::class)
+                unmockkStatic(Bitmap::class)
             }
         }
 }
