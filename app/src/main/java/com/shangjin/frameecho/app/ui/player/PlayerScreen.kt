@@ -128,6 +128,8 @@ fun PlayerScreen(
     var showOnboarding by remember { mutableStateOf(false) }
     var onboardingStep by remember { mutableIntStateOf(0) }
 
+    val isOnboardingActive = showOnboarding && uiState.videoUri != null && unseenSteps.isNotEmpty()
+
     // Trigger onboarding when a video is loaded — only show unseen steps
     LaunchedEffect(uiState.videoUri) {
         if (uiState.videoUri != null) {
@@ -139,6 +141,17 @@ fun PlayerScreen(
                 delay(800)
                 showOnboarding = true
             }
+        } else {
+            showOnboarding = false
+            onboardingStep = 0
+            unseenSteps = emptyList()
+        }
+    }
+
+    // Persist each shown onboarding step incrementally so back-dismissing retains progress
+    LaunchedEffect(isOnboardingActive, onboardingStep, unseenSteps) {
+        if (isOnboardingActive && onboardingStep in unseenSteps.indices) {
+            onboardingManager.markStepsSeen(setOf(unseenSteps[onboardingStep].key))
         }
     }
 
@@ -219,7 +232,7 @@ fun PlayerScreen(
 
     // Back handler for empty-state external session (e.g. cold-start validation failure):
     // active video sessions register their own BackHandler inside ActiveVideoSessionContent.
-    BackHandler(enabled = uiState.videoUri == null && uiState.isExternalSession) {
+    BackHandler(enabled = uiState.videoUri == null && uiState.isExternalSession && !showOnboarding) {
         handleNavigateBack()
     }
 
@@ -326,6 +339,11 @@ fun PlayerScreen(
                     onNavigateBack = handleNavigateBack,
                     onSelectVideo = launchVideoPicker,
                     onOpenSettings = { viewModel.toggleExportSettings() },
+                    onReplayOnboarding = {
+                        unseenSteps = allOnboardingSteps
+                        onboardingStep = 0
+                        showOnboarding = true
+                    },
                     onNavigateToAbout = onNavigateToAbout,
                 )
             },
@@ -390,6 +408,7 @@ fun PlayerScreen(
                         videoUri = activeVideoUri,
                         uiState = uiState,
                         viewModel = viewModel,
+                        isOnboardingVisible = isOnboardingActive,
                         playbackPositionState = playbackPositionState,
                         scrubPreviewState = scrubPreviewState,
                         captureBridge = captureBridge,
@@ -446,7 +465,7 @@ fun PlayerScreen(
         }
 
         // Onboarding overlay — shows only unseen steps one bubble at a time
-        if (showOnboarding && uiState.videoUri != null && unseenSteps.isNotEmpty()) {
+        if (isOnboardingActive) {
             OnboardingOverlay(
                 steps = unseenSteps,
                 currentStep = onboardingStep,
@@ -469,6 +488,9 @@ fun PlayerScreen(
                         onboardingManager.markAllSeen(allOnboardingSteps.map { it.key })
                         onboardingManager.markOnboardingCompleted()
                     }
+                },
+                onDismiss = {
+                    showOnboarding = false
                 },
             )
         }
@@ -524,6 +546,7 @@ private fun ColumnScope.ActiveVideoSessionContent(
     videoUri: Uri,
     uiState: PlayerUiState,
     viewModel: PlayerViewModel,
+    isOnboardingVisible: Boolean,
     playbackPositionState: State<Long>,
     scrubPreviewState: State<Bitmap?>,
     captureBridge: CaptureActionBridge,
@@ -636,9 +659,9 @@ private fun ColumnScope.ActiveVideoSessionContent(
         }
     }
 
-    // Back handler: ignore while exporting or scrubbing; require double-back or explicit
-    // Snackbar confirmation within 2 seconds to prevent accidental edge-swipe video clears.
-    BackHandler(enabled = true) {
+    // Back handler: disabled while onboarding overlay is visible; ignore while exporting or scrubbing;
+    // require double-back or explicit Snackbar confirmation within 2 seconds to prevent accidental clears.
+    BackHandler(enabled = !isOnboardingVisible) {
         when (
             backExitGuard.onBackPressed(
                 nowMs = SystemClock.elapsedRealtime(),

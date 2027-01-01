@@ -1,6 +1,7 @@
 package com.shangjin.frameecho.app.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -11,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -23,18 +25,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.MotionPhotosOn
-import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Swipe
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.FilledTonalButton
@@ -60,7 +58,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.shangjin.frameecho.R
-import com.shangjin.frameecho.app.ui.components.TooltipWrapper
 
 /**
  * Defines the position of a tooltip bubble relative to its anchor.
@@ -82,22 +79,20 @@ data class OnboardingStep(
     val descriptionResId: Int,
     val icon: ImageVector,
     val bubblePosition: BubblePosition = BubblePosition.CENTER,
-    // -1 = top, 0 = center, 1 = bottom
-    val verticalBias: Float = 0f,
 )
 
 /**
- * Full-screen overlay that guides users through app features one bubble at a time.
+ * Full-screen overlay that guides users through non-obvious gesture features one bubble at a time.
  *
- * Only unseen steps are shown. Each step is displayed individually as a centered
- * tooltip bubble. When the user finishes or skips, the shown steps are marked as seen
- * so they won't reappear. New steps added in future updates will automatically appear.
+ * Only unseen steps are shown. Each step is anchored according to its [BubblePosition].
+ * Pressing system back invokes [onDismiss] to close the overlay without disturbing the active video.
  *
  * @param steps The list of unseen steps to display.
  * @param currentStep The current step index within [steps] (0-based).
  * @param onNextStep Callback when user taps "Next".
  * @param onSkip Callback when user taps "Skip" or close.
  * @param onFinish Callback when user finishes the last step.
+ * @param onDismiss Callback when user presses system back to dismiss the overlay.
  */
 @Composable
 fun OnboardingOverlay(
@@ -106,22 +101,26 @@ fun OnboardingOverlay(
     onNextStep: () -> Unit,
     onSkip: () -> Unit,
     onFinish: () -> Unit,
+    onDismiss: () -> Unit = onSkip,
 ) {
-    if (currentStep >= steps.size) return
+    if (currentStep !in steps.indices) return
 
-    val step = steps[currentStep]
     val totalSteps = steps.size
     val isLastStep = currentStep == totalSteps - 1
 
     val currentIsLastStep by rememberUpdatedState(isLastStep)
     val currentOnFinish by rememberUpdatedState(onFinish)
     val currentOnNextStep by rememberUpdatedState(onNextStep)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+
+    BackHandler(onBack = { currentOnDismiss() })
 
     Box(
         modifier =
             Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.6f))
+                .systemBarsPadding()
                 .pointerInput(Unit) {
                     detectTapGestures {
                         // Tapping the overlay advances to next step
@@ -135,7 +134,7 @@ fun OnboardingOverlay(
             modifier =
                 Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 48.dp, end = 16.dp),
+                    .padding(top = 12.dp, end = 16.dp),
         ) {
             IconButton(onClick = onSkip) {
                 Icon(
@@ -153,39 +152,60 @@ fun OnboardingOverlay(
             modifier =
                 Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 56.dp),
+                    .padding(top = 24.dp),
         )
 
-        // Tooltip bubble card — positioned based on step config
-        val verticalAlignment =
-            when {
-                step.verticalBias < -0.3f -> Alignment.TopCenter
-                step.verticalBias > 0.3f -> Alignment.BottomCenter
-                else -> Alignment.Center
-            }
+        // Tooltip bubble card — anchored by BubblePosition with smooth step transition
+        AnimatedContent(
+            targetState = steps[currentStep],
+            transitionSpec = {
+                (
+                    scaleIn(
+                        initialScale = 0.92f,
+                        animationSpec = tween(260, easing = FastOutSlowInEasing),
+                    ) + fadeIn(animationSpec = tween(260))
+                ).togetherWith(
+                    scaleOut(
+                        targetScale = 0.92f,
+                        animationSpec = tween(180, easing = FastOutSlowInEasing),
+                    ) + fadeOut(animationSpec = tween(180)),
+                )
+            },
+            contentKey = { it.key },
+            label = "onboardingStepTransition",
+            modifier = Modifier.fillMaxSize(),
+        ) { targetStep ->
+            val targetIsLastStep = targetStep.key == steps.lastOrNull()?.key
+            val bubbleAlignment =
+                when (targetStep.bubblePosition) {
+                    BubblePosition.TOP -> Alignment.TopCenter
+                    BubblePosition.BOTTOM -> Alignment.BottomCenter
+                    BubblePosition.CENTER -> Alignment.Center
+                }
 
-        Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .padding(
-                        top = if (step.verticalBias < -0.3f) 100.dp else 0.dp,
-                        bottom = if (step.verticalBias > 0.3f) 100.dp else 0.dp,
-                    ),
-            contentAlignment = verticalAlignment,
-        ) {
-            TooltipBubble(
-                step = step,
-                isLastStep = isLastStep,
-                onNext = if (isLastStep) onFinish else onNextStep,
-                onSkip = onSkip,
-            )
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .padding(
+                            top = if (targetStep.bubblePosition == BubblePosition.TOP) 88.dp else 0.dp,
+                            bottom = if (targetStep.bubblePosition == BubblePosition.BOTTOM) 156.dp else 0.dp,
+                        ),
+                contentAlignment = bubbleAlignment,
+            ) {
+                TooltipBubble(
+                    step = targetStep,
+                    isLastStep = targetIsLastStep,
+                    onNext = if (targetIsLastStep) onFinish else onNextStep,
+                    onSkip = onSkip,
+                )
+            }
         }
     }
 }
 
 /**
- * Animated tooltip bubble card showing the current step's info.
+ * Tooltip bubble card showing the current step's info.
  */
 @Composable
 private fun TooltipBubble(
@@ -207,111 +227,101 @@ private fun TooltipBubble(
         label = "pulseScale",
     )
 
-    AnimatedVisibility(
-        visible = true,
-        enter =
-            scaleIn(
-                initialScale = 0.8f,
-                animationSpec = tween(300, easing = FastOutSlowInEasing),
-            ) + fadeIn(animationSpec = tween(300)),
-        exit = scaleOut(targetScale = 0.8f) + fadeOut(),
+    Surface(
+        modifier =
+            Modifier
+                .widthIn(max = 320.dp)
+                .padding(horizontal = 24.dp)
+                .shadow(
+                    elevation = 8.dp,
+                    shape = RoundedCornerShape(20.dp),
+                ).pointerInput(Unit) {
+                    detectTapGestures { /* consume click — don't pass through to overlay */ }
+                },
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 4.dp,
     ) {
-        Surface(
-            modifier =
-                Modifier
-                    .widthIn(max = 320.dp)
-                    .padding(horizontal = 24.dp)
-                    .shadow(
-                        elevation = 8.dp,
-                        shape = RoundedCornerShape(20.dp),
-                    ).pointerInput(Unit) {
-                        detectTapGestures { /* consume click — don't pass through to overlay */ }
-                    },
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 4.dp,
+        Column(
+            modifier = Modifier.padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            // Animated icon
+            Surface(
+                modifier =
+                    Modifier
+                        .size((56 * pulseScale).dp),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
             ) {
-                // Animated icon
-                Surface(
-                    modifier =
-                        Modifier
-                            .size((56 * pulseScale).dp),
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            step.icon,
-                            contentDescription = null,
-                            modifier = Modifier.size(28.dp),
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        step.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(28.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Title
+            Text(
+                text = stringResource(step.titleResId),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Description
+            Text(
+                text = stringResource(step.descriptionResId),
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // Action buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (!isLastStep) {
+                    TextButton(onClick = onSkip) {
+                        Text(
+                            text = stringResource(R.string.onboarding_skip),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Title
-                Text(
-                    text = stringResource(step.titleResId),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Description
-                Text(
-                    text = stringResource(step.descriptionResId),
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                // Action buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                FilledTonalButton(onClick = onNext) {
+                    Text(
+                        text =
+                            stringResource(
+                                if (isLastStep) {
+                                    R.string.onboarding_got_it
+                                } else {
+                                    R.string.onboarding_next
+                                },
+                            ),
+                    )
                     if (!isLastStep) {
-                        TextButton(onClick = onSkip) {
-                            Text(
-                                text = stringResource(R.string.onboarding_skip),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    } else {
-                        Spacer(modifier = Modifier.width(1.dp))
-                    }
-
-                    FilledTonalButton(onClick = onNext) {
-                        Text(
-                            text =
-                                stringResource(
-                                    if (isLastStep) {
-                                        R.string.onboarding_got_it
-                                    } else {
-                                        R.string.onboarding_next
-                                    },
-                                ),
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            Icons.AutoMirrored.Filled.NavigateNext,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
                         )
-                        if (!isLastStep) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                Icons.AutoMirrored.Filled.NavigateNext,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
                     }
                 }
             }
@@ -352,6 +362,13 @@ private fun StepIndicator(
     }
 }
 
+/** Ordered keys for the default hidden-gesture onboarding steps. */
+val DEFAULT_ONBOARDING_STEP_KEYS: List<String> =
+    listOf(
+        "slider",
+        "gestures",
+    )
+
 /** Keys for steps that existed before the versioned onboarding system. */
 val LEGACY_ONBOARDING_STEP_KEYS: Set<String> =
     setOf(
@@ -365,75 +382,28 @@ val LEGACY_ONBOARDING_STEP_KEYS: Set<String> =
     )
 
 /**
- * Creates and remembers the full ordered list of onboarding steps.
+ * Creates and remembers the ordered list of onboarding steps for non-obvious gestures.
  * Each step has a stable [OnboardingStep.key] for per-step persistence.
  */
 @Composable
 fun rememberAllOnboardingSteps(): List<OnboardingStep> =
     remember {
         listOf(
-            // Step 1: Welcome / Capture button
-            OnboardingStep(
-                key = "capture",
-                titleResId = R.string.onboarding_capture_title,
-                descriptionResId = R.string.onboarding_capture_desc,
-                icon = Icons.Default.CameraAlt,
-                bubblePosition = BubblePosition.CENTER,
-                verticalBias = 0f,
-            ),
-            // Step 2: Mute toggle
-            OnboardingStep(
-                key = "mute",
-                titleResId = R.string.onboarding_mute_title,
-                descriptionResId = R.string.onboarding_mute_desc,
-                icon = Icons.AutoMirrored.Filled.VolumeUp,
-                bubblePosition = BubblePosition.TOP,
-                verticalBias = 0.4f,
-            ),
-            // Step 3: Motion photo toggle
-            OnboardingStep(
-                key = "motion_photo",
-                titleResId = R.string.onboarding_motion_title,
-                descriptionResId = R.string.onboarding_motion_desc,
-                icon = Icons.Default.MotionPhotosOn,
-                bubblePosition = BubblePosition.TOP,
-                verticalBias = 0.4f,
-            ),
-            // Step 4: Metadata toggle
-            OnboardingStep(
-                key = "metadata",
-                titleResId = R.string.onboarding_metadata_title,
-                descriptionResId = R.string.onboarding_metadata_desc,
-                icon = Icons.Default.Info,
-                bubblePosition = BubblePosition.TOP,
-                verticalBias = 0.4f,
-            ),
-            // Step 6: Seek slider & fine scrubbing
+            // Step 1: Seek slider & fine scrubbing (anchored near bottom controls)
             OnboardingStep(
                 key = "slider",
                 titleResId = R.string.onboarding_slider_title,
                 descriptionResId = R.string.onboarding_slider_desc,
                 icon = Icons.Default.Swipe,
-                bubblePosition = BubblePosition.TOP,
-                verticalBias = 0.2f,
+                bubblePosition = BubblePosition.BOTTOM,
             ),
-            // Step 7: Frame step buttons (NEW)
-            OnboardingStep(
-                key = "frame_step",
-                titleResId = R.string.onboarding_frame_step_title,
-                descriptionResId = R.string.onboarding_frame_step_desc,
-                icon = Icons.Default.SkipNext,
-                bubblePosition = BubblePosition.TOP,
-                verticalBias = 0.3f,
-            ),
-            // Step 8: Video gestures (tap, pinch, zoom)
+            // Step 2: Video gestures (tap, pinch, zoom, double-tap reset)
             OnboardingStep(
                 key = "gestures",
                 titleResId = R.string.onboarding_gestures_title,
                 descriptionResId = R.string.onboarding_gestures_desc,
                 icon = Icons.Default.TouchApp,
                 bubblePosition = BubblePosition.CENTER,
-                verticalBias = 0f,
             ),
         )
     }
