@@ -16,7 +16,7 @@ import java.io.File
  * - GPS coordinates
  * - Device information
  * - Camera settings (ISO, exposure, etc.)
- * - Custom XMP data for video-specific info
+ * - Generic capture source and non-sensitive technical parameters (excluding source filenames/paths)
  */
 object MetadataWriter {
     /**
@@ -148,20 +148,25 @@ object MetadataWriter {
         // Software tag
         exif.setAttribute(ExifInterface.TAG_SOFTWARE, "FrameEcho")
 
-        // User comment with video source info
+        // User comment with non-sensitive video source and technical info (never includes source filename/path)
         val comment = buildUserComment(metadata)
         exif.setAttribute(ExifInterface.TAG_USER_COMMENT, comment)
     }
 
     /**
-     * Build the user comment string with sanitized metadata values.
+     * Build the user comment string with sanitized non-sensitive technical metadata values.
+     * Source filenames and storage paths are intentionally excluded to prevent leaking
+     * original file names or directory structures in exported EXIF data.
      * Exposed as internal for testing to avoid Android framework dependencies.
      */
     internal fun buildUserComment(metadata: VideoMetadata): String =
         buildString {
             append("Source: video frame capture")
-            metadata.sourceFileName?.let { append("; File: ${sanitizeMetadataString(it)}") }
-            metadata.codec?.let { append("; Codec: ${sanitizeMetadataString(it)}") }
+            metadata.codec?.let { raw ->
+                sanitizeMetadataString(raw).takeIf { it.isNotEmpty() }?.let {
+                    append("; Codec: $it")
+                }
+            }
             metadata.frameRate.takeIf { it > 0 }?.let { append("; FPS: $it") }
         }
 

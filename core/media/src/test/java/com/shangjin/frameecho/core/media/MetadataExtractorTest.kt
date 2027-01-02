@@ -477,4 +477,88 @@ class MetadataExtractorTest {
         val metadata = MetadataExtractor.extract(context, uri, retriever, format)
         assertEquals("2026-04-05T19:30:00.450+09:00", metadata.dateTime)
     }
+
+    @Test
+    fun `extractSafeSourceFileName strips SAF volume prefixes, directory paths, and control characters`() {
+        assertEquals("clip.mp4", MetadataExtractor.extractSafeSourceFileName("primary:DCIM/Private/clip.mp4"))
+        assertEquals("clip.mp4", MetadataExtractor.extractSafeSourceFileName("1234-5678:Movies/Work/clip.mp4"))
+        assertEquals("clip.mp4", MetadataExtractor.extractSafeSourceFileName("C:\\Users\\Private\\Videos\\clip.mp4"))
+        assertEquals("clip.mp4", MetadataExtractor.extractSafeSourceFileName("Movies\\Work\\clip.mp4"))
+        assertEquals("clip.mp4", MetadataExtractor.extractSafeSourceFileName("primary:DCIM/  clip\r\n\u0000\u007F.mp4  "))
+        assertEquals("1000012345", MetadataExtractor.extractSafeSourceFileName("1000012345"))
+        assertEquals("1000012345", MetadataExtractor.extractSafeSourceFileName("video:1000012345"))
+        assertEquals("clip.mp4", MetadataExtractor.extractSafeSourceFileName("clip.mp4"))
+
+        // Trailing slashes, empty segments, dot segments, control-only strings, and blanks return null
+        assertNull(MetadataExtractor.extractSafeSourceFileName(null))
+        assertNull(MetadataExtractor.extractSafeSourceFileName(""))
+        assertNull(MetadataExtractor.extractSafeSourceFileName("   "))
+        assertNull(MetadataExtractor.extractSafeSourceFileName("primary:"))
+        assertNull(MetadataExtractor.extractSafeSourceFileName("primary:DCIM/Private/"))
+        assertNull(MetadataExtractor.extractSafeSourceFileName("primary:DCIM\\Private\\"))
+        assertNull(MetadataExtractor.extractSafeSourceFileName("///"))
+        assertNull(MetadataExtractor.extractSafeSourceFileName("\\\\"))
+        assertNull(MetadataExtractor.extractSafeSourceFileName("."))
+        assertNull(MetadataExtractor.extractSafeSourceFileName(".."))
+        assertNull(MetadataExtractor.extractSafeSourceFileName("primary:DCIM/."))
+        assertNull(MetadataExtractor.extractSafeSourceFileName("primary:DCIM/.."))
+        assertNull(MetadataExtractor.extractSafeSourceFileName("primary:DCIM/\u0000\n\r\u007F"))
+    }
+
+    @Test
+    fun `extractFromRetriever strips SAF volume and directory path from sourceFileName`() {
+        val safUri =
+            io.mockk.mockk<android.net.Uri>(relaxed = true) {
+                io.mockk.every { lastPathSegment } returns "primary:DCIM/Private/clip.mp4"
+            }
+        val retriever = io.mockk.mockk<android.media.MediaMetadataRetriever>(relaxed = true)
+
+        val metadata = MetadataExtractor.extractFromRetriever(retriever, safUri)
+        assertEquals("clip.mp4", metadata.sourceFileName)
+
+        val dirOnlyUri =
+            io.mockk.mockk<android.net.Uri>(relaxed = true) {
+                io.mockk.every { lastPathSegment } returns "primary:DCIM/Private/"
+            }
+        val dirOnlyMetadata = MetadataExtractor.extractFromRetriever(retriever, dirOnlyUri)
+        assertNull(dirOnlyMetadata.sourceFileName)
+    }
+
+    @Test
+    fun `extract exception fallback branch strips SAF volume and directory path from sourceFileName`() {
+        io.mockk.mockkObject(com.shangjin.frameecho.core.media.utils.LogUtils)
+        try {
+            io.mockk.every {
+                com.shangjin.frameecho.core.media.utils.LogUtils
+                    .e(any(), any(), any(), any())
+            } returns Unit
+
+            val safUri =
+                io.mockk.mockk<android.net.Uri>(relaxed = true) {
+                    io.mockk.every { scheme } returns android.content.ContentResolver.SCHEME_FILE
+                    io.mockk.every { lastPathSegment } returns "1234-5678:Movies/Private/fallback_clip.mp4"
+                }
+            val context = io.mockk.mockk<android.content.Context>(relaxed = true)
+            val retriever =
+                io.mockk.mockk<android.media.MediaMetadataRetriever>(relaxed = true) {
+                    io.mockk.every {
+                        extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DATE)
+                    } throws RuntimeException("retriever failed")
+                }
+            val format = io.mockk.mockk<android.media.MediaFormat>(relaxed = true)
+
+            val metadata = MetadataExtractor.extract(context, safUri, retriever, format)
+            assertEquals("fallback_clip.mp4", metadata.sourceFileName)
+
+            val invalidUri =
+                io.mockk.mockk<android.net.Uri>(relaxed = true) {
+                    io.mockk.every { scheme } returns android.content.ContentResolver.SCHEME_FILE
+                    io.mockk.every { lastPathSegment } returns "primary:DCIM/Private/.."
+                }
+            val invalidMetadata = MetadataExtractor.extract(context, invalidUri, retriever, format)
+            assertNull(invalidMetadata.sourceFileName)
+        } finally {
+            io.mockk.unmockkObject(com.shangjin.frameecho.core.media.utils.LogUtils)
+        }
+    }
 }

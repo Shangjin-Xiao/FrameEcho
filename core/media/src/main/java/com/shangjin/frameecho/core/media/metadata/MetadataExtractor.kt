@@ -150,7 +150,7 @@ object MetadataExtractor {
             val fallbackDate = queryContentResolverCreationDate(context, videoUri)
             VideoMetadata(
                 dateTime = fallbackDate,
-                sourceFileName = videoUri.lastPathSegment,
+                sourceFileName = extractSafeSourceFileName(videoUri.lastPathSegment),
             )
         } finally {
             if (shouldRelease) {
@@ -259,8 +259,30 @@ object MetadataExtractor {
             bitrate = bitrate,
             codec = codec,
             durationMs = duration,
-            sourceFileName = videoUri.lastPathSegment,
+            sourceFileName = extractSafeSourceFileName(videoUri.lastPathSegment),
         )
+    }
+
+    /**
+     * Strips Android SAF volume prefixes (e.g. `primary:`, `1234-5678:`) and directory paths
+     * from a URI's last path segment, returning only a safe basename for in-memory [VideoMetadata].
+     *
+     * This value is never written into exported EXIF metadata.
+     */
+    internal fun extractSafeSourceFileName(rawSegment: String?): String? {
+        val withoutVolume = rawSegment?.takeIf { it.isNotBlank() }?.substringAfterLast(':') ?: return null
+        val lastSeparatorIndex = withoutVolume.lastIndexOfAny(charArrayOf('/', '\\'))
+        val candidate =
+            if (lastSeparatorIndex >= 0) {
+                withoutVolume.substring(lastSeparatorIndex + 1)
+            } else {
+                withoutVolume
+            }
+        val sanitized =
+            candidate
+                .filter { it >= ' ' && it != '\u007F' }
+                .trim()
+        return sanitized.takeIf { it.isNotEmpty() && it != "." && it != ".." }
     }
 
     // ── ContentResolver creation-date fallback ──────────────────────────
