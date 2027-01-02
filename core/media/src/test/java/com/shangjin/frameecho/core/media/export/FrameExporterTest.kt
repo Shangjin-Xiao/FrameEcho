@@ -1422,7 +1422,10 @@ class FrameExporterTest {
                     assertEquals("1.8", exif.getAttribute(ExifInterface.TAG_F_NUMBER))
                     assertEquals(35.0, exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0.0), 1e-3)
                     assertEquals("FrameEcho", exif.getAttribute(ExifInterface.TAG_SOFTWARE))
-                    assertTrue(exif.getAttribute(ExifInterface.TAG_USER_COMMENT).orEmpty().contains("Source: video frame capture"))
+                    val userComment = exif.getAttribute(ExifInterface.TAG_USER_COMMENT).orEmpty()
+                    assertTrue(userComment.contains("Source: video frame capture"))
+                    assertFalse(userComment.contains("C0042.MP4"))
+                    assertFalse(userComment.contains("File:"))
                     val latLong = exif.latLong
                     assertNotNull(latLong)
                     assertEquals(35.6895, latLong!![0], 0.001)

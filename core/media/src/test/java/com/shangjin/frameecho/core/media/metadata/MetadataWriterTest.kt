@@ -7,9 +7,11 @@ import com.shangjin.frameecho.core.model.VideoMetadata
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
+import io.mockk.slot
 import io.mockk.unmockkStatic
 import io.mockk.verify
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -54,38 +56,71 @@ class MetadataWriterTest {
     }
 
     @Test
-    fun `sanitizes metadata in user comment`() {
+    fun `omits sourceFileName and SAF paths from user comment while preserving sanitized codec and fps`() {
         // Arrange
-        val maliciousFileName = "malicious\nfile.mp4"
-        // Create a very long string (200 chars)
         val longCodec = "a".repeat(200)
-
-        val metadata =
-            VideoMetadata(
-                sourceFileName = maliciousFileName,
-                codec = longCodec,
-                frameRate = 30.0f,
+        val sensitiveInputs =
+            listOf(
+                "clip.mp4",
+                "malicious\nfile.mp4",
+                "primary:DCIM/Private/secret.mp4",
             )
 
-        // Act
-        val comment = MetadataWriter.buildUserComment(metadata)
+        for (rawFileName in sensitiveInputs) {
+            val metadata =
+                VideoMetadata(
+                    sourceFileName = rawFileName,
+                    codec = longCodec,
+                    frameRate = 30.0f,
+                )
 
-        // Log output for debugging
-        println("Generated Comment: $comment")
+            // Act
+            val comment = MetadataWriter.buildUserComment(metadata)
+            val exif = mockk<ExifInterface>(relaxed = true)
+            val commentSlot = slot<String>()
+            MetadataWriter.writeExifData(exif, metadata)
+            verify { exif.setAttribute(ExifInterface.TAG_USER_COMMENT, capture(commentSlot)) }
 
-        // Assert
-        // 1. Check for absence of newlines
-        assertFalse("Comment should not contain newlines", comment.contains("\n"))
+            // Assert both buildUserComment and writeExifData output
+            for (actualComment in listOf(comment, commentSlot.captured)) {
+                assertFalse("Comment should not contain newlines", actualComment.contains("\n"))
+                assertTrue("Comment should contain generic source prefix", actualComment.startsWith("Source: video frame capture"))
+                assertFalse("Comment should not contain File: label", actualComment.contains("File:"))
+                assertFalse("Comment should not contain source filename", actualComment.contains("clip.mp4"))
+                assertFalse("Comment should not contain sanitized malicious filename", actualComment.contains("maliciousfile.mp4"))
+                assertFalse("Comment should not contain SAF volume or path", actualComment.contains("primary:"))
+                assertFalse("Comment should not contain private directory segment", actualComment.contains("Private"))
+                assertFalse("Comment should not contain secret filename", actualComment.contains("secret.mp4"))
 
-        // 2. Check filename sanitization (newline removed)
-        // "malicious\nfile.mp4" -> "maliciousfile.mp4"
-        assertTrue("Comment should contain sanitized filename", comment.contains("maliciousfile.mp4"))
+                val expectedCodecPart = "; Codec: ${"a".repeat(100)}"
+                assertTrue("Comment should contain truncated codec", actualComment.contains(expectedCodecPart))
+                assertFalse("Comment should not contain full length codec", actualComment.contains("a".repeat(101)))
+                assertTrue("Comment should contain FPS", actualComment.contains("; FPS: 30.0"))
+            }
+        }
+    }
 
-        // 3. Check codec truncation (max 100 chars)
-        // The codec part should look like "; Codec: aaaaa..." (100 'a's)
-        val expectedCodecPart = "a".repeat(100)
-        assertTrue("Comment should contain truncated codec", comment.contains(expectedCodecPart))
-        assertFalse("Comment should not contain full length codec", comment.contains("a".repeat(101)))
+    @Test
+    fun `buildUserComment outputs only generic source when codec is empty and fps is non-positive`() {
+        val commentWithNullCodec =
+            MetadataWriter.buildUserComment(
+                VideoMetadata(
+                    sourceFileName = "primary:DCIM/Private/secret.mp4",
+                    codec = null,
+                    frameRate = 0f,
+                ),
+            )
+        assertEquals("Source: video frame capture", commentWithNullCodec)
+
+        val commentWithBlankCodec =
+            MetadataWriter.buildUserComment(
+                VideoMetadata(
+                    sourceFileName = "secret.mp4",
+                    codec = " \n\t ",
+                    frameRate = -1f,
+                ),
+            )
+        assertEquals("Source: video frame capture", commentWithBlankCodec)
     }
 
     @Test
